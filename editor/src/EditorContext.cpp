@@ -1,9 +1,15 @@
 #include "EditorContext.h"
 
+#include <kaput/Engine.h>
+#include <kaput/platform/Input.h>
 #include <kaput/scene/SceneSerializer.h>
+
+#include <imgui.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <string_view>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -11,6 +17,46 @@ namespace kaput::editor {
 
 using geometry::PrimitiveShape;
 using scene::Entity;
+
+namespace {
+
+// Klawisze dla API `input` w Lua (nazwy: docs/SCRIPTING.md).
+unsigned queryInput(const Input& in, std::string_view key) {
+    using scripting::kInputDown, scripting::kInputPressed, scripting::kInputReleased;
+    // Gdy uzytkownik pisze w polu tekstowym (np. edytor kodu), gra nie dostaje klawiszy.
+    if (ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput) return 0;
+    const auto bits = [&](Key k) {
+        return (in.down(k) ? kInputDown : 0u) | (in.pressed(k) ? kInputPressed : 0u) |
+               (in.released(k) ? kInputReleased : 0u);
+    };
+    if (key.size() == 1) {
+        const char c = key[0];
+        if (c >= 'a' && c <= 'z') return bits(static_cast<Key>(static_cast<int>(Key::A) + (c - 'a')));
+        if (c >= '0' && c <= '9') return bits(static_cast<Key>(static_cast<int>(Key::Num0) + (c - '0')));
+    }
+    if (key.size() >= 2 && key[0] == 'f') {
+        const int n = std::atoi(std::string(key.substr(1)).c_str());
+        if (n >= 1 && n <= 12) return bits(static_cast<Key>(static_cast<int>(Key::F1) + n - 1));
+    }
+    static const std::pair<std::string_view, Key> named[] = {
+        {"space", Key::Space}, {"enter", Key::Enter}, {"escape", Key::Escape}, {"tab", Key::Tab},
+        {"backspace", Key::Backspace}, {"up", Key::Up}, {"down", Key::Down}, {"left", Key::Left},
+        {"right", Key::Right}};
+    for (const auto& [name, k] : named)
+        if (key == name) return bits(k);
+    if (key == "shift") return bits(Key::LeftShift) | bits(Key::RightShift);
+    if (key == "ctrl") return bits(Key::LeftControl) | bits(Key::RightControl);
+    if (key == "alt") return bits(Key::LeftAlt) | bits(Key::RightAlt);
+    const auto mouse = [&](MouseButton b) {
+        return (in.mouseDown(b) ? kInputDown : 0u) | (in.mousePressed(b) ? kInputPressed : 0u);
+    };
+    if (key == "mouse1") return mouse(MouseButton::Left);
+    if (key == "mouse2") return mouse(MouseButton::Right);
+    if (key == "mouse3") return mouse(MouseButton::Middle);
+    return 0;
+}
+
+} // namespace
 
 // --- LogBuffer ---------------------------------------------------------------
 
@@ -119,21 +165,31 @@ Entity EditorContext::insertFolder(Entity parent) {
     return e;
 }
 
-// Szablon nowego skryptu - pokazuje najczestsze elementy API (docs/SCRIPTING.md).
-constexpr const char* kScriptTemplate = R"(-- Skrypt uruchamia się po naciśnięciu "Graj" (F5).
--- script.Parent to obiekt, w którym leży skrypt. API: docs/SCRIPTING.md
-local part = script.Parent
+// Szablony nowego skryptu - pokazuja najczestsze elementy API (docs/SCRIPTING.md).
+constexpr const char* kScriptTemplate = R"(-- Skrypt działa po naciśnięciu "Graj" (F5). self = obiekt, w którym leży skrypt.
+-- API: docs/SCRIPTING.md (ściągawka: przycisk "API" w tym oknie)
+log.info("Start:", self)
 
-print("Witaj z " .. part.Name)
+scene.on("update", function(dt)
+    -- co klatkę; dt = czas klatki w sekundach
+end)
 
-RunService.Heartbeat:Connect(function(dt)
-    -- wykonywane w każdej klatce; dt = czas klatki w sekundach
+self:on("touch", function(other, contact)
+    -- other = dotknięty obiekt (nil = teren), contact.speed = prędkość uderzenia
+end)
+)";
+
+constexpr const char* kScriptTemplateRoot = R"(-- Skrypt działa po naciśnięciu "Graj" (F5). API: docs/SCRIPTING.md
+log.info("Start sceny", scene.name)
+
+scene.on("update", function(dt)
+    -- co klatkę; dt = czas klatki w sekundach
 end)
 )";
 
 Entity EditorContext::insertScript(Entity parent) {
     beginEdit();
-    Entity e = scene.createScript("Script", kScriptTemplate, parent);
+    Entity e = scene.createScript("Script", parent ? kScriptTemplate : kScriptTemplateRoot, parent);
     select(e);
     openScript(e);
     return e;
@@ -175,6 +231,24 @@ void EditorContext::focusSelection() {
 
 // --- tryb Graj ---------------------------------------------------------------
 
+physics::CharacterSettings EditorContext::characterSettings() const {
+    const scene::PlayerSettings& p = scene.settings().player;
+    physics::CharacterSettings cs;
+    cs.walkSpeed = p.walkSpeed;
+    cs.jumpSpeed = p.jumpSpeed;
+    cs.height = p.height;
+    cs.radius = std::min(p.radius, p.height * 0.5 - 0.05);
+    cs.maxSlopeDeg = p.maxSlopeDeg;
+    return cs;
+}
+
+physics::PhysicsSettings EditorContext::physicsSettings() const {
+    physics::PhysicsSettings ps;
+    ps.gravity = scene.settings().physics.gravity;
+    ps.fallenPartsDestroyHeight = scene.settings().physics.fallenPartsDestroyHeight;
+    return ps;
+}
+
 void EditorContext::startPlay(PlayMode mode) {
     if (playing) return;
     playSnapshot = scene::SceneSerializer::toJson(scene);
@@ -185,10 +259,17 @@ void EditorContext::startPlay(PlayMode mode) {
     playerJump = false;
     log::info("{}", mode == PlayMode::Play ? "=== Graj ===" : "=== Uruchom (bez gracza) ===");
 
-    physics = std::make_unique<physics::PhysicsWorld>(scene);
+    physics = std::make_unique<physics::PhysicsWorld>(scene, physicsSettings());
     scripts = std::make_unique<scripting::ScriptEngine>(scene);
     scripts->setPhysics(physics.get());
-    if (mode == PlayMode::Play) spawnPlayer(); // przed skryptami - moga od razu znalezc workspace.Gracz
+    if (mode == PlayMode::Play) {
+        spawnPlayer(); // przed skryptami - od startu widza `player`
+        scripts->setPlayer(playerId, playerBodyId);
+    }
+    if (engine) {
+        Engine* eng = engine;
+        scripts->setInput([eng](std::string_view key) { return queryInput(eng->input(), key); });
+    }
     scripts->start();
 }
 
@@ -244,23 +325,24 @@ void EditorContext::spawnPlayer() {
     };
     Entity body = bodyPart("Tulow", PrimitiveShape::Cylinder, {0.0, 0.62, 0.0}, {0.8, 1.24, 0.8}, {0.20f, 0.45f, 0.85f});
     bodyPart("Glowa", PrimitiveShape::Sphere, {0.0, 1.52, 0.0}, glm::dvec3(0.56), {0.96f, 0.80f, 0.62f});
-    bodyPart("Oko", PrimitiveShape::Block, {0.0, 1.58, 0.26}, {0.3, 0.08, 0.06}, {0.1f, 0.1f, 0.12f});
+    // Przod postaci = -Z (jak vec3.forward w Lua).
+    bodyPart("Oko", PrimitiveShape::Block, {0.0, 1.58, -0.26}, {0.3, 0.08, 0.06}, {0.1f, 0.1f, 0.12f});
     playerId = player.id();
     playerBodyId = body.id();
-    physics->spawnCharacter(playerSpawn, playerBodyId);
+    physics->spawnCharacter(playerSpawn, playerBodyId, characterSettings());
 
     playerCamera.yawDeg = camera.yawDeg;
     playerCamera.pitchDeg = -20.0f;
     playerCamera.distance = 12.0;
-    playerFacing = std::atan2(std::cos(glm::radians(static_cast<double>(camera.yawDeg))),
-                              std::sin(glm::radians(static_cast<double>(camera.yawDeg))));
+    const double yaw = glm::radians(static_cast<double>(camera.yawDeg));
+    playerFacing = std::atan2(-std::cos(yaw), -std::sin(yaw));
 }
 
 void EditorContext::updatePlay(double dt) {
     if (!playing) return;
     if (hasPlayer()) physics->setCharacterInput(playerMove, playerJump);
     physics->update(dt);
-    scripts->fireTouched(physics->takeContacts());
+    scripts->fireContacts(physics->takeContacts());
     scripts->update(dt);
     if (!hasPlayer()) return;
 
@@ -268,12 +350,13 @@ void EditorContext::updatePlay(double dt) {
     if (!state) return;
     if (state->position.y < physics->settings().fallenPartsDestroyHeight) {
         log::info("Gracz spadl - odrodzenie");
-        physics->spawnCharacter(playerSpawn, playerBodyId);
+        physics->spawnCharacter(playerSpawn, playerBodyId, physics->characterSettings());
         state = physics->character();
     }
 
     // Postac obraca sie w strone ruchu.
-    if (glm::length(playerMove) > 0.1) playerFacing = std::atan2(playerMove.x, playerMove.z);
+    // Obrot o kat a wokol Y zamienia -Z na (-sin a, 0, -cos a) - postac patrzy w strone ruchu.
+    if (glm::length(playerMove) > 0.1) playerFacing = std::atan2(-playerMove.x, -playerMove.z);
     if (Entity player = scene.findById(playerId)) {
         const glm::dmat4 world = glm::translate(glm::dmat4(1.0), state->position) *
                                  glm::mat4_cast(glm::angleAxis(playerFacing, glm::dvec3(0.0, 1.0, 0.0)));
@@ -367,7 +450,7 @@ void EditorContext::loadDemoScene() {
     addPart("Klin", PrimitiveShape::Wedge, props, {14.0, 1.5, 0.0}, {4.0, 3.0, 4.0}, {0.95f, 0.75f, 0.20f});
     addPart("Plyta", PrimitiveShape::Plane, props, {7.0, 0.1, 8.0}, {20.0, 1.0, 8.0}, {0.35f, 0.35f, 0.38f});
 
-    // Fizyka: tu pojawia sie gracz (Graj, F5), obok stos skrzyn (Anchored = false) i przycisk z Touched.
+    // Fizyka: tu pojawia sie gracz (Graj, F5), obok stos skrzyn (anchored = false) i przycisk z touch.
     addPart("SpawnLocation", PrimitiveShape::Block, {}, base + glm::dvec3(0.0, 0.5, 16.0), {6.0, 1.0, 6.0},
             {0.25f, 0.30f, 0.38f});
     Entity crates = scene.createEntity("Skrzynie");
@@ -382,59 +465,62 @@ void EditorContext::loadDemoScene() {
     }
     Entity button = addPart("Przycisk", PrimitiveShape::Cylinder, {}, base + glm::dvec3(-9.0, 0.15, 18.0),
                             {3.0, 0.3, 3.0}, {0.85f, 0.15f, 0.15f});
-    scene.createScript("Pilki", R"(-- Nadepnij przycisk, a z nieba spadnie piłka (Touched + Anchored = false).
-local button = script.Parent
+    scene.createScript("Pilki", R"lua(-- Nadepnij przycisk, a z nieba spadnie piłka.
+-- "touch" dostaje drugi obiekt (nil = teren) i szczegóły styku: position, normal, speed.
 local ready = true
-button.Touched:Connect(function(other)
-    -- Gracz dotyka częścią ciała, której rodzicem jest "Gracz" (jak postać w Roblox).
-    if not ready or other.Parent == nil or other.Parent.Name ~= "Gracz" then return end
+self:on("touch", function(other)
+    if not ready or other == nil or not (player and player:owns(other)) then return end
     ready = false
-    button.Color = Color3.fromRGB(60, 200, 80)
-    local ball = Instance.new("Part")
-    ball.Name = "Pilka"
-    ball.Shape = "Sphere"
-    ball.Size = Vector3.new(1.5, 1.5, 1.5)
-    ball.Color = Color3.fromRGB(255, 220, 40)
-    ball.Position = button.Position + Vector3.new(0, 12, 0)
-    print("Pilka!")
-    task.wait(1)
-    button.Color = Color3.fromRGB(215, 40, 40)
+    self.color = color.green
+    local ball = scene.create("Part", {
+        name = "Pilka", shape = "sphere", size = vec3(1.5), color = color.yellow,
+        position = self.position + vec3(0, 12, 0),
+        velocity = vec3(0, 0, -3),
+    })
+    ball:on("touch", function(hit, contact)
+        if contact.speed > 4 then
+            log.info(string.format("Piłka uderzyła w %s (%.1f m/s)", hit and hit.name or "teren", contact.speed))
+        end
+    end)
+    wait(1)
+    self.color = color.red
     ready = true
 end)
-)", button);
+)lua", button);
 
     camera.position = base + glm::dvec3(10.0, 18.0, 40.0);
     camera.yawDeg = -100.0f;
     camera.pitchDeg = -20.0f;
     // Przykladowe skrypty: widac je po nacisnieciu "Graj" (F5).
-    scene.createScript("Podskakiwanie", R"(-- Kula podskakuje i zmienia kolor.
-local part = script.Parent
-local start = part.Position
-local t = 0
-RunService.Heartbeat:Connect(function(dt)
-    t = t + dt
-    part.Position = start + Vector3.new(0, math.abs(math.sin(t * 3)) * 4, 0)
-    part.Color = Color3.new(0.2, 0.55 + 0.4 * math.sin(t), 0.95)
+    scene.createScript("Podskakiwanie", R"lua(-- Kula podskakuje i płynnie zmienia kolor.
+local start = self.position
+scene.on("update", function(dt)
+    local t = time.now
+    self.position = start + vec3(0, math.abs(math.sin(t * 3)) * 4, 0)
+    self.color = color.hsv(200 + 40 * math.sin(t), 0.8, 0.95)
 end)
-)", ball);
-    scene.createScript("Obrot", R"(-- Walec obraca się, a co 2 sekundy nad nim pojawia się nowy klocek.
-local part = script.Parent
-local angle = 0
-RunService.Heartbeat:Connect(function(dt)
-    angle = angle + 90 * dt
-    part.Rotation = Vector3.new(0, angle, 0)
+)lua", ball);
+    scene.createScript("Obrot", R"lua(-- Walec obraca się (zakotwiczony - popycha klocki), a co 2 s nad nim pojawia się nowy klocek.
+scene.on("update", function(dt)
+    self:rotate(vec3.up, 90 * dt)
 end)
-for i = 1, 5 do
-    task.wait(2)
-    local block = Instance.new("Part", part.Parent)
-    block.Name = "Klocek" .. i
-    block.Size = Vector3.new(2, 2, 2)
-    block.Position = part.Position + Vector3.new(0, 6 + i * 2.5, 0)
-    block.Color = Color3.fromRGB(255, 60 * i, 40)
-    print("Utworzono " .. block.Name)
-end
-)", pillar);
 
+local count = 0
+local timer
+timer = every(2, function()
+    count = count + 1
+    local block = scene.create("Part", {
+        name = "Klocek" .. count,
+        parent = self.parent,
+        size = vec3(2),
+        position = self.position + vec3(0, 6 + count * 0.5, 0),
+        color = color.hsv(count * 45, 0.8, 1),
+        attrs = { numer = count },
+    })
+    log.info("Utworzono", block, "numer", block.attrs.numer)
+    if count >= 5 then timer:off() end
+end)
+)lua", pillar);
     select(ball); // od razu widac gizmo i panel Wlasciwosci
     dirty = false;
     log::info("Wczytano scene demonstracyjna");

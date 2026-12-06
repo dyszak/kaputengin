@@ -86,8 +86,9 @@ z tej samej puli (najpierw zrób kopię; zob. `Scene::duplicateRecursive`).
 ## Skrypty
 
 `scripting::ScriptEngine` (kaput_core) wykonuje skrypty Lua sceny: jeden `lua_State` na sesję gry, każdy skrypt
-we własnym `_ENV`, wszystko w korutynach (dzięki temu `task.wait` działa wszędzie). Obiekty sceny są w Lua
-userdata z samym UUID. Edytor tworzy `ScriptEngine` (i `PhysicsWorld`) przy **Graj** na scenie, a przy **Stop** niszczy je
+we własnym `_ENV`, wszystko w korutynach (dzięki temu `wait` działa wszędzie). Obiekty sceny są w Lua
+userdata z samym UUID, więc uchwyt do usuniętego obiektu jest bezpieczny (`alive == false`). API jest własne
+(Kaput Lua API: `self`, `scene`, `player`, `input`, `vec3`/`quat`/`color`, zdarzenia `obj:on(...)`). Edytor tworzy `ScriptEngine` (i `PhysicsWorld`) przy **Graj** na scenie, a przy **Stop** niszczy je
 i przywraca scenę z migawki JSON. Opis API: [SCRIPTING.md](SCRIPTING.md).
 
 ## Fizyka
@@ -95,7 +96,7 @@ i przywraca scenę z migawki JSON. Opis API: [SCRIPTING.md](SCRIPTING.md).
 `physics::PhysicsWorld` (kaput_core) to Jolt Physics w podwójnej precyzji ukryty za pimpl. Scena pozostaje
 źródłem prawdy: co klatkę fizyka synchronizuje ciała z Partami (`Anchored`, `CanCollide`, kształt, rozmiar),
 wykonuje kroki 1/60 s i zapisuje pozycje ruchomych Partów do sceny. Kolizja terenu powstaje na żądanie
-(chunk pod ruchomym obiektem). Postać gracza to `CharacterVirtual`. Kontakty → `ScriptEngine::fireTouched`.
+(chunk pod ruchomym obiektem). Postać gracza to `CharacterVirtual`. Kontakty (początek i koniec) → `ScriptEngine::fireContacts`.
 Wątki Jolt (`JobSystemThreadPool`, 1–3 wątki) działają tylko wewnątrz `update()`. Szczegóły: [PHYSICS.md](PHYSICS.md).
 
 ## Shadery i materiały

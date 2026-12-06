@@ -28,6 +28,21 @@ struct TerrainSettings {
     int viewDistance = 12; // w chunkach
 };
 
+// Fizyka sceny (w Eksploratorze: "Physics").
+struct PhysicsSceneSettings {
+    glm::dvec3 gravity{0.0, -9.81, 0.0};
+    double fallenPartsDestroyHeight = -1000.0;
+};
+
+// Postac gracza w trybie Graj (w Eksploratorze: "Player"); w Lua: player.walkSpeed itd.
+struct PlayerSettings {
+    double walkSpeed = 7.0;   // m/s
+    double jumpSpeed = 7.5;   // m/s w gore przy skoku
+    double height = 1.8;      // m
+    double radius = 0.4;      // m
+    double maxSlopeDeg = 50.0;
+};
+
 struct CameraSettings {
     world::WorldPos position{0.0, 150.0, 0.0};
     float yawDeg = -90.0f;
@@ -38,6 +53,8 @@ struct SceneSettings {
     std::string name = "Untitled";
     LightingSettings lighting;
     TerrainSettings terrain;
+    PhysicsSceneSettings physics;
+    PlayerSettings player;
     CameraSettings camera; // ostatnia pozycja kamery edytora
 };
 

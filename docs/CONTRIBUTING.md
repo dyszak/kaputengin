@@ -52,16 +52,24 @@ Nowy plik `.cpp` silnika dopisz do odpowiedniej listy w `engine/CMakeLists.txt`
 
 ## Nowe API Lua
 
-Wszystko w `engine/src/scripting/ScriptEngine.cpp`:
+API jest własne (Kaput Lua API, opis w [SCRIPTING.md](SCRIPTING.md)): nazwy `lowerCamelCase`, właściwości
+jako zwykłe pola, zdarzenia przez `:on("nazwa", fn)`, wartości `vec3` / `quat` / `color`. Nie kopiujemy nazw
+z Roblox – lepiej krótko i spójnie. Wszystko w `engine/src/scripting/ScriptEngine.cpp`:
 
-1. Nowe pole obiektu: odczyt w `instIndex`, zapis w `instNewIndex` (sprawdź klasę obiektu).
-2. Nowa metoda obiektu: funkcja `int instX(lua_State*)` + wpis w tablicy metod na początku `instIndex`.
-3. Nowa globalna/serwis: rejestracja w konstruktorze `ScriptEngine` (i w `game:GetService`, jeśli to serwis).
-4. Błędy zgłaszaj przez `luaL_error` – Lua jest kompilowana jako C++, więc to wyjątek i destruktory się wykonają.
-5. Test w `tests/engine_tests.cpp` (`luaScripts`, `luaPhysics`) i opis w `docs/SCRIPTING.md`.
-6. Dostęp do fizyki: `impl(L).physics` (może być `nullptr` – wtedy pole ma działać bez fizyki).
-
-Trzymaj nazwy jak w Roblox (`PascalCase` pól, `:Metody()`), żeby skrypty dało się łatwo przenosić.
+1. Nowe pole obiektu: odczyt w `getField`, zapis w `setField` (sprawdź klasę obiektu; pola tylko do odczytu
+   zgłaszają błąd przy zapisie). Pole zapisywalne działa od razu w `scene.create(klasa, {pole = ...})`
+   i `:clone{...}` (przez `applyProps`).
+2. Nowa metoda obiektu: funkcja `int objX(lua_State*)` + wpis w `objectMethods()`.
+3. Nowa funkcja modułu (`scene`, `input`, `log`…) albo globalna: rejestracja w konstruktorze `ScriptEngine`.
+   Nowy typ wartości: metatabela przez `registerType`.
+4. Nowe zdarzenie: wartość w `Connection::EventKind`, obsługa w `:on` i miejsce w kolejności klatki
+   (`ScriptEngine::update` / `fireContacts`).
+5. Błędy zgłaszaj przez `luaL_error` – Lua jest kompilowana jako C++, więc to wyjątek i destruktory się wykonają.
+6. Dostęp do fizyki: `impl(L).physics` (może być `nullptr` – wtedy pole ma działać bez fizyki albo zgłosić
+   czytelny błąd).
+7. Test w `tests/engine_tests.cpp` (`luaScripts`, `luaPhysics`, `deleteDuringPlay`).
+8. Dokumentacja w trzech miejscach naraz: [SCRIPTING.md](SCRIPTING.md), definicje typów
+   [api/kaput.lua](api/kaput.lua) i ściągawka `kCheatSheet` w `editor/src/panels/ScriptEditor.cpp`.
 
 ## Testy
 

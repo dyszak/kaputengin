@@ -5,6 +5,10 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -86,21 +90,89 @@ public:
     }
 };
 
-// Nowe kontakty cial (wywolywane z watkow Jolt).
+// UserData ciala wewnetrznego gracza: jego kontakty raportuje CharacterVirtual (bez duplikatow).
+constexpr JPH::uint64 kCharacterInnerBody = ~JPH::uint64(0);
+
+// Poczatek/koniec kontaktu par cial (wywolywane z watkow Jolt). Jolt zglasza osobno kazda pare
+// pod-ksztaltow (np. kazdy trojkat terenu), wiec liczymy je per para cial: "touch" przy pierwszym,
+// "touchEnd" przy ostatnim.
 class Contacts final : public JPH::ContactListener {
 public:
-    void OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&,
+    void OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold,
                         JPH::ContactSettings&) override {
         const JPH::uint64 ua = a.GetUserData();
         const JPH::uint64 ub = b.GetUserData();
-        if (ua == 0 || ub == 0 || ua == ub) return; // teren nie jest obiektem sceny
+        if (ua == ub || ua == kCharacterInnerBody || ub == kCharacterInnerBody) return;
+        const JPH::RVec3 point = manifold.GetWorldSpaceContactPointOn1(0);
+        const JPH::Vec3 normal = manifold.mWorldSpaceNormal; // od a do b
+        const float speed = std::abs((b.GetPointVelocity(point) - a.GetPointVelocity(point)).Dot(normal));
+
         std::lock_guard lock(mutex);
-        pending.push_back({UUID(ua), UUID(ub)});
-        pending.push_back({UUID(ub), UUID(ua)});
+        Pair& pair = active[key(a.GetID(), b.GetID())];
+        if (pair.count++ > 0) return;
+        pair.a = ua;
+        pair.b = ub;
+        pair.idA = a.GetID().GetIndexAndSequenceNumber();
+        pair.idB = b.GetID().GetIndexAndSequenceNumber();
+        emit(ua, ub, true, {point.GetX(), point.GetY(), point.GetZ()}, {normal.GetX(), normal.GetY(), normal.GetZ()},
+             speed);
+    }
+
+    void OnContactRemoved(const JPH::SubShapeIDPair& ids) override {
+        std::lock_guard lock(mutex);
+        auto it = active.find(key(ids.GetBody1ID(), ids.GetBody2ID()));
+        if (it == active.end() || --it->second.count > 0) return;
+        emit(it->second.a, it->second.b, false, glm::dvec3(0.0), glm::dvec3(0.0), 0.0);
+        active.erase(it);
+    }
+
+    // Cialo usuwane: jego kontakty koncza sie (touchEnd), a numer ciala moze zostac uzyty ponownie.
+    void forgetBody(JPH::BodyID id) {
+        const JPH::uint32 raw = id.GetIndexAndSequenceNumber();
+        std::lock_guard lock(mutex);
+        for (auto it = active.begin(); it != active.end();) {
+            if (it->second.idA == raw || it->second.idB == raw) {
+                emit(it->second.a, it->second.b, false, glm::dvec3(0.0), glm::dvec3(0.0), 0.0);
+                it = active.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
 
     std::mutex mutex;
     std::vector<Contact> pending;
+
+private:
+    struct Pair {
+        int count = 0;
+        JPH::uint64 a = 0, b = 0;
+        JPH::uint32 idA = 0, idB = 0;
+    };
+
+    static std::uint64_t key(JPH::BodyID a, JPH::BodyID b) {
+        std::uint64_t x = a.GetIndexAndSequenceNumber(), y = b.GetIndexAndSequenceNumber();
+        if (x > y) std::swap(x, y);
+        return (x << 32) | y;
+    }
+
+    void emit(JPH::uint64 a, JPH::uint64 b, bool began, const glm::dvec3& p, const glm::dvec3& n, double speed) {
+        if (a != 0) pending.push_back({UUID(a), UUID(b), began, p, n, speed});
+        if (b != 0) pending.push_back({UUID(b), UUID(a), began, p, -n, speed});
+    }
+
+    std::unordered_map<std::uint64_t, Pair> active;
+};
+
+class IgnoreBodies final : public JPH::BodyFilter {
+public:
+    explicit IgnoreBodies(std::vector<JPH::BodyID> ids) : m_ids(std::move(ids)) {}
+    [[nodiscard]] bool ShouldCollide(const JPH::BodyID& id) const override {
+        return std::find(m_ids.begin(), m_ids.end(), id) == m_ids.end();
+    }
+
+private:
+    std::vector<JPH::BodyID> m_ids;
 };
 
 void joltTrace(const char* fmt, ...) {
@@ -255,7 +327,7 @@ struct PhysicsWorld::Impl {
         UUID visual{0};
         glm::dvec3 move{0.0};
         bool jump = false;
-        std::unordered_set<std::uint64_t> touching; // kontakty z poprzedniego kroku
+        std::unordered_map<std::uint64_t, Contact> touching; // kontakty z poprzedniego kroku (UUID -> styk)
     };
 
     Impl(scene::Scene& s, const PhysicsSettings& ps) : scene(s), settings(ps) {
@@ -284,6 +356,7 @@ struct PhysicsWorld::Impl {
 
     void destroyBody(JPH::BodyID id) {
         if (id.IsInvalid()) return;
+        contacts.forgetBody(id);
         JPH::BodyInterface& bi = system.GetBodyInterface();
         bi.RemoveBody(id);
         bi.DestroyBody(id);
@@ -497,17 +570,33 @@ struct PhysicsWorld::Impl {
         ch.ExtendedUpdate(dt, gravity, update, system.GetDefaultBroadPhaseLayerFilter(Layers::kMoving),
                           system.GetDefaultLayerFilter(Layers::kMoving), bodyFilter, {}, *tempAllocator);
 
-        // Touched dla gracza: kontakty, ktorych nie bylo w poprzednim kroku.
-        std::unordered_set<std::uint64_t> now;
+        // Kontakty gracza: nowe = "touch", zniknione = "touchEnd" (teren = UUID 0).
+        std::unordered_map<std::uint64_t, Contact> now;
         for (const JPH::CharacterVirtual::Contact& c : ch.GetActiveContacts()) {
-            if (!c.mHadCollision || c.mUserData == 0) continue;
-            now.insert(c.mUserData);
+            if (!c.mHadCollision || c.mIsSensorB) continue;
+            Contact contact;
+            contact.part = character->visual;
+            contact.other = UUID(c.mUserData);
+            contact.position = fromJolt(c.mPosition);
+            contact.normal = -fromJoltF(c.mContactNormal); // Jolt: od obiektu do gracza
+            contact.speed = std::abs(glm::dot(fromJoltF(ch.GetLinearVelocity() - c.mLinearVelocity), contact.normal));
+            now.emplace(c.mUserData, contact);
         }
         if (character->visual.valid()) {
-            for (std::uint64_t other : now) {
+            for (const auto& [other, contact] : now) {
                 if (character->touching.contains(other)) continue;
-                characterContacts.push_back({character->visual, UUID(other)});
-                characterContacts.push_back({UUID(other), character->visual});
+                characterContacts.push_back(contact);
+                if (other != 0) {
+                    Contact back = contact;
+                    std::swap(back.part, back.other);
+                    back.normal = -back.normal;
+                    characterContacts.push_back(back);
+                }
+            }
+            for (const auto& [other, contact] : character->touching) {
+                if (now.contains(other)) continue;
+                characterContacts.push_back({character->visual, UUID(other), false});
+                if (other != 0) characterContacts.push_back({UUID(other), character->visual, false});
             }
         }
         character->touching = std::move(now);
@@ -590,6 +679,7 @@ struct PhysicsWorld::Impl {
     std::unordered_map<world::ChunkCoord, TerrainChunk, world::ChunkCoordHash> terrainChunks;
     std::unique_ptr<world::TerrainGenerator> terrain;
     std::optional<Character> character;
+    CharacterSettings characterDefaults;
     std::vector<Contact> characterContacts;
     std::unordered_map<std::uint64_t, glm::dvec3> pendingVelocity; // dla Partow bez ciala (jeszcze)
     std::unordered_map<std::uint64_t, glm::dvec3> pendingImpulse;
@@ -650,7 +740,7 @@ std::vector<Contact> PhysicsWorld::takeContacts() {
     std::vector<Contact> unique;
     std::unordered_set<std::uint64_t> seen;
     for (const Contact& c : all) {
-        const std::uint64_t key = c.part.value() * 0x9E3779B97F4A7C15ull ^ c.other.value();
+        const std::uint64_t key = (c.part.value() * 0x9E3779B97F4A7C15ull ^ c.other.value()) + (c.began ? 1u : 0u);
         if (seen.insert(key).second) unique.push_back(c);
     }
     return unique;
@@ -672,6 +762,84 @@ void PhysicsWorld::setLinearVelocity(UUID part, const glm::dvec3& velocity) {
     JPH::BodyInterface& bi = m_impl->system.GetBodyInterface();
     bi.SetLinearVelocity(it->second.body, toJoltF(velocity));
     bi.ActivateBody(it->second.body);
+}
+
+glm::dvec3 PhysicsWorld::angularVelocity(UUID part) const {
+    const auto it = m_impl->bodies.find(part.value());
+    if (it == m_impl->bodies.end()) return glm::dvec3(0.0);
+    return fromJoltF(m_impl->system.GetBodyInterface().GetAngularVelocity(it->second.body));
+}
+
+void PhysicsWorld::setAngularVelocity(UUID part, const glm::dvec3& velocity) {
+    const auto it = m_impl->bodies.find(part.value());
+    if (it == m_impl->bodies.end() || !it->second.dynamic) return;
+    JPH::BodyInterface& bi = m_impl->system.GetBodyInterface();
+    bi.SetAngularVelocity(it->second.body, toJoltF(velocity));
+    bi.ActivateBody(it->second.body);
+}
+
+void PhysicsWorld::applyAngularImpulse(UUID part, const glm::dvec3& impulse) {
+    const auto it = m_impl->bodies.find(part.value());
+    if (it == m_impl->bodies.end() || !it->second.dynamic) return;
+    m_impl->system.GetBodyInterface().AddAngularImpulse(it->second.body, toJoltF(impulse));
+}
+
+double PhysicsWorld::mass(UUID part) const {
+    const auto it = m_impl->bodies.find(part.value());
+    if (it == m_impl->bodies.end() || !it->second.dynamic) return 0.0;
+    const JPH::BodyLockRead lock(m_impl->system.GetBodyLockInterface(), it->second.body);
+    if (!lock.Succeeded()) return 0.0;
+    const float inverse = lock.GetBody().GetMotionProperties()->GetInverseMass();
+    return inverse > 0.0f ? 1.0 / inverse : 0.0;
+}
+
+void PhysicsWorld::setGravity(const glm::dvec3& gravity) {
+    m_impl->settings.gravity = gravity;
+    m_impl->system.SetGravity(toJoltF(gravity));
+    // Uspione ciala nie zauwazylyby zmiany grawitacji.
+    JPH::BodyInterface& bi = m_impl->system.GetBodyInterface();
+    for (const auto& [id, rec] : m_impl->bodies)
+        if (rec.dynamic) bi.ActivateBody(rec.body);
+}
+
+glm::dvec3 PhysicsWorld::gravity() const { return m_impl->settings.gravity; }
+
+std::optional<RayHit> PhysicsWorld::raycast(const world::WorldPos& origin, const glm::dvec3& direction,
+                                            double maxDistance, const std::vector<UUID>& ignore) {
+    Impl& s = *m_impl;
+    const double len = glm::length(direction);
+    if (len < 1e-12 || maxDistance <= 0.0) return std::nullopt;
+    const glm::dvec3 dir = direction / len;
+    // Kolizja terenu istnieje tylko na zadanie - dobuduj chunki wzdluz promienia (do 2 km).
+    if (s.terrain) {
+        const double reach = std::min(maxDistance, 2048.0);
+        for (double t = 0.0; t <= reach; t += 64.0) s.requireTerrainAround(origin + dir * t);
+        s.requireTerrainAround(origin + dir * reach);
+    }
+
+    std::vector<JPH::BodyID> skip;
+    for (UUID id : ignore)
+        if (auto it = s.bodies.find(id.value()); it != s.bodies.end()) skip.push_back(it->second.body);
+    if (s.character) skip.push_back(s.character->body->GetInnerBodyID());
+    const IgnoreBodies filter(std::move(skip));
+
+    const JPH::RRayCast ray{toJolt(origin), toJoltF(dir * maxDistance)};
+    JPH::RayCastResult result;
+    if (!s.system.GetNarrowPhaseQuery().CastRay(ray, result, s.system.GetDefaultBroadPhaseLayerFilter(Layers::kMoving),
+                                                 s.system.GetDefaultLayerFilter(Layers::kMoving), filter))
+        return std::nullopt;
+
+    RayHit hit;
+    const JPH::RVec3 point = ray.GetPointOnRay(result.mFraction);
+    hit.position = fromJolt(point);
+    hit.distance = static_cast<double>(result.mFraction) * maxDistance;
+    const JPH::BodyLockRead lock(s.system.GetBodyLockInterface(), result.mBodyID);
+    if (lock.Succeeded()) {
+        const JPH::Body& body = lock.GetBody();
+        hit.part = UUID(body.GetUserData());
+        hit.normal = fromJoltF(body.GetWorldSpaceSurfaceNormal(result.mSubShapeID2, point));
+    }
+    return hit;
 }
 
 void PhysicsWorld::applyImpulse(UUID part, const glm::dvec3& impulse) {
@@ -709,12 +877,41 @@ void PhysicsWorld::spawnCharacter(const world::WorldPos& feet, UUID visual, cons
     Impl::Character c;
     c.settings = settings;
     c.visual = visual;
-    c.body = new JPH::CharacterVirtual(cs, toJolt(feet), JPH::Quat::sIdentity(), visual.value(), &s.system);
+    c.body = new JPH::CharacterVirtual(cs, toJolt(feet), JPH::Quat::sIdentity(), kCharacterInnerBody, &s.system);
+    s.characterDefaults = settings;
     s.character = std::move(c);
     if (s.terrain) s.requireTerrainAround(feet);
 }
 
 void PhysicsWorld::removeCharacter() { m_impl->character.reset(); }
+
+void PhysicsWorld::setCharacterSettings(const CharacterSettings& settings) {
+    Impl& s = *m_impl;
+    s.characterDefaults = settings;
+    if (!s.character) return;
+    const CharacterSettings old = s.character->settings;
+    if (old.height != settings.height || old.radius != settings.radius) {
+        const glm::dvec3 move = s.character->move;
+        const bool jump = s.character->jump;
+        spawnCharacter(fromJolt(s.character->body->GetPosition()), s.character->visual, settings);
+        setCharacterInput(move, jump);
+        return;
+    }
+    s.character->settings = settings;
+    s.character->body->SetMaxSlopeAngle(static_cast<float>(glm::radians(settings.maxSlopeDeg)));
+}
+
+CharacterSettings PhysicsWorld::characterSettings() const {
+    return m_impl->character ? m_impl->character->settings : m_impl->characterDefaults;
+}
+
+void PhysicsWorld::teleportCharacter(const world::WorldPos& feet) {
+    Impl& s = *m_impl;
+    if (!s.character) return;
+    s.character->body->SetPosition(toJolt(feet));
+    s.character->body->SetLinearVelocity(JPH::Vec3::sZero());
+    if (s.terrain) s.requireTerrainAround(feet);
+}
 
 void PhysicsWorld::setCharacterInput(const glm::dvec3& moveDirection, bool jump) {
     if (!m_impl->character) return;

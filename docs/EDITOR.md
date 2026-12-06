@@ -16,11 +16,11 @@ Układ paneli zapisuje się w `kaputstudio.ini` w katalogu roboczym (Widok → P
 |---|---|---|
 | Menu | `panels/MenuBar.cpp` | Plik (nowa/otwórz/zapisz), Edycja (cofnij/ponów/duplikuj/usuń), Widok, Pomoc; okna „Otwórz” i „Zapisz jako”; skróty |
 | Pasek narzędzi | `panels/Toolbar.cpp` | Zaznacz / Przesuń / Skaluj / Obróć, układ lokalny/globalny, przyciąganie do siatki, szybkie wstawianie |
-| Eksplorator | `panels/Explorer.cpp` | drzewo Workspace (przeciągnij i upuść = zmiana rodzica), Lighting, Terrain, menu kontekstowe (PPM) |
-| Właściwości | `panels/Properties.cpp` | nazwa, transformacja (pozycja, obrót w stopniach, rozmiar), kształt i kolor Partu, ustawienia oświetlenia i terenu |
+| Eksplorator | `panels/Explorer.cpp` | drzewo Workspace (przeciągnij i upuść = zmiana rodzica), ustawienia sceny Lighting, Terrain, Physics, Player, menu kontekstowe (PPM) |
+| Właściwości | `panels/Properties.cpp` | nazwa, transformacja (pozycja, obrót w stopniach, rozmiar), kształt i kolor Partu, Atrybuty (własne dane obiektu), ustawienia oświetlenia, terenu, fizyki i gracza |
 | Wstaw | `panels/Toolbox.cpp` | Blok, Kula, Walec, Klin, Płyta, Folder – wstawiane przed kamerą, do zaznaczonego Folderu |
 | Konsola | `panels/Output.cpp` | logi silnika i edytora (także `print` z Lua), filtr, poziomy |
-| Edytor kodu | `panels/ScriptEditor.cpp` | kod skryptu Lua (czcionka o stałej szerokości, Tab); w trakcie gry tylko do odczytu |
+| Edytor kodu | `panels/ScriptEditor.cpp` | kod skryptu Lua (czcionka o stałej szerokości, Tab), obok ściągawka API (przycisk **API**); w trakcie gry tylko do odczytu |
 | Widok 3D | `panels/Viewport.cpp` | kamera, zaznaczanie kliknięciem (raycast), gizmo (ImGuizmo), statystyki |
 
 Wspólny stan wszystkich paneli to `EditorContext` (`editor/src/EditorContext.h`): scena, zaznaczenie (jako UUID),
@@ -55,10 +55,14 @@ narzędzie, przyciąganie, cofanie, ścieżka pliku.
 - W trakcie gry można zaznaczać i nawet przesuwać obiekty (gizmo „rzuca” zakotwiczonymi Partami, które popychają
   inne), ale wszystko wraca do stanu sprzed gry po **Stop** (pomarańczowa ramka przypomina o tym); wraca też
   kamera edytora. Zapis sceny i cofanie są w trakcie gry wyłączone.
-- We Właściwościach sekcja **Fizyka**: `Anchored`, `CanCollide`, a w trakcie gry – prędkość obiektu.
+- We Właściwościach sekcja **Fizyka**: zakotwiczenie, kolizja, a w trakcie gry – prędkość obiektu.
+- Eksplorator → **Physics**: grawitacja i wysokość usuwania spadłych obiektów; **Player**: prędkość chodzenia
+  i skoku, wymiary postaci, nachylenie. Zapisywane w scenie; zmiany w trakcie gry działają od razu.
+- Sekcja **Atrybuty** we Właściwościach: własne pola obiektu (liczba, tak/nie, tekst, vec3, kolor), w Lua
+  `obj.attrs.nazwa`.
   Nakładka widoku pokazuje liczbę ciał, aktywne ciała, chunki kolizji terenu i pozycję gracza.
 - Szybki test z linii poleceń: `kaputstudio.exe scena.kscene --play`.
-- API skryptów: [SCRIPTING.md](SCRIPTING.md).
+- API skryptów (Kaput Lua API): [SCRIPTING.md](SCRIPTING.md), podpowiedzi dla VS Code: [api/kaput.lua](api/kaput.lua).
 
 ## Cofanie
 

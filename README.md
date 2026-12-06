@@ -2,7 +2,8 @@
 
 Silnik gier 3D w C++20 nastawiony na **otwarty świat**, z edytorem **Kaput Studio** w stylu Roblox Studio.
 Grafika: **Vulkan 1.3** (dynamic rendering, synchronization2), UI: Dear ImGui (docking) + ImGuizmo, sceny: EnTT + JSON,
-skrypty: **Lua 5.4** z API w stylu Roblox, fizyka: **Jolt Physics** (postać gracza, `Anchored`, `Touched`). W przeciwieństwie do Robloxa planujemy też **własne shadery** użytkownika
+skrypty: **Lua 5.4** z własnym **Kaput Lua API** (`vec3`/`quat`, zdarzenia `obj:on("touch")`, raycast, atrybuty),
+fizyka: **Jolt Physics** (postać gracza, kontakty, raycast). W przeciwieństwie do Robloxa planujemy też **własne shadery** użytkownika
 ([docs/SHADERS.md](docs/SHADERS.md)).
 
 Do uruchomienia wystarczy sterownik GPU z Vulkan 1.3. **Vulkan SDK nie jest wymagany**: nagłówki, volk, VMA i kompilator
@@ -60,8 +61,8 @@ Moduły silnika (`engine/include/kaput/…`):
 | `geometry/` | `kaput_core` | siatki prymitywów: blok, kula, walec, klin, płyta |
 | `world/` | `kaput_core` | teren proceduralny, chunki z LOD, `WorldStreamer`, `FloatingOrigin` |
 | `scene/` | `kaput_core` | scena (EnTT): komponenty, hierarchia, raycast, zapis `.kscene` |
-| `scripting/` | `kaput_core` | skrypty Lua 5.4 (API w stylu Roblox, piaskownica) |
-| `physics/` | `kaput_core` | fizyka Jolt: Party, kolizje terenu, postać gracza, kontakty (`Touched`) |
+| `scripting/` | `kaput_core` | skrypty Lua 5.4 (Kaput Lua API, piaskownica) |
+| `physics/` | `kaput_core` | fizyka Jolt: Party, kolizje terenu, postać gracza, kontakty, raycast |
 | `platform/` | `kaput` | okno i wejście (GLFW) |
 | `render/` | `kaput` | `Renderer` (Vulkan), `vk/` (kontekst, swapchain, pipeline), renderery terenu/siatek, `SceneRenderer` |
 | `camera/` | `kaput` | `FlyCamera` |
@@ -76,8 +77,8 @@ Moduły silnika (`engine/include/kaput/…`):
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | jak działa silnik: pętla, renderer, otwarty świat, scena |
 | [docs/EDITOR.md](docs/EDITOR.md) | Kaput Studio: panele, sterowanie, skróty |
 | [docs/SCENE_FORMAT.md](docs/SCENE_FORMAT.md) | format plików `.kscene` |
-| [docs/SCRIPTING.md](docs/SCRIPTING.md) | skrypty Lua: API, różnice względem Roblox |
-| [docs/PHYSICS.md](docs/PHYSICS.md) | fizyka Jolt: Anchored/CanCollide, teren, postać gracza, Touched |
+| [docs/SCRIPTING.md](docs/SCRIPTING.md) | skrypty Lua: pełny opis Kaput Lua API (+ [docs/api/kaput.lua](docs/api/kaput.lua) dla VS Code) |
+| [docs/PHYSICS.md](docs/PHYSICS.md) | fizyka Jolt: Party, teren, postać gracza, kontakty, ustawienia sceny |
 | [docs/SHADERS.md](docs/SHADERS.md) | własne shadery użytkownika: projekt i zasady zgodności |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | jak dodać komponent, shader, panel, test; zasady kodu |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | co jest zrobione i co dalej |

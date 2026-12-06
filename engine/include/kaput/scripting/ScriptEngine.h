@@ -1,28 +1,33 @@
 #pragma once
 
-// Silnik skryptow Lua 5.4 z API wzorowanym na Roblox (Luau):
+// Silnik skryptow Lua 5.4 z wlasnym API kaputengin ("Kaput Lua API"):
 //
-//   local part = script.Parent
-//   part.Color = Color3.fromRGB(255, 80, 40)
-//   RunService.Heartbeat:Connect(function(dt)
-//       part.Position = part.Position + Vector3.new(0, dt, 0)
+//   local crate = self                                  -- obiekt, do ktorego nalezy skrypt
+//   crate.color = color.hex("#ff8040")
+//   crate:on("touch", function(other, contact)
+//       if contact.speed > 5 then log.info("mocne uderzenie w", other) end
 //   end)
-//   task.wait(2)
-//   print("minely 2 sekundy")
+//   scene.on("update", function(dt)
+//       crate:rotate(vec3.up, 90 * dt)
+//   end)
+//   wait(2)
+//   scene.create("Part", { position = crate.position + vec3(0, 5, 0), color = color.red })
 //
-// Pelny opis API: docs/SCRIPTING.md. Skrypty dzialaja w piaskownicy (bez io/os/require),
-// kazdy w osobnym srodowisku (_ENV) ze zmienna `script`. Bledy trafiaja do logu i nie
-// przerywaja gry. Petla bez task.wait() jest przerywana po ~1 s (ochrona przed zawieszeniem).
+// Pelny opis: docs/SCRIPTING.md, definicje typow dla edytorow (LuaLS): docs/api/kaput.lua.
+// Skrypty dzialaja w piaskownicy (bez io/os/require), kazdy w osobnym srodowisku (_ENV).
+// Bledy trafiaja do logu i nie przerywaja gry. Petla bez wait() jest przerywana po ~1 s.
 //
-// Uzycie: utworz ScriptEngine dla sceny w chwili startu gry, wywolaj start(), potem
-// w kazdej klatce: physics.update(dt), fireTouched(physics.takeContacts()), update(dt).
-// Zniszczenie obiektu konczy wszystkie skrypty.
+// Uzycie: utworz ScriptEngine dla sceny w chwili startu gry, opcjonalnie setPhysics / setPlayer /
+// setInput, potem start(). W kazdej klatce: physics.update(dt), fireContacts(physics.takeContacts()),
+// update(dt). Zniszczenie ScriptEngine konczy wszystkie skrypty.
 
 #include "kaput/scene/Scene.h"
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace kaput::physics {
@@ -34,11 +39,15 @@ namespace kaput::scripting {
 
 struct ScriptStats {
     std::size_t scriptsStarted = 0;
-    std::size_t waitingThreads = 0;       // watki czekajace w task.wait()
-    std::size_t heartbeatConnections = 0; // podlaczone RunService.Heartbeat
-    std::size_t touchedConnections = 0;   // podlaczone part.Touched
-    std::size_t errors = 0;               // bledy wykonania od startu
+    std::size_t waitingThreads = 0;    // watki czekajace w wait()
+    std::size_t updateConnections = 0; // scene.on("update")
+    std::size_t eventConnections = 0;  // obj:on(...), delay, every
+    std::size_t errors = 0;            // bledy wykonania od startu
 };
+
+// Stan klawisza dla API `input` (nazwy jak "w", "space", "shift", "mouse1"; zob. docs/SCRIPTING.md).
+enum InputBits : unsigned { kInputDown = 1u, kInputPressed = 2u, kInputReleased = 4u };
+using InputQuery = std::function<unsigned(std::string_view key)>;
 
 class ScriptEngine {
 public:
@@ -48,17 +57,21 @@ public:
     ScriptEngine(const ScriptEngine&) = delete;
     ScriptEngine& operator=(const ScriptEngine&) = delete;
 
+    // Fizyka gry (opcjonalna): velocity, applyImpulse, scene.raycast, scene.gravity, player.
+    void setPhysics(physics::PhysicsWorld* physics);
+    // Postac gracza (globalne `player`): obiekt wygladu i jego czesc, ktora dotyka (touch). Przed start().
+    void setPlayer(UUID object, UUID body);
+    // Klawiatura/mysz dla `input` (bez niej input.down() zawsze zwraca false).
+    void setInput(InputQuery query);
+
     // Uruchamia wszystkie wlaczone skrypty (ScriptComponent) sceny.
     void start();
-    // Czas gry: wznawia task.wait(), wywoluje RunService.Heartbeat(dt).
+    // Zdarzenia "touch" / "touchEnd" z fizyki (PhysicsWorld::takeContacts()).
+    void fireContacts(const std::vector<physics::Contact>& contacts);
+    // Czas gry: wznawia wait(), timery delay/every, zdarzenia "destroy" i scene.on("update").
     void update(double dt);
 
-    // Fizyka gry (opcjonalna): pola Velocity / ApplyImpulse. Bez niej zwracaja zero / nic nie robia.
-    void setPhysics(physics::PhysicsWorld* physics);
-    // Wywoluje part.Touched dla nowych kontaktow z fizyki (PhysicsWorld::takeContacts()).
-    void fireTouched(const std::vector<physics::Contact>& contacts);
-
-    // Wykonuje kod Lua (np. w testach lub konsoli). script = obiekt widoczny jako `script`.
+    // Wykonuje kod Lua (np. w testach lub konsoli). script = obiekt widoczny jako `script` (i `self` = jego rodzic).
     // Zwraca false przy bledzie kompilacji lub wykonania (komunikat w logu i w lastError()).
     bool run(const std::string& code, const std::string& chunkName = "chunk", scene::Entity script = {});
 

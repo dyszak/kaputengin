@@ -13,7 +13,9 @@
 #include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <map>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace kaput::scene {
@@ -56,6 +58,17 @@ struct PartComponent {
 struct ScriptComponent {
     std::string source;
     bool enabled = true;
+};
+
+// Wlasne dane obiektu (w Lua: obj.attrs.hp = 100). Zapisywane w scenie i kopiowane przy duplikowaniu.
+struct AttributeColor {
+    glm::vec3 rgb{1.0f};
+    friend bool operator==(const AttributeColor&, const AttributeColor&) = default;
+};
+using AttributeValue = std::variant<double, bool, std::string, glm::dvec3, AttributeColor>;
+
+struct AttributesComponent {
+    std::map<std::string, AttributeValue> values; // posortowane -> stabilny zapis
 };
 
 // Nazwa klasy jak w Roblox (Part / Script / Folder) - uzywana w edytorze i API Lua.

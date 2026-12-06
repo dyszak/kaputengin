@@ -47,10 +47,23 @@ struct CharacterState {
     bool onGround = false;
 };
 
-// Nowy kontakt dwoch obiektow (do zdarzenia Touched). Zawsze w obu kierunkach: (a, b) i (b, a).
+// Poczatek (began = true) albo koniec kontaktu dwoch obiektow - zdarzenia "touch" / "touchEnd" w Lua.
+// Zawsze w obu kierunkach: (a, b) i (b, a). other = UUID(0) oznacza teren.
+// position / normal / speed sa wypelnione tylko dla poczatku kontaktu.
 struct Contact {
     UUID part;
     UUID other;
+    bool began = true;
+    world::WorldPos position{0.0}; // punkt styku
+    glm::dvec3 normal{0.0};        // od `part` w strone `other`
+    double speed = 0.0;            // predkosc zderzenia wzdluz normalnej (m/s)
+};
+
+struct RayHit {
+    UUID part{0}; // 0 = teren
+    world::WorldPos position{0.0};
+    glm::dvec3 normal{0.0};
+    double distance = 0.0;
 };
 
 struct PhysicsStats {
@@ -78,13 +91,29 @@ public:
     // Predkosc Partu (zero dla zakotwiczonych / bez ciala).
     [[nodiscard]] glm::dvec3 linearVelocity(UUID part) const;
     void setLinearVelocity(UUID part, const glm::dvec3& velocity);
+    [[nodiscard]] glm::dvec3 angularVelocity(UUID part) const; // rad/s
+    void setAngularVelocity(UUID part, const glm::dvec3& velocity);
     void applyImpulse(UUID part, const glm::dvec3& impulse);
+    void applyAngularImpulse(UUID part, const glm::dvec3& impulse);
+    [[nodiscard]] double mass(UUID part) const; // kg, 0 dla zakotwiczonych
+
+    void setGravity(const glm::dvec3& gravity);
+    [[nodiscard]] glm::dvec3 gravity() const;
+
+    // Promien przez Party z kolizja i teren (teren wzdluz promienia jest dobudowywany).
+    // Pomija `ignore` (np. sam obiekt strzelajacy) i gracza.
+    [[nodiscard]] std::optional<RayHit> raycast(const world::WorldPos& origin, const glm::dvec3& direction,
+                                                double maxDistance, const std::vector<UUID>& ignore = {});
 
     // --- postac gracza (kapsula, Jolt CharacterVirtual) ---
     // `visual` = Part (zwykle Folder z czesciami ciala), ktorego kolizje gracz ignoruje i ktory
     // jest raportowany jako `part` w kontaktach (Touched).
     void spawnCharacter(const world::WorldPos& feet, UUID visual = UUID(0), const CharacterSettings& settings = {});
     void removeCharacter();
+    // Zmiana ustawien w trakcie gry (wysokosc/promien = nowa kapsula w tym samym miejscu).
+    void setCharacterSettings(const CharacterSettings& settings);
+    [[nodiscard]] CharacterSettings characterSettings() const;
+    void teleportCharacter(const world::WorldPos& feet);
     // Kierunek ruchu w poziomie (dlugosc <= 1) i skok (wykonany, gdy gracz stoi na ziemi).
     void setCharacterInput(const glm::dvec3& moveDirection, bool jump);
     [[nodiscard]] std::optional<CharacterState> character() const;

@@ -30,7 +30,7 @@ namespace kaput::editor {
 enum class Tool { Select, Move, Scale, Rotate };
 
 // Specjalne wezly Eksploratora, ktore nie sa encjami (ustawienia sceny).
-enum class SpecialNode { None, Lighting, Terrain };
+enum class SpecialNode { None, Lighting, Terrain, Physics, Player };
 
 struct LogEntry {
     log::Level level;
@@ -96,7 +96,7 @@ struct EditorContext {
     FlyCamera editorCamera; // kamera edytora sprzed gry (wraca po Stop)
     PlayerCamera playerCamera;
     UUID playerId{0};       // Folder "Gracz" (widoczna postac)
-    UUID playerBodyId{0};   // jego Part "Tulow" - to on "dotyka" (Touched), jak czesc ciala w Roblox
+    UUID playerBodyId{0};   // jego Part "Tulow" - to on "dotyka" (touch), w Lua player.body
     world::WorldPos playerSpawn{0.0};
     glm::dvec3 playerMove{0.0}; // kierunek z klawiatury (ustawia Viewport)
     bool playerJump = false;
@@ -137,12 +137,15 @@ struct EditorContext {
     void startPlay(PlayMode mode = PlayMode::Play);
     void stopPlay();
     void togglePlay(PlayMode mode = PlayMode::Play) { playing ? stopPlay() : startPlay(mode); }
-    // Klatka gry: fizyka -> Touched -> skrypty -> postac i kamera gracza.
+    // Klatka gry: fizyka -> kontakty (touch) -> skrypty -> postac i kamera gracza.
     void updatePlay(double dt);
     [[nodiscard]] bool hasPlayer() const { return playing && playMode == PlayMode::Play; }
     // Miejsce pojawienia sie gracza: nad Partem "SpawnLocation", inaczej przed kamera.
     [[nodiscard]] world::WorldPos findPlayerSpawn();
     void spawnPlayer();
+    // Ustawienia postaci i fizyki ze sceny (wezly Player / Physics w Eksploratorze).
+    [[nodiscard]] physics::CharacterSettings characterSettings() const;
+    [[nodiscard]] physics::PhysicsSettings physicsSettings() const;
 
     // --- pliki ---
     void newScene();

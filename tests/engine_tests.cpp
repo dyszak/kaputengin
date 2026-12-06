@@ -307,42 +307,83 @@ void luaScripts() {
     scene::Scene s;
     auto part = s.createPart("Kostka", geometry::PrimitiveShape::Block);
     part.transform().position = {0.0, 10.0, 0.0};
-    s.createScript("Skrypt", R"(
-        local part = script.Parent
-        assert(part.Name == "Kostka" and part.ClassName == "Part" and part:IsA("BasePart"))
-        part.Color = Color3.fromRGB(255, 0, 0)
-        RunService.Heartbeat:Connect(function(dt)
-            part.Position = part.Position + Vector3.new(0, dt, 0)
+    s.createScript("Skrypt", R"lua(
+        assert(self.name == "Kostka" and self.class == "Part" and self:isA("Part") and self:isA("Object"))
+        assert(script.class == "Script" and script.parent == self)
+        self.color = color.hex("#ff0000")
+        assert(self.color.hex == "#ff0000" and self.color == color.rgb(255, 0, 0))
+        scene.on("update", function(dt)
+            self.position = self.position + vec3(0, dt, 0)
         end)
-        local waited = task.wait(0.5)
+        local waited = wait(0.5)
         assert(waited >= 0.5)
-        local p = Instance.new("Part", workspace)
-        p.Name = "Nowy"
-        p.Position = Vector3.new(1, 2, 3)
-        assert(workspace:FindFirstChild("Nowy") == p)
-        assert((Vector3.new(1, 2, 2) * 2).Magnitude == 6)
-    )", part);
+        local p = scene.create("Part", { name = "Nowy", position = vec3(1, 2, 3), shape = "SPHERE",
+                                         attrs = { hp = 10, tag = "wrog", dir = vec3.up, tint = color.blue } })
+        assert(p.anchored == false and p.shape == "sphere" and p.size == vec3(2))
+        assert(scene.find("Nowy") == p and #scene.findAll("Nowy") == 1)
+        assert(p.attrs.hp == 10 and p.attrs.tag == "wrog" and p.attrs.dir == vec3.up and p.attrs.tint == color.blue)
+        p.attrs.hp = p.attrs.hp - 3
+        p.attrs.tag = nil
+        local n = 0
+        for k, v in pairs(p.attrs) do n = n + 1 end
+        assert(n == 3)
+        -- typy
+        assert((vec3(1, 2, 2) * 2).length == 6 and vec3(3).x == 3 and vec3(1, 2, 3):with{y = 0} == vec3(1, 0, 3))
+        local q = quat.axis(vec3.up, 90)
+        assert((q * vec3.forward - vec3.left).length < 1e-9)
+        assert(math.abs(quat.euler(0, 45, 0).euler.y - 45) < 1e-9)
+        assert(color.hsv(120, 1, 1) == color(0, 1, 0))
+        -- hierarchia i sciezki
+        local folder = scene.create("Folder", { name = "Domek" })
+        local wall = scene.create("Part", { name = "Sciana", parent = folder, anchored = true })
+        assert(scene.find("Domek/Sciana") == wall and folder:find("Sciana") == wall and folder:child("Sciana") == wall)
+        assert(wall:isDescendantOf(folder) and #folder:descendants() == 1)
+        wall:lookAt(wall.position + vec3(1, 0, 0))
+        assert((wall.rotation.forward - vec3.right).length < 1e-6)
+        local copy = wall:clone({ name = "Kopia" })
+        assert(copy.parent == folder and copy.name == "Kopia" and copy ~= wall)
+        -- zdarzenia: destroy, timery
+        destroyed = false
+        copy:on("destroy", function() destroyed = true end)
+        copy:destroy()
+        assert(copy.alive == false and not pcall(function() return copy.name end))
+        ticks = 0
+        local timer = every(0.1, function() ticks = ticks + 1 end)
+        delay(0.25, function() timer:off() end)
+        _G.ok = true
+    )lua", part);
 
     scripting::ScriptEngine engine(s);
     engine.start();
     CHECK(engine.stats().scriptsStarted == 1);
     CHECK(engine.stats().errors == 0);
-    CHECK(engine.stats().heartbeatConnections == 0); // liczone w update()
 
-    auto findByName = [&](const std::string& name) {
-        for (entt::entity e : s.roots())
-            if (s.wrap(e).name() == name) return s.wrap(e);
-        return scene::Entity{};
-    };
-    CHECK(!findByName("Nowy"));
     for (int i = 0; i < 10; ++i) engine.update(0.1);
     CHECK(engine.stats().errors == 0);
-    CHECK(engine.stats().heartbeatConnections == 1);
+    CHECK(engine.stats().updateConnections == 1);
     CHECK(std::abs(part.transform().position.y - 11.0) < 1e-9);
     CHECK(part.get<scene::PartComponent>().color == glm::vec3(1.0f, 0.0f, 0.0f));
-    auto created = findByName("Nowy");
+    CHECK(engine.run("assert(_G.ok == true)"));
+    CHECK(engine.run("assert(destroyed == nil)")); // zmienne skryptu nie wyciekaja do innych skryptow
+    for (int i = 0; i < 10; ++i) engine.update(0.1);
+    CHECK(engine.stats().errors == 0);
+
+    // Atrybuty trafiaja do sceny i przetrwaja zapis/odczyt.
+    scene::Entity created;
+    for (entt::entity e : s.roots())
+        if (s.wrap(e).name() == "Nowy") created = s.wrap(e);
     CHECK(created.valid());
-    if (created) CHECK(created.transform().position == glm::dvec3(1.0, 2.0, 3.0));
+    if (created) {
+        CHECK(created.transform().position == glm::dvec3(1.0, 2.0, 3.0));
+        const std::string json = scene::SceneSerializer::toJson(s);
+        scene::Scene loaded;
+        CHECK(scene::SceneSerializer::fromJson(loaded, json));
+        const auto& attrs = loaded.findById(created.id()).get<scene::AttributesComponent>().values;
+        CHECK(attrs.size() == 3);
+        CHECK(std::get<double>(attrs.at("hp")) == 7.0);
+        CHECK(std::get<glm::dvec3>(attrs.at("dir")) == glm::dvec3(0.0, 1.0, 0.0));
+        CHECK(scene::SceneSerializer::toJson(loaded) == json);
+    }
 
     // Bledy nie przerywaja silnika, a piaskownica nie daje dostepu do systemu.
     CHECK(!engine.run("error('test-blad')"));
@@ -350,7 +391,9 @@ void luaScripts() {
     CHECK(!engine.run("to nie jest lua"));
     CHECK(engine.run("assert(io == nil and os == nil and require == nil and dofile == nil)"));
     CHECK(!engine.run("while true do end")); // przerwane po ~1 s
-    CHECK(engine.run("local ok = pcall(function() return workspace.Nieznane end) assert(not ok)"));
+    CHECK(!engine.run("scene.find('Nowy').nieznane = 1"));
+    CHECK(engine.lastError().find("nieznane") != std::string::npos);
+    CHECK(engine.run("assert(player == nil and input.down('w') == false and time.now > 0)"));
 }
 
 void simulate(physics::PhysicsWorld& world, double seconds) {
@@ -458,32 +501,41 @@ void luaPhysics() {
     s.settings().terrain.enabled = false;
     auto floor = s.createPart("Podloga", geometry::PrimitiveShape::Block);
     floor.transform().scale = {30.0, 1.0, 30.0};
-    s.createScript("Pulapka", R"(
-        local floor = script.Parent
-        assert(floor.Anchored == true and floor.CanCollide == true)
-        hits = 0
-        floor.Touched:Connect(function(other)
+    s.createScript("Pulapka", R"lua(
+        local floor = self
+        assert(floor.anchored == true and floor.collide == true)
+        hits, ends, maxSpeed = 0, 0, 0
+        floor:on("touch", function(other, contact)
             hits = hits + 1
-            lastHit = other.Name
-            other.Color = Color3.new(1, 0, 0)
+            lastHit = other.name
+            maxSpeed = math.max(maxSpeed, contact.speed)
+            assert(contact.normal.y > 0.9 and not contact.terrain) -- od podlogi w strone kuli
+            other.color = color.red
         end)
-        local ball = Instance.new("Part")
-        assert(ball.Anchored == false)
-        ball.Name = "Kula"
-        ball.Shape = "Sphere"
-        ball.Position = Vector3.new(0, 6, 0)
-        task.wait(2)
-        assert(hits >= 1 and lastHit == "Kula", "Touched: " .. tostring(hits))
-        assert(ball.Position.Y < 2.5, "kula nie spadla: " .. tostring(ball.Position.Y))
-        ball.Velocity = Vector3.new(0, 20, 0)
-        task.wait(0.1)
-        assert(ball.Velocity.Y > 5 and ball.Position.Y > 2)
-        ball.Anchored = true
-        local y = ball.Position.Y
-        task.wait(0.5)
-        assert(math.abs(ball.Position.Y - y) < 1e-6)
+        floor:on("touchEnd", function(other) ends = ends + 1 end)
+        local ball = scene.create("Part", { name = "Kula", shape = "sphere", position = vec3(0, 6, 0) })
+        wait(2)
+        assert(hits == 1 and lastHit == "Kula", "touch: " .. tostring(hits))
+        assert(maxSpeed > 5, "predkosc uderzenia " .. maxSpeed)
+        assert(ball.position.y < 2.5 and ball.mass > 0)
+        -- raycast w dol trafia kule, z pominieciem kuli - podloge
+        local hit = scene.raycast(vec3(0, 20, 0), vec3.down)
+        assert(hit and hit.object == ball and hit.normal.y > 0.9, "raycast")
+        hit = scene.raycast(vec3(0, 20, 0), vec3.down, 100, ball)
+        assert(hit and hit.object == floor and math.abs(hit.position.y - 0.5) < 1e-3)
+        assert(scene.raycast(vec3(0, 20, 0), vec3.up) == nil)
+        -- odbicie: touchEnd, potem zawieszenie w powietrzu
+        ball.velocity = vec3(0, 20, 0)
+        wait(0.2)
+        assert(ends >= 1 and ball.velocity.y > 5 and ball.position.y > 2)
+        ball.anchored = true
+        local y = ball.position.y
+        wait(0.5)
+        assert(math.abs(ball.position.y - y) < 1e-6)
+        scene.gravity = vec3(0, 0, 0)
+        assert(scene.gravity == vec3.zero)
         _G.done = true
-    )", floor);
+    )lua", floor);
 
     physics::PhysicsWorld world(s);
     scripting::ScriptEngine engine(s);
@@ -491,12 +543,68 @@ void luaPhysics() {
     engine.start();
     for (int i = 0; i < 4 * 60; ++i) {
         world.update(1.0 / 60.0);
-        engine.fireTouched(world.takeContacts());
+        engine.fireContacts(world.takeContacts());
         engine.update(1.0 / 60.0);
     }
     CHECK(engine.stats().errors == 0);
-    CHECK(engine.stats().touchedConnections == 1);
-    CHECK(engine.run("assert(done == true)"));
+    CHECK(engine.run("assert(_G.done == true)"));
+}
+
+// Usuwanie obiektow w trakcie gry (z fizyka, kontaktami i skryptami) - regresja crasha.
+void deleteDuringPlay() {
+    scene::Scene s; // z terenem
+    auto floor = s.createPart("Podloga", geometry::PrimitiveShape::Block);
+    floor.transform().scale = {40.0, 1.0, 40.0};
+    floor.transform().position = {0.0, 400.0, 0.0};
+    auto folder = s.createEntity("Skrzynie");
+    for (int i = 0; i < 6; ++i) {
+        auto crate = s.createPart("Skrzynia", geometry::PrimitiveShape::Block, folder);
+        crate.get<scene::PartComponent>().anchored = false;
+        crate.transform().position = {i * 1.1 - 3.0, 402.0 + i * 2.0, 0.0};
+    }
+    auto avatar = s.createEntity("Gracz");
+    auto body = s.createPart("Tulow", geometry::PrimitiveShape::Cylinder, avatar);
+    body.get<scene::PartComponent>().canCollide = false;
+    s.createScript("Niszczyciel", R"lua(
+        self:on("touch", function(other)
+            if other and other.name == "Skrzynia" and other.alive then other:destroy() end
+        end)
+        every(0.3, function()
+            local list = scene.findAll("Skrzynia")
+            if #list > 0 then list[1].parent:destroy() end -- caly folder razem z dziecmi
+        end)
+    )lua", floor);
+
+    physics::PhysicsWorld world(s);
+    world.spawnCharacter({0.0, 401.0, 0.0}, body.id());
+    scripting::ScriptEngine engine(s);
+    engine.setPhysics(&world);
+    engine.setPlayer(avatar.id(), body.id());
+    engine.start();
+    const UUID floorId = floor.id();
+    for (int i = 0; i < 90; ++i) {
+        if (i == 40) s.destroyEntity(s.findById(avatar.id())); // usuniecie wygladu gracza
+        if (i == 60) s.destroyEntity(s.findById(floorId));    // usuniecie obiektu ze skryptem i kontaktami
+        world.update(1.0 / 60.0);
+        engine.fireContacts(world.takeContacts());
+        engine.update(1.0 / 60.0);
+    }
+    CHECK(engine.stats().errors == 0);
+    CHECK(s.entityCount() == 0); // skrypt byl dzieckiem podlogi - zniknal razem z nia
+    CHECK(world.stats().bodies == 0);
+}
+
+void sceneSettingsSerialization() {
+    scene::Scene s;
+    s.settings().physics.gravity = {0.0, -3.7, 0.0};
+    s.settings().player.walkSpeed = 12.5;
+    s.settings().player.jumpSpeed = 3.0;
+    const std::string json = scene::SceneSerializer::toJson(s);
+    scene::Scene loaded;
+    CHECK(scene::SceneSerializer::fromJson(loaded, json));
+    CHECK(loaded.settings().physics.gravity == glm::dvec3(0.0, -3.7, 0.0));
+    CHECK(loaded.settings().player.walkSpeed == 12.5);
+    CHECK(loaded.settings().player.jumpSpeed == 3.0);
 }
 
 } // namespace
@@ -511,6 +619,7 @@ int main() {
         {"picking", picking},               {"primitives", primitives},
         {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
         {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},
+        {"deleteDuringPlay", deleteDuringPlay},     {"sceneSettingsSerialization", sceneSettingsSerialization},
     };
 
     for (const auto& t : tests) {

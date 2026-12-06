@@ -80,6 +80,10 @@ Entity Scene::duplicateRecursive(Entity source, Entity parent) {
         const PartComponent part = source.get<PartComponent>();
         copy.add<PartComponent>(part);
     }
+    if (source.has<AttributesComponent>()) {
+        const AttributesComponent attrs = source.get<AttributesComponent>();
+        copy.add<AttributesComponent>(attrs);
+    }
     if (source.has<ScriptComponent>()) {
         const ScriptComponent script = source.get<ScriptComponent>();
         copy.add<ScriptComponent>(script);

@@ -2,7 +2,9 @@
 
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <sstream>
+#include <type_traits>
 
 namespace kaput::scene {
 namespace {
@@ -17,6 +19,29 @@ V vec3FromJson(const json& j, const V& fallback) {
     if (!j.is_array() || j.size() != 3) return fallback;
     using T = typename V::value_type;
     return V(j[0].get<T>(), j[1].get<T>(), j[2].get<T>());
+}
+
+// Atrybuty: liczba / bool / tekst wprost, wektor i kolor jako {"vec3": [...]} / {"color": [...]}.
+json attributeToJson(const AttributeValue& value) {
+    return std::visit(
+        [](const auto& v) -> json {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, glm::dvec3>) return {{"vec3", vec3ToJson(v)}};
+            else if constexpr (std::is_same_v<T, AttributeColor>) return {{"color", vec3ToJson(v.rgb)}};
+            else return json(v);
+        },
+        value);
+}
+
+std::optional<AttributeValue> attributeFromJson(const json& j) {
+    if (j.is_boolean()) return j.get<bool>();
+    if (j.is_number()) return j.get<double>();
+    if (j.is_string()) return j.get<std::string>();
+    if (j.is_object()) {
+        if (const auto v = j.find("vec3"); v != j.end()) return vec3FromJson(*v, glm::dvec3(0.0));
+        if (const auto c = j.find("color"); c != j.end()) return AttributeColor{vec3FromJson(*c, glm::vec3(1.0f))};
+    }
+    return std::nullopt;
 }
 
 void writeEntity(const Scene& scene, entt::entity handle, json& out) {
@@ -44,6 +69,11 @@ void writeEntity(const Scene& scene, entt::entity handle, json& out) {
     if (const auto* script = reg.try_get<ScriptComponent>(handle)) {
         e["script"] = {{"source", script->source}, {"enabled", script->enabled}};
     }
+    if (const auto* attrs = reg.try_get<AttributesComponent>(handle); attrs && !attrs->values.empty()) {
+        json a = json::object();
+        for (const auto& [name, value] : attrs->values) a[name] = attributeToJson(value);
+        e["attrs"] = std::move(a);
+    }
     out.push_back(std::move(e));
 
     // Dzieci po rodzicu (w kolejnosci z Eksploratora), zeby odczyt mogl je od razu podpiac.
@@ -68,6 +98,14 @@ std::string SceneSerializer::toJson(const Scene& scene) {
         {"enabled", s.terrain.enabled},
         {"seed", s.terrain.seed},
         {"viewDistance", s.terrain.viewDistance},
+    };
+    root["physics"] = {
+        {"gravity", vec3ToJson(s.physics.gravity)},
+        {"fallenPartsDestroyHeight", s.physics.fallenPartsDestroyHeight},
+    };
+    root["player"] = {
+        {"walkSpeed", s.player.walkSpeed}, {"jumpSpeed", s.player.jumpSpeed}, {"height", s.player.height},
+        {"radius", s.player.radius},       {"maxSlope", s.player.maxSlopeDeg},
     };
     root["camera"] = {
         {"position", vec3ToJson(s.camera.position)},
@@ -102,6 +140,17 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
             s.terrain.enabled = it->value("enabled", s.terrain.enabled);
             s.terrain.seed = it->value("seed", s.terrain.seed);
             s.terrain.viewDistance = it->value("viewDistance", s.terrain.viewDistance);
+        }
+        if (const auto it = root.find("physics"); it != root.end()) {
+            s.physics.gravity = vec3FromJson(it->value("gravity", json()), s.physics.gravity);
+            s.physics.fallenPartsDestroyHeight = it->value("fallenPartsDestroyHeight", s.physics.fallenPartsDestroyHeight);
+        }
+        if (const auto it = root.find("player"); it != root.end()) {
+            s.player.walkSpeed = it->value("walkSpeed", s.player.walkSpeed);
+            s.player.jumpSpeed = it->value("jumpSpeed", s.player.jumpSpeed);
+            s.player.height = it->value("height", s.player.height);
+            s.player.radius = it->value("radius", s.player.radius);
+            s.player.maxSlopeDeg = it->value("maxSlope", s.player.maxSlopeDeg);
         }
         if (const auto it = root.find("camera"); it != root.end()) {
             s.camera.position = vec3FromJson(it->value("position", json()), s.camera.position);
@@ -140,6 +189,12 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 script.source = sc->value("source", std::string());
                 script.enabled = sc->value("enabled", true);
                 entity.add<ScriptComponent>(script);
+            }
+            if (const auto a = e.find("attrs"); a != e.end() && a->is_object()) {
+                AttributesComponent attrs;
+                for (const auto& [name, value] : a->items())
+                    if (auto v = attributeFromJson(value)) attrs.values.emplace(name, std::move(*v));
+                entity.add<AttributesComponent>(std::move(attrs));
             }
         }
         return true;

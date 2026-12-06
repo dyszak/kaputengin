@@ -36,7 +36,7 @@ void drawToolbox(EditorContext& ctx, bool* open) {
 
     // Wstawianie do zaznaczonego Folderu (jak w Roblox: nowy obiekt trafia do zaznaczonego rodzica).
     scene::Entity parent = ctx.selection();
-    // Skrypt trafia do zaznaczonego obiektu (rowniez Partu) - wtedy script.Parent to ten obiekt.
+    // Skrypt trafia do zaznaczonego obiektu (rowniez Partu) - wtedy w Lua `self` to ten obiekt.
     scene::Entity scriptParent = parent;
     if (scriptParent && scriptParent.has<scene::ScriptComponent>()) scriptParent = scriptParent.parent();
     if (parent && parent.objectClass() != scene::ObjectClass::Folder) parent = parent.parent();

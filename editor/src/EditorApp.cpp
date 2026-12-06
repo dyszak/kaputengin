@@ -34,7 +34,7 @@ void EditorApp::onGui(Engine& engine) {
     drawFileDialogs(m_ctx);
     handleShortcuts(m_ctx);
 
-    // Czas gry: fizyka, Touched, skrypty (task.wait, Heartbeat), postac i kamera gracza.
+    // Czas gry: fizyka, kontakty (touch/touchEnd), skrypty (wait, update), postac i kamera gracza.
     m_ctx.updatePlay(engine.deltaTime());
 
     // Streaming terenu i floating origin dla aktualnej pozycji kamery (po ruchu w tej klatce).

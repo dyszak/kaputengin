@@ -10,6 +10,8 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
   "lighting": { "sunDirection": [0.4, 0.8, 0.3], "skyColor": [0.62, 0.75, 0.9], "fogDensity": 0.00038, "ambient": 0.35 },
   "terrain":  { "enabled": true, "seed": 20261206, "viewDistance": 12 },
   "camera":   { "position": [10.0, 18.0, 40.0], "yaw": -100.0, "pitch": -20.0 },
+  "physics":  { "gravity": [0, -9.81, 0], "fallenPartsDestroyHeight": -1000 },
+  "player":   { "walkSpeed": 7, "jumpSpeed": 7.5, "height": 1.8, "radius": 0.4, "maxSlope": 50 },
   "entities": [
     {
       "id": 1234567890123,
@@ -22,7 +24,8 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
       "name": "Dach",
       "parent": 1234567890123,
       "transform": { "position": [0, 8.5, -2.75], "rotation": [1, 0, 0, 0], "scale": [14, 3, 6.5] },
-      "part": { "shape": "Wedge", "color": [0.7, 0.22, 0.18] }
+      "part": { "shape": "Wedge", "color": [0.7, 0.22, 0.18] },
+      "attrs": { "hp": 100, "zamek": true, "opis": "dach", "cel": { "vec3": [0, 5, 0] }, "barwa": { "color": [1, 0, 0] } }
     }
   ]
 }
@@ -39,6 +42,11 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `terrain.seed` | uint32 | ziarno generatora – ten sam seed = ten sam świat |
 | `terrain.viewDistance` | int | zasięg streamingu w chunkach (256 m) |
 | `camera` | – | ostatni widok kamery edytora |
+| `physics.gravity` | dvec3 | grawitacja (m/s²), Eksplorator → Physics |
+| `physics.fallenPartsDestroyHeight` | double | obiekty poniżej tej wysokości są usuwane w trakcie gry |
+| `player.walkSpeed`, `player.jumpSpeed` | double | prędkość chodzenia i skoku postaci gracza (m/s), Eksplorator → Player |
+| `player.height`, `player.radius` | double | wymiary kapsuły gracza (m) |
+| `player.maxSlope` | double | maksymalne nachylenie, po którym da się wejść (stopnie) |
 | `entities[].id` | uint64 | trwały UUID (≠ 0) |
 | `entities[].parent` | uint64 | UUID rodzica, `0` = bezpośrednio w Workspace |
 | `transform.position` | dvec3 | pozycja lokalna (względem rodzica), pełna precyzja double |
@@ -48,8 +56,11 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `part.color` | vec3 | kolor RGB 0–1 |
 | `part.anchored` | bool | zakotwiczony (domyślnie `true`); `false` = fizyka w trybie Graj ([PHYSICS.md](PHYSICS.md)) |
 | `part.canCollide` | bool | czy zderza się z innymi (domyślnie `true`) |
+| `attrs` | obiekt | własne dane obiektu (Lua `obj.attrs`, Właściwości → Atrybuty): liczba, bool, tekst, `{"vec3": [x,y,z]}`, `{"color": [r,g,b]}`; zapisywane tylko gdy niepuste |
 | `script.source` | string | kod Lua skryptu (zob. [SCRIPTING.md](SCRIPTING.md)) |
 | `script.enabled` | bool | czy skrypt uruchamia się w trybie Graj |
+
+Brak `physics` / `player` w starszych plikach = wartości domyślne (jak w przykładzie).
 
 Obiekt ma `part` (klasa Part), `script` (klasa Script) albo żadne z nich (Folder). Przykład skryptu:
 

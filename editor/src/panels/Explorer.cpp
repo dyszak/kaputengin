@@ -52,14 +52,17 @@ void dropTarget(EditorContext& ctx, Entity newParent) {
     ImGui::EndDragDropTarget();
 }
 
+// Zwraca true, gdy obiekt zostal usuniety (wtedy `e` jest juz niewazny).
 bool contextMenu(EditorContext& ctx, Entity e) {
-    bool destroyed = false;
     if (ImGui::BeginPopupContextItem()) {
         ctx.select(e);
         if (ImGui::MenuItem("Duplikuj", "Ctrl+D")) ctx.duplicateSelection();
         if (ImGui::MenuItem("Usuń", "Delete")) {
             ctx.deleteSelection();
-            destroyed = true;
+            // Obiekt juz nie istnieje - reszta menu (e.parent(), "Wstaw do srodka") odwolalaby sie
+            // do usunietej encji EnTT (to byl crash przy usuwaniu z menu Eksploratora).
+            ImGui::EndPopup();
+            return true;
         }
         if (ImGui::MenuItem("Pokaż", "F")) ctx.focusSelection();
         ImGui::Separator();
@@ -79,7 +82,7 @@ bool contextMenu(EditorContext& ctx, Entity e) {
         }
         ImGui::EndPopup();
     }
-    return destroyed;
+    return false;
 }
 
 void drawEntityNode(EditorContext& ctx, Entity e) {
@@ -162,6 +165,8 @@ void drawExplorer(EditorContext& ctx, bool* open) {
 
     specialNode(ctx, "      Lighting", SpecialNode::Lighting, IM_COL32(250, 210, 80, 255));
     specialNode(ctx, "      Terrain", SpecialNode::Terrain, IM_COL32(110, 180, 90, 255));
+    specialNode(ctx, "      Physics", SpecialNode::Physics, IM_COL32(230, 120, 70, 255));
+    specialNode(ctx, "      Player", SpecialNode::Player, IM_COL32(80, 140, 230, 255));
 
     ImGui::PopStyleVar();
 
