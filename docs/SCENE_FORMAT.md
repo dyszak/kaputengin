@@ -46,6 +46,17 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `transform.scale` | dvec3 | rozmiar w metrach (prymitywy mają rozmiar 1×1×1) |
 | `part.shape` | string | `Block`, `Sphere`, `Cylinder`, `Wedge`, `Plane` |
 | `part.color` | vec3 | kolor RGB 0–1 |
+| `script.source` | string | kod Lua skryptu (zob. [SCRIPTING.md](SCRIPTING.md)) |
+| `script.enabled` | bool | czy skrypt uruchamia się w trybie Graj |
+
+Obiekt ma `part` (klasa Part), `script` (klasa Script) albo żadne z nich (Folder). Przykład skryptu:
+
+```json
+{ "id": 555, "name": "Obrot", "parent": 9876543210987, "transform": { "position": [0,0,0], "rotation": [1,0,0,0], "scale": [1,1,1] },
+  "script": { "source": "print('hej')\n", "enabled": true } }
+```
+
+Planowane (zgodnie wstecz, opcjonalne): `part.material` – ścieżka materiału z własnym shaderem ([SHADERS.md](SHADERS.md)).
 
 Encje są zapisywane **w głąb** (rodzic przed dziećmi, dzieci w kolejności z Eksploratora), więc odczyt może
 od razu podpiąć dziecko do rodzica. Brakujące pola przyjmują wartości domyślne.

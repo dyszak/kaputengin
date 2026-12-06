@@ -29,6 +29,9 @@ ImU32 iconColor(Entity e) {
         const glm::vec3 c = e.get<scene::PartComponent>().color;
         return ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, 1.0f));
     }
+    if (e.has<scene::ScriptComponent>()) {
+        return e.get<scene::ScriptComponent>().enabled ? IM_COL32(170, 120, 240, 255) : IM_COL32(110, 100, 130, 255);
+    }
     return IM_COL32(230, 190, 80, 255); // Folder
 }
 
@@ -61,6 +64,7 @@ bool contextMenu(EditorContext& ctx, Entity e) {
         if (ImGui::MenuItem("Pokaż", "F")) ctx.focusSelection();
         ImGui::Separator();
         if (ImGui::BeginMenu("Wstaw do środka")) {
+            if (ImGui::MenuItem("Skrypt")) ctx.insertScript(e);
             if (ImGui::MenuItem("Folder")) ctx.insertFolder(e);
             for (int i = 0; i < static_cast<int>(geometry::PrimitiveShape::Count); ++i) {
                 const auto shape = static_cast<geometry::PrimitiveShape>(i);
@@ -93,8 +97,11 @@ void drawEntityNode(EditorContext& ctx, Entity e) {
     drawIcon(ImGui::GetItemRectMin(), ImGui::GetTreeNodeToLabelSpacing(), iconColor(e), false);
 
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) ctx.select(e);
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !hasChildren)
-        ctx.focusSelection();
+    // Podwojne klikniecie: skrypt -> edytor kodu, inny obiekt -> kamera na obiekt.
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !hasChildren) {
+        if (e.has<scene::ScriptComponent>()) ctx.openScript(e);
+        else ctx.focusSelection();
+    }
 
     if (ImGui::BeginDragDropSource()) {
         const std::uint64_t id = e.id().value();

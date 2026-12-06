@@ -70,6 +70,9 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     uniforms.cameraPos = glm::vec4(m_origin.toLocal(camera.position), 1.0f);
     uniforms.sunDirection = glm::vec4(glm::normalize(lighting.sunDirection), lighting.ambient);
     uniforms.skyFog = glm::vec4(lighting.skyColor, lighting.fogDensity);
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_startTime).count();
+    uniforms.time = glm::vec4(static_cast<float>(now), static_cast<float>(now - m_lastTime), 0.0f, 0.0f);
+    m_lastTime = now;
     m_renderer.setFrameUniforms(uniforms);
     m_renderer.setClearColor(lighting.skyColor); // dziala od nastepnej klatki
 

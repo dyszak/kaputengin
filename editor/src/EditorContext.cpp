@@ -62,11 +62,14 @@ void EditorContext::clearSelection() {
 // --- edycja ------------------------------------------------------------------
 
 void EditorContext::beginEdit() {
+    // W trybie Graj zmiany sa tymczasowe (Stop przywraca scene) - nie zapisujemy ich do cofania.
+    if (playing) return;
     undo.record(scene);
     dirty = true;
 }
 
 void EditorContext::performUndo() {
+    if (playing) return;
     if (undo.undo(scene)) {
         dirty = true;
         log::info("Cofnieto");
@@ -74,6 +77,7 @@ void EditorContext::performUndo() {
 }
 
 void EditorContext::performRedo() {
+    if (playing) return;
     if (undo.redo(scene)) {
         dirty = true;
         log::info("Ponowiono");
@@ -115,6 +119,30 @@ Entity EditorContext::insertFolder(Entity parent) {
     return e;
 }
 
+// Szablon nowego skryptu - pokazuje najczestsze elementy API (docs/SCRIPTING.md).
+constexpr const char* kScriptTemplate = R"(-- Skrypt uruchamia się po naciśnięciu "Graj" (F5).
+-- script.Parent to obiekt, w którym leży skrypt. API: docs/SCRIPTING.md
+local part = script.Parent
+
+print("Witaj z " .. part.Name)
+
+RunService.Heartbeat:Connect(function(dt)
+    -- wykonywane w każdej klatce; dt = czas klatki w sekundach
+end)
+)";
+
+Entity EditorContext::insertScript(Entity parent) {
+    beginEdit();
+    Entity e = scene.createScript("Script", kScriptTemplate, parent);
+    select(e);
+    openScript(e);
+    return e;
+}
+
+void EditorContext::openScript(Entity script) {
+    if (script && script.has<scene::ScriptComponent>()) openScriptId = script.id();
+}
+
 void EditorContext::deleteSelection() {
     Entity e = selection();
     if (!e) return;
@@ -145,9 +173,31 @@ void EditorContext::focusSelection() {
     camera.position = center - glm::dvec3(camera.forward()) * distance;
 }
 
+// --- tryb Graj ---------------------------------------------------------------
+
+void EditorContext::startPlay() {
+    if (playing) return;
+    playSnapshot = scene::SceneSerializer::toJson(scene);
+    playing = true;
+    log::info("=== Graj ===");
+    scripts = std::make_unique<scripting::ScriptEngine>(scene);
+    scripts->start();
+}
+
+void EditorContext::stopPlay() {
+    if (!playing) return;
+    scripts.reset(); // najpierw konczymy skrypty, potem przywracamy scene
+    std::string error;
+    if (!scene::SceneSerializer::fromJson(scene, playSnapshot, &error)) log::error("Nie mozna przywrocic sceny: {}", error);
+    playSnapshot.clear();
+    playing = false;
+    log::info("=== Stop (scena przywrocona) ===");
+}
+
 // --- pliki -------------------------------------------------------------------
 
 void EditorContext::newScene() {
+    stopPlay();
     scene.clear();
     scene.settings() = scene::SceneSettings{};
     undo.clear();
@@ -216,19 +266,49 @@ void EditorContext::loadDemoScene() {
     Entity props = scene.createEntity("Ksztalty");
     props.transform().position = base + glm::dvec3(20.0, 0.0, 0.0);
     Entity ball = addPart("Kula", PrimitiveShape::Sphere, props, {0.0, 3.0, 0.0}, glm::dvec3(4.0), {0.20f, 0.55f, 0.95f});
-    addPart("Walec", PrimitiveShape::Cylinder, props, {7.0, 3.0, 0.0}, {3.0, 6.0, 3.0}, {0.30f, 0.80f, 0.35f});
+    Entity pillar = addPart("Walec", PrimitiveShape::Cylinder, props, {7.0, 3.0, 0.0}, {3.0, 6.0, 3.0}, {0.30f, 0.80f, 0.35f});
     addPart("Klin", PrimitiveShape::Wedge, props, {14.0, 1.5, 0.0}, {4.0, 3.0, 4.0}, {0.95f, 0.75f, 0.20f});
     addPart("Plyta", PrimitiveShape::Plane, props, {7.0, 0.1, 8.0}, {20.0, 1.0, 8.0}, {0.35f, 0.35f, 0.38f});
 
     camera.position = base + glm::dvec3(10.0, 18.0, 40.0);
     camera.yawDeg = -100.0f;
     camera.pitchDeg = -20.0f;
+    // Przykladowe skrypty: widac je po nacisnieciu "Graj" (F5).
+    scene.createScript("Podskakiwanie", R"(-- Kula podskakuje i zmienia kolor.
+local part = script.Parent
+local start = part.Position
+local t = 0
+RunService.Heartbeat:Connect(function(dt)
+    t = t + dt
+    part.Position = start + Vector3.new(0, math.abs(math.sin(t * 3)) * 4, 0)
+    part.Color = Color3.new(0.2, 0.55 + 0.4 * math.sin(t), 0.95)
+end)
+)", ball);
+    scene.createScript("Obrot", R"(-- Walec obraca się, a co 2 sekundy nad nim pojawia się nowy klocek.
+local part = script.Parent
+local angle = 0
+RunService.Heartbeat:Connect(function(dt)
+    angle = angle + 90 * dt
+    part.Rotation = Vector3.new(0, angle, 0)
+end)
+for i = 1, 5 do
+    task.wait(2)
+    local block = Instance.new("Part", part.Parent)
+    block.Name = "Klocek" .. i
+    block.Size = Vector3.new(2, 2, 2)
+    block.Position = part.Position + Vector3.new(0, 6 + i * 2.5, 0)
+    block.Color = Color3.fromRGB(255, 60 * i, 40)
+    print("Utworzono " .. block.Name)
+end
+)", pillar);
+
     select(ball); // od razu widac gizmo i panel Wlasciwosci
     dirty = false;
     log::info("Wczytano scene demonstracyjna");
 }
 
 bool EditorContext::openScene(const std::filesystem::path& path) {
+    stopPlay();
     std::string error;
     scene::Scene loaded;
     if (!scene::SceneSerializer::loadFromFile(loaded, path, &error)) {
@@ -249,6 +329,10 @@ bool EditorContext::openScene(const std::filesystem::path& path) {
 }
 
 bool EditorContext::saveScene(const std::filesystem::path& path) {
+    if (playing) {
+        log::warn("Zatrzymaj gre (Stop), zeby zapisac scene");
+        return false;
+    }
     auto& cam = scene.settings().camera;
     cam.position = camera.position;
     cam.yawDeg = camera.yawDeg;

@@ -10,6 +10,7 @@
 #include "kaput/world/TerrainGenerator.h"
 #include "kaput/world/WorldStreamer.h"
 
+#include <chrono>
 #include <memory>
 #include <optional>
 
@@ -66,6 +67,8 @@ private:
     std::optional<scene::TerrainSettings> m_appliedTerrain;
 
     SceneRenderStats m_stats;
+    std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
+    double m_lastTime = 0.0;
 };
 
 } // namespace kaput

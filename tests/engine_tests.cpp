@@ -6,6 +6,7 @@
 #include <kaput/math/Ray.h>
 #include <kaput/scene/Scene.h>
 #include <kaput/scene/SceneSerializer.h>
+#include <kaput/scripting/ScriptEngine.h>
 #include <kaput/world/ChunkMesher.h>
 #include <kaput/world/FloatingOrigin.h>
 #include <kaput/world/TerrainGenerator.h>
@@ -226,6 +227,7 @@ void sceneSerialization() {
     part.transform().position = {1.0e7 + 0.125, 12.5, -3.0};
     part.transform().rotation = glm::normalize(glm::dquat(0.9, 0.1, 0.3, 0.0));
     part.get<scene::PartComponent>().color = {1.0f, 0.5f, 0.25f};
+    s.createScript("Skrypt", "print('hej')\n", part);
 
     const std::string json = scene::SceneSerializer::toJson(s);
     scene::Scene loaded;
@@ -233,7 +235,7 @@ void sceneSerialization() {
     CHECK(scene::SceneSerializer::fromJson(loaded, json, &error));
     CHECK(loaded.settings().name == "Test");
     CHECK(loaded.settings().terrain.seed == 77);
-    CHECK(loaded.entityCount() == 2);
+    CHECK(loaded.entityCount() == 3);
 
     auto p = loaded.findById(part.id());
     CHECK(p.valid());
@@ -243,6 +245,12 @@ void sceneSerialization() {
         CHECK(p.transform().position == part.transform().position); // double bez strat
         CHECK(p.get<scene::PartComponent>().shape == geometry::PrimitiveShape::Sphere);
         CHECK(nearlyEqual(loaded.worldMatrix(p), s.worldMatrix(part), 1e-9));
+        CHECK(p.children().size() == 1);
+        if (p.children().size() == 1) {
+            auto sc = loaded.wrap(p.children()[0]);
+            CHECK(sc.objectClass() == scene::ObjectClass::Script);
+            CHECK(sc.get<scene::ScriptComponent>().source == "print('hej')\n");
+        }
     }
     CHECK(scene::SceneSerializer::toJson(loaded) == json); // stabilny format
 
@@ -294,8 +302,57 @@ void primitives() {
     CHECK(geometry::makeBlock().indices.size() == 36);
 }
 
-} // namespace
+void luaScripts() {
+    scene::Scene s;
+    auto part = s.createPart("Kostka", geometry::PrimitiveShape::Block);
+    part.transform().position = {0.0, 10.0, 0.0};
+    s.createScript("Skrypt", R"(
+        local part = script.Parent
+        assert(part.Name == "Kostka" and part.ClassName == "Part" and part:IsA("BasePart"))
+        part.Color = Color3.fromRGB(255, 0, 0)
+        RunService.Heartbeat:Connect(function(dt)
+            part.Position = part.Position + Vector3.new(0, dt, 0)
+        end)
+        local waited = task.wait(0.5)
+        assert(waited >= 0.5)
+        local p = Instance.new("Part", workspace)
+        p.Name = "Nowy"
+        p.Position = Vector3.new(1, 2, 3)
+        assert(workspace:FindFirstChild("Nowy") == p)
+        assert((Vector3.new(1, 2, 2) * 2).Magnitude == 6)
+    )", part);
 
+    scripting::ScriptEngine engine(s);
+    engine.start();
+    CHECK(engine.stats().scriptsStarted == 1);
+    CHECK(engine.stats().errors == 0);
+    CHECK(engine.stats().heartbeatConnections == 0); // liczone w update()
+
+    auto findByName = [&](const std::string& name) {
+        for (entt::entity e : s.roots())
+            if (s.wrap(e).name() == name) return s.wrap(e);
+        return scene::Entity{};
+    };
+    CHECK(!findByName("Nowy"));
+    for (int i = 0; i < 10; ++i) engine.update(0.1);
+    CHECK(engine.stats().errors == 0);
+    CHECK(engine.stats().heartbeatConnections == 1);
+    CHECK(std::abs(part.transform().position.y - 11.0) < 1e-9);
+    CHECK(part.get<scene::PartComponent>().color == glm::vec3(1.0f, 0.0f, 0.0f));
+    auto created = findByName("Nowy");
+    CHECK(created.valid());
+    if (created) CHECK(created.transform().position == glm::dvec3(1.0, 2.0, 3.0));
+
+    // Bledy nie przerywaja silnika, a piaskownica nie daje dostepu do systemu.
+    CHECK(!engine.run("error('test-blad')"));
+    CHECK(engine.lastError().find("test-blad") != std::string::npos);
+    CHECK(!engine.run("to nie jest lua"));
+    CHECK(engine.run("assert(io == nil and os == nil and require == nil and dofile == nil)"));
+    CHECK(!engine.run("while true do end")); // przerwane po ~1 s
+    CHECK(engine.run("local ok = pcall(function() return workspace.Nieznane end) assert(not ok)"));
+}
+
+} // namespace
 int main() {
     log::setMinLevel(log::Level::Warn);
 
@@ -305,6 +362,7 @@ int main() {
         {"frustum", frustum},               {"streaming", streaming},
         {"sceneHierarchy", sceneHierarchy}, {"sceneSerialization", sceneSerialization},
         {"picking", picking},               {"primitives", primitives},
+        {"luaScripts", luaScripts},
     };
 
     for (const auto& t : tests) {

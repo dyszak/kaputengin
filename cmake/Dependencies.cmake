@@ -74,7 +74,30 @@ FetchContent_Declare(imguizmo
     GIT_SHALLOW    TRUE
     SOURCE_SUBDIR  _no_cmake)
 
-FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo)
+# --- Skrypty: Lua 5.4 (oficjalne zrodla z lua.org, budowane ponizej) ---------
+FetchContent_Declare(lua
+    URL      https://www.lua.org/ftp/lua-5.4.7.tar.gz
+    URL_HASH SHA256=9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR  _no_cmake)
+
+FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo lua)
+
+# Lua jako biblioteka statyczna (bez interpretera lua.c i kompilatora luac.c).
+# Kompilujemy ja jako C++: bledy Lua sa wtedy wyjatkami C++, a nie longjmp, wiec
+# destruktory obiektow C++ w funkcjach API (engine/src/scripting) zawsze sie wykonaja.
+# Konsekwencja: naglowki Lua dolaczamy BEZ extern "C" (nie uzywaj lua.hpp).
+file(GLOB KAPUT_LUA_SOURCES "${lua_SOURCE_DIR}/src/*.c")
+list(FILTER KAPUT_LUA_SOURCES EXCLUDE REGEX "/(lua|luac)\\.c$")
+set_source_files_properties(${KAPUT_LUA_SOURCES} PROPERTIES LANGUAGE CXX)
+add_library(kaput_lua STATIC ${KAPUT_LUA_SOURCES})
+target_include_directories(kaput_lua SYSTEM PUBLIC "${lua_SOURCE_DIR}/src")
+target_compile_options(kaput_lua PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
+if(UNIX)
+    target_compile_definitions(kaput_lua PRIVATE LUA_USE_POSIX)
+    target_link_libraries(kaput_lua PRIVATE m)
+endif()
+set_target_properties(kaput_lua PROPERTIES LINKER_LANGUAGE CXX POSITION_INDEPENDENT_CODE ON FOLDER "ThirdParty")
 
 add_library(kaput_imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp

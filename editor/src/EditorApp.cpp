@@ -13,6 +13,7 @@ void EditorApp::onInit(Engine& engine) {
 
     m_ctx.sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
     if (m_startupScene.empty() || !m_ctx.openScene(m_startupScene)) m_ctx.loadDemoScene();
+    if (m_autoPlay) m_ctx.startPlay();
     log::info("Kaput Studio gotowe. PPM - rozgladanie, WASD - ruch, LPM - zaznaczanie");
 }
 
@@ -27,10 +28,14 @@ void EditorApp::onGui(Engine& engine) {
     if (m_panels.explorer) drawExplorer(m_ctx, &m_panels.explorer);
     if (m_panels.properties) drawProperties(m_ctx, &m_panels.properties);
     if (m_panels.output) drawOutput(m_ctx, &m_panels.output);
+    drawScriptEditor(m_ctx);
     drawViewport(m_ctx, viewport, m_viewport);
 
     drawFileDialogs(m_ctx);
     handleShortcuts(m_ctx);
+
+    // Czas gry: skrypty (task.wait, RunService.Heartbeat).
+    if (m_ctx.playing && m_ctx.scripts) m_ctx.scripts->update(engine.deltaTime());
 
     // Streaming terenu i floating origin dla aktualnej pozycji kamery (po ruchu w tej klatce).
     m_ctx.sceneRenderer->update(m_ctx.scene, m_ctx.camera.position);
@@ -50,6 +55,7 @@ void EditorApp::onRender(Engine&, const FrameContext& frame) {
 }
 
 void EditorApp::onShutdown(Engine&) {
+    m_ctx.stopPlay();
     if (m_ctx.dirty) log::warn("Zamknieto edytor z niezapisanymi zmianami");
     log::removeSink(m_logSink);
     m_ctx.sceneRenderer.reset();

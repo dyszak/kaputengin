@@ -37,7 +37,11 @@ struct FrameUniforms {
     glm::vec4 cameraPos{0.0f};
     glm::vec4 sunDirection{0.4f, 0.8f, 0.3f, 0.35f}; // w = swiatlo otoczenia (ambient)
     glm::vec4 skyFog{0.62f, 0.75f, 0.90f, 1.0f / 2600.0f}; // rgb = niebo, a = gestosc mgly
+    glm::vec4 time{0.0f}; // x = sekundy od startu, y = czas klatki (dt), zw = zarezerwowane
+    // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
+    // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
+static_assert(sizeof(FrameUniforms) == 128, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
 
 struct RendererDesc {
     bool vsync = true;

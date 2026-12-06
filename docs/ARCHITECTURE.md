@@ -7,9 +7,9 @@
           \                 /
            kaput  (platform, render, camera, ui, Engine)   <- okno, Vulkan, ImGui, pętla główna
               |
-           kaput_core (core, math, geometry, world, scene)  <- czysta logika, bez GPU, testowana
+           kaput_core (core, math, geometry, world, scene, scripting)  <- czysta logika, bez GPU, testowana
               |
-  glm · EnTT · nlohmann_json · (GLFW · volk · VMA · Vulkan-Headers · Dear ImGui · ImGuizmo dla kaput)
+  glm · EnTT · nlohmann_json · Lua 5.4 · (GLFW · volk · VMA · Vulkan-Headers · Dear ImGui · ImGuizmo dla kaput)
 ```
 
 Reguła zależności: **kaput_core nigdy nie dołącza nagłówków grafiki ani okna.** Dzięki temu scena, teren, picking
@@ -82,6 +82,20 @@ uchwyty tracą ważność po usunięciu encji lub wczytaniu sceny (np. przy cofa
 
 Uwaga EnTT: `emplace` może realokować pulę komponentów – nie przekazuj do niego referencji do komponentu
 z tej samej puli (najpierw zrób kopię; zob. `Scene::duplicateRecursive`).
+
+## Skrypty
+
+`scripting::ScriptEngine` (kaput_core) wykonuje skrypty Lua sceny: jeden `lua_State` na sesję gry, każdy skrypt
+we własnym `_ENV`, wszystko w korutynach (dzięki temu `task.wait` działa wszędzie). Obiekty sceny są w Lua
+userdata z samym UUID. Edytor tworzy `ScriptEngine` przy **Graj** na scenie, a przy **Stop** niszczy go
+i przywraca scenę z migawki JSON. Opis API: [SCRIPTING.md](SCRIPTING.md).
+
+## Shadery i materiały
+
+Dziś: shadery silnika w `engine/shaders/`, kompilowane przy budowaniu. Docelowo także własne shadery
+użytkownika (materiały) kompilowane w locie – projekt i zasady zgodności: [SHADERS.md](SHADERS.md).
+Kontrakt, którego pilnujemy: set 0 = `FrameUniforms` (tylko dopisywanie pól na końcu), set 1 = materiał,
+push constants ≤ 128 B na dane obiektu.
 
 ## Wątki
 

@@ -10,6 +10,7 @@
 #include <kaput/core/Log.h>
 #include <kaput/render/SceneRenderer.h>
 #include <kaput/scene/Scene.h>
+#include <kaput/scripting/ScriptEngine.h>
 
 #include <deque>
 #include <filesystem>
@@ -74,6 +75,14 @@ struct EditorContext {
     bool wireframe = false;
     bool showStats = true;
 
+    // Tryb Graj: kopia sceny sprzed startu + silnik skryptow. Stop przywraca kopie.
+    bool playing = false;
+    std::unique_ptr<scripting::ScriptEngine> scripts;
+    std::string playSnapshot;
+
+    // Skrypt otwarty w panelu edytora kodu (0 = zaden).
+    UUID openScriptId{0};
+
     UndoStack undo;
     std::filesystem::path scenePath; // pusta = scena jeszcze niezapisana
     bool dirty = false;
@@ -96,9 +105,16 @@ struct EditorContext {
 
     scene::Entity insertPart(geometry::PrimitiveShape shape, scene::Entity parent = {});
     scene::Entity insertFolder(scene::Entity parent = {});
+    scene::Entity insertScript(scene::Entity parent = {});
+    void openScript(scene::Entity script);
     void deleteSelection();
     void duplicateSelection();
     void focusSelection(); // kamera na zaznaczony obiekt (klawisz F)
+
+    // --- tryb Graj ---
+    void startPlay();
+    void stopPlay();
+    void togglePlay() { playing ? stopPlay() : startPlay(); }
 
     // --- pliki ---
     void newScene();

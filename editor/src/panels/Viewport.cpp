@@ -113,6 +113,12 @@ void drawViewport(EditorContext& ctx, const ViewportRect& rect, ViewportState& s
     ImGui::PopStyleVar();
 
     state.hovered = ImGui::IsWindowHovered();
+    if (ctx.playing) {
+        // Ramka przypomina, ze zmiany w trakcie gry zostana cofniete po Stop.
+        ImGui::GetWindowDrawList()->AddRect(ImVec2(rect.x + 1, rect.y + 1),
+                                            ImVec2(rect.x + rect.width - 1, rect.y + rect.height - 1),
+                                            IM_COL32(240, 160, 40, 255), 0.0f, 0, 3.0f);
+    }
     drawGizmo(ctx, state.hovered);
 
     // --- kamera: PPM = rozgladanie (jak w Roblox Studio), WASD gdy mysz nad widokiem ---

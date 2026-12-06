@@ -24,7 +24,8 @@ namespace kaput::editor {
 //   +--------+------------------------------------+----------------+
 class EditorApp final : public Application {
 public:
-    explicit EditorApp(std::filesystem::path startupScene = {}) : m_startupScene(std::move(startupScene)) {}
+    explicit EditorApp(std::filesystem::path startupScene = {}, bool autoPlay = false)
+        : m_startupScene(std::move(startupScene)), m_autoPlay(autoPlay) {}
 
     void onInit(Engine& engine) override;
     void onUpdate(Engine& engine, double dt) override;
@@ -40,6 +41,7 @@ private:
     PanelVisibility m_panels;
     ViewportState m_viewport;
     std::filesystem::path m_startupScene;
+    bool m_autoPlay = false;
     std::string m_title;
     int m_logSink = -1;
 };

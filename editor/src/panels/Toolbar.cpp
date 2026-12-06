@@ -77,11 +77,20 @@ float drawToolbar(EditorContext& ctx) {
     if (toolButton("Klin", false, "Wstaw klin")) ctx.insertPart(geometry::PrimitiveShape::Wedge);
 
     groupLabel("Test");
-    ImGui::BeginDisabled();
-    toolButton("Graj", false, nullptr);
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Tryb gry pojawi się razem ze skryptami i fizyką (zob. docs/ROADMAP.md)");
+    // Graj: uruchamia skrypty na kopii sceny; Stop przywraca scene sprzed gry (jak Play w Roblox Studio).
+    const ImVec4 playColor = ctx.playing ? ImVec4(0.75f, 0.22f, 0.20f, 1.0f) : ImVec4(0.18f, 0.55f, 0.25f, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, playColor);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(playColor.x + 0.1f, playColor.y + 0.1f, playColor.z + 0.1f, 1.0f));
+    if (toolButton(ctx.playing ? "  Stop  " : "  Graj  ", false,
+                   ctx.playing ? "Zatrzymaj grę i przywróć scenę (Shift+F5)" : "Uruchom skrypty (F5)"))
+        ctx.togglePlay();
+    ImGui::PopStyleColor(2);
+    if (ctx.playing && ctx.scripts) {
+        const auto& st = ctx.scripts->stats();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%.1f s | skrypty: %zu | błędy: %zu", ctx.scripts->time(), st.scriptsStarted, st.errors);
+    }
 
     ImGui::End();
     return height;

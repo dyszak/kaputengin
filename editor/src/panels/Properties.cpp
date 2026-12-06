@@ -60,13 +60,28 @@ void entityProperties(EditorContext& ctx, Entity e) {
         trackEdit(ctx);
 
         row("Klasa");
-        ImGui::TextDisabled("%s", e.has<scene::PartComponent>() ? "Part" : "Folder");
+        ImGui::TextDisabled("%s", scene::className(e.objectClass()));
         row("Rodzic");
         const Entity parent = e.parent();
         ImGui::TextDisabled("%s", parent ? parent.name().c_str() : "Workspace");
         row("UUID");
         ImGui::TextDisabled("%016llx", static_cast<unsigned long long>(e.id().value()));
         ImGui::EndTable();
+    }
+
+    if (e.has<scene::ScriptComponent>()) {
+        // Skrypt nie ma ksztaltu ani polozenia - tylko kod i przelacznik.
+        auto& script = e.get<scene::ScriptComponent>();
+        if (ImGui::CollapsingHeader("Skrypt", ImGuiTreeNodeFlags_DefaultOpen) && beginTable("##script")) {
+            row("Włączony");
+            if (ImGui::Checkbox("##enabled", &script.enabled)) ctx.dirty = true;
+            trackEdit(ctx);
+            row("Kod");
+            if (ImGui::Button("Edytuj kod", ImVec2(-FLT_MIN, 0))) ctx.openScript(e);
+            ImGui::EndTable();
+        }
+        ImGui::TextDisabled("Skrypty działają po naciśnięciu Graj (F5).");
+        return;
     }
 
     if (ImGui::CollapsingHeader("Transformacja", ImGuiTreeNodeFlags_DefaultOpen) && beginTable("##transform")) {

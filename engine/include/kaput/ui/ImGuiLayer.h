@@ -4,6 +4,8 @@
 
 #include <string>
 
+struct ImFont;
+
 namespace kaput {
 
 class Window;
@@ -31,6 +33,9 @@ public:
     // true, gdy mysz/klawiatura sa nad UI (gra/edytor powinny je wtedy ignorowac).
     [[nodiscard]] bool wantsMouse() const;
     [[nodiscard]] bool wantsKeyboard() const;
+
+    // Czcionka o stalej szerokosci (edytor kodu); domyslna czcionka, gdy brak w systemie.
+    [[nodiscard]] static ImFont* monoFont();
 
 private:
     void applyStyle();

@@ -39,6 +39,9 @@ void writeEntity(const Scene& scene, entt::entity handle, json& out) {
             {"color", vec3ToJson(part->color)},
         };
     }
+    if (const auto* script = reg.try_get<ScriptComponent>(handle)) {
+        e["script"] = {{"source", script->source}, {"enabled", script->enabled}};
+    }
     out.push_back(std::move(e));
 
     // Dzieci po rodzicu (w kolejnosci z Eksploratora), zeby odczyt mogl je od razu podpiac.
@@ -127,6 +130,12 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 geometry::primitiveFromName(p->value("shape", "Block"), part.shape);
                 part.color = vec3FromJson(p->value("color", json()), part.color);
                 entity.add<PartComponent>(part);
+            }
+            if (const auto sc = e.find("script"); sc != e.end()) {
+                ScriptComponent script;
+                script.source = sc->value("source", std::string());
+                script.enabled = sc->value("enabled", true);
+                entity.add<ScriptComponent>(script);
             }
         }
         return true;

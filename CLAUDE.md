@@ -25,6 +25,8 @@ Uruchamianie: `build\mingw-release\editor\kaputstudio.exe` (edytor), `build\ming
 - `kaput` (platform, render, camera, ui, Engine): okno, renderer, Dear ImGui, pętla główna.
 - Scena: EnTT; trwałe referencje to `UUID`, nie `scene::Entity`. Nie przekazuj do `emplace` referencji do komponentu z tej samej puli (realokacja).
 - Edytor: każda zmiana sceny poprzedzona `ctx.beginEdit()` (cofanie oparte na migawkach JSON).
+- Skrypty: Lua 5.4 (z lua.org, kompilowana jako C++ → nagłówki Lua bez `extern "C"`), API w stylu Roblox w `engine/src/scripting/ScriptEngine.cpp`, opis w `docs/SCRIPTING.md`. Piaskownica: bez io/os/require.
+- **Własne shadery użytkownika są celem projektu** (w odróżnieniu od Roblox) – zob. `docs/SHADERS.md`. Nie zamykaj tej drogi: set 0 = `FrameUniforms` (pola tylko dopisywane na końcu, `static_assert`), set 1 zarezerwowany dla materiałów, dane obiektu w push constants ≤ 128 B, scena nie zna pipeline'ów.
 - Pozycje świata to `double` (`world::WorldPos`); na GPU idą tylko pozycje względem `FloatingOrigin`.
 - Generowanie chunków działa w wątkach `JobSystem`; wywołania Vulkan tylko w wątku głównym.
 - Grafika: Vulkan 1.3 (dynamic rendering + synchronization2), funkcje przez volk, pamięć przez VMA. Bez Vulkan SDK na tej maszynie: glslang budowany ze źródeł.

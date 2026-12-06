@@ -19,10 +19,12 @@ add_library(kaput_core STATIC
     src/world/WorldStreamer.cpp
     src/scene/Scene.cpp
     src/scene/SceneSerializer.cpp
+    src/scripting/ScriptEngine.cpp
 )
 add_library(kaput::core ALIAS kaput_core)
 target_include_directories(kaput_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(kaput_core PUBLIC glm::glm Threads::Threads EnTT::EnTT nlohmann_json::nlohmann_json)
+target_link_libraries(kaput_core PUBLIC glm::glm Threads::Threads EnTT::EnTT nlohmann_json::nlohmann_json
+    PRIVATE kaput_lua)
 # Vulkan: glebia w zakresie [0, 1] (uzywamy reverse-Z); gtx/* (decompose, quaternion).
 target_compile_definitions(kaput_core PUBLIC GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_ENABLE_EXPERIMENTAL)
 kaput_configure_target(kaput_core)

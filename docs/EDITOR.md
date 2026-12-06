@@ -19,7 +19,8 @@ Układ paneli zapisuje się w `kaputstudio.ini` w katalogu roboczym (Widok → P
 | Eksplorator | `panels/Explorer.cpp` | drzewo Workspace (przeciągnij i upuść = zmiana rodzica), Lighting, Terrain, menu kontekstowe (PPM) |
 | Właściwości | `panels/Properties.cpp` | nazwa, transformacja (pozycja, obrót w stopniach, rozmiar), kształt i kolor Partu, ustawienia oświetlenia i terenu |
 | Wstaw | `panels/Toolbox.cpp` | Blok, Kula, Walec, Klin, Płyta, Folder – wstawiane przed kamerą, do zaznaczonego Folderu |
-| Konsola | `panels/Output.cpp` | logi silnika i edytora, filtr, poziomy |
+| Konsola | `panels/Output.cpp` | logi silnika i edytora (także `print` z Lua), filtr, poziomy |
+| Edytor kodu | `panels/ScriptEditor.cpp` | kod skryptu Lua (czcionka o stałej szerokości, Tab); w trakcie gry tylko do odczytu |
 | Widok 3D | `panels/Viewport.cpp` | kamera, zaznaczanie kliknięciem (raycast), gizmo (ImGuizmo), statystyki |
 
 Wspólny stan wszystkich paneli to `EditorContext` (`editor/src/EditorContext.h`): scena, zaznaczenie (jako UUID),
@@ -39,6 +40,17 @@ narzędzie, przyciąganie, cofanie, ścieżka pliku.
 | Ctrl+D, Delete | duplikuj, usuń |
 | Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S | nowa, otwórz, zapisz, zapisz jako |
 | F1 | siatka (wireframe) |
+| F5 / Shift+F5 | Graj / Stop |
+
+## Skrypty i tryb Graj
+
+- **Wstaw → Skrypt** (albo PPM w Eksploratorze → Wstaw do środka → Skrypt) dodaje skrypt do zaznaczonego obiektu
+  i otwiera edytor kodu. Podwójne kliknięcie skryptu w Eksploratorze też go otwiera.
+- **Graj** (F5) zapisuje kopię sceny w pamięci i uruchamia skrypty. W trakcie gry można się rozglądać,
+  zaznaczać i nawet przesuwać obiekty, ale wszystko wraca do stanu sprzed gry po **Stop** (pomarańczowa ramka
+  przypomina o tym). Zapis sceny i cofanie są w trakcie gry wyłączone.
+- Szybki test z linii poleceń: `kaputstudio.exe scena.kscene --play`.
+- API skryptów: [SCRIPTING.md](SCRIPTING.md).
 
 ## Cofanie
 
@@ -49,5 +61,5 @@ Limit: 100 kroków. Przy bardzo dużych scenach można przejść na komendy (Com
 
 ## Co dalej w edytorze
 
-Zob. [ROADMAP.md](ROADMAP.md): tryb Graj (skrypty + fizyka), zaznaczanie wielu obiektów, kopiuj/wklej,
-natywne okna plików, podgląd materiałów.
+Zob. [ROADMAP.md](ROADMAP.md): fizyka i postać gracza w trybie Graj, edytor materiałów i shaderów
+([SHADERS.md](SHADERS.md)), zaznaczanie wielu obiektów, kopiuj/wklej, natywne okna plików, podświetlanie składni.

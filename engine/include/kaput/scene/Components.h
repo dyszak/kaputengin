@@ -44,6 +44,17 @@ struct HierarchyComponent {
 struct PartComponent {
     geometry::PrimitiveShape shape = geometry::PrimitiveShape::Block;
     glm::vec3 color{0.64f, 0.64f, 0.66f};
+    // Miejsce na przyszly material (wlasny shader uzytkownika) - zob. docs/SHADERS.md.
 };
+
+// Skrypt Lua (jak Script w Roblox). Zwykle dziecko Partu - w skrypcie dostepny jako script.Parent.
+// Uruchamiany tylko w trybie Graj (scripting::ScriptEngine), edytor go nie wykonuje.
+struct ScriptComponent {
+    std::string source;
+    bool enabled = true;
+};
+
+// Nazwa klasy jak w Roblox (Part / Script / Folder) - uzywana w edytorze i API Lua.
+enum class ObjectClass { Folder, Part, Script };
 
 } // namespace kaput::scene

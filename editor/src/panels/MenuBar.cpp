@@ -71,6 +71,12 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
         ImGui::EndMenu();
     }
 
+    if (ImGui::BeginMenu("Test")) {
+        if (ImGui::MenuItem("Graj", "F5", false, !ctx.playing)) ctx.startPlay();
+        if (ImGui::MenuItem("Stop", "Shift+F5", false, ctx.playing)) ctx.stopPlay();
+        ImGui::EndMenu();
+    }
+
     if (ImGui::BeginMenu("Widok")) {
         ImGui::MenuItem("Eksplorator", nullptr, &panels.explorer);
         ImGui::MenuItem("Właściwości", nullptr, &panels.properties);
@@ -92,6 +98,7 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
         ImGui::TextUnformatted("LPM              zaznacz obiekt");
         ImGui::TextUnformatted("Ctrl+1..4        Zaznacz / Przesuń / Skaluj / Obróć");
         ImGui::TextUnformatted("F                pokaż zaznaczony obiekt");
+        ImGui::TextUnformatted("F5 / Shift+F5    Graj / Stop (skrypty Lua)");
         ImGui::EndMenu();
     }
 
@@ -133,6 +140,8 @@ void handleShortcuts(EditorContext& ctx) {
     if (chord(ImGuiMod_Ctrl | ImGuiKey_3)) ctx.tool = Tool::Scale;
     if (chord(ImGuiMod_Ctrl | ImGuiKey_4)) ctx.tool = Tool::Rotate;
     if (chord(ImGuiKey_F1)) ctx.wireframe = !ctx.wireframe;
+    if (chord(ImGuiKey_F5)) ctx.startPlay();
+    if (chord(ImGuiMod_Shift | ImGuiKey_F5)) ctx.stopPlay();
 }
 
 } // namespace kaput::editor

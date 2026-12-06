@@ -4,6 +4,7 @@
 #include "kaput/platform/Window.h"
 
 #include <filesystem>
+#include <initializer_list>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
@@ -12,6 +13,8 @@
 
 namespace kaput {
 namespace {
+
+ImFont* g_monoFont = nullptr;
 
 void checkVk(VkResult result) {
     if (result != VK_SUCCESS) log::error("ImGui Vulkan backend: {}", vk::resultString(result));
@@ -27,15 +30,21 @@ void loadFonts(float size) {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/System/Library/Fonts/SFNS.ttf",
     };
-    for (const char* path : candidates) {
-        std::error_code ec;
-        if (std::filesystem::exists(path, ec)) {
-            io.Fonts->AddFontFromFileTTF(path, size, nullptr, ranges);
-            return;
+    auto loadFirst = [&](std::initializer_list<const char*> paths, float px) -> ImFont* {
+        for (const char* path : paths) {
+            std::error_code ec;
+            if (std::filesystem::exists(path, ec)) return io.Fonts->AddFontFromFileTTF(path, px, nullptr, ranges);
         }
+        return nullptr;
+    };
+
+    if (!loadFirst({candidates[0], candidates[1], candidates[2]}, size)) {
+        io.Fonts->AddFontDefault();
+        log::warn("ImGui: system font not found, using default (no Polish characters)");
     }
-    io.Fonts->AddFontDefault();
-    log::warn("ImGui: system font not found, using default (no Polish characters)");
+    g_monoFont = loadFirst({"C:/Windows/Fonts/consola.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                            "/System/Library/Fonts/Menlo.ttc"},
+                           size - 1.0f);
 }
 
 } // namespace
@@ -112,6 +121,8 @@ void ImGuiLayer::discardFrame() { ImGui::Render(); }
 
 bool ImGuiLayer::wantsMouse() const { return ImGui::GetIO().WantCaptureMouse; }
 bool ImGuiLayer::wantsKeyboard() const { return ImGui::GetIO().WantCaptureKeyboard; }
+
+ImFont* ImGuiLayer::monoFont() { return g_monoFont ? g_monoFont : ImGui::GetFont(); }
 
 void ImGuiLayer::applyStyle() {
     // Ciemny motyw w stylu edytorow (Roblox Studio / Unity) z niebieskim akcentem.

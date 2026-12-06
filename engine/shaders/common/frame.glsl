@@ -2,12 +2,15 @@
 //   #extension GL_GOOGLE_include_directive : require
 //   #include "common/frame.glsl"
 // Odpowiada strukturze kaput::FrameUniforms (render/Renderer.h).
+// To stabilne API takze dla przyszlych wlasnych shaderow uzytkownika (docs/SHADERS.md):
+// pola tylko dopisujemy na koncu, nie zmieniamy istniejacych.
 
 layout(set = 0, binding = 0) uniform FrameData {
     mat4 viewProj;  // przestrzen renderowania (wzgledem floating origin), reverse-Z
     vec4 cameraPos; // xyz
     vec4 sunDir;    // xyz = kierunek do slonca, w = swiatlo otoczenia
     vec4 skyFog;    // rgb = kolor nieba, a = gestosc mgly
+    vec4 time;      // x = sekundy od startu, y = czas klatki (dt)
 } frame;
 
 vec3 applyLighting(vec3 albedo, vec3 normal) {

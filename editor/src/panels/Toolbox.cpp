@@ -7,20 +7,23 @@
 namespace kaput::editor {
 namespace {
 
+enum class ItemKind { Part, Folder, Script };
+
 struct ToolboxItem {
     const char* label;
     const char* description;
-    bool folder;
+    ItemKind kind;
     geometry::PrimitiveShape shape;
 };
 
 constexpr ToolboxItem kItems[] = {
-    {"Blok", "Prostopadłościan - podstawowy klocek do budowania", false, geometry::PrimitiveShape::Block},
-    {"Kula", "Kula", false, geometry::PrimitiveShape::Sphere},
-    {"Walec", "Walec (oś Y)", false, geometry::PrimitiveShape::Cylinder},
-    {"Klin", "Klin - rampy i dachy", false, geometry::PrimitiveShape::Wedge},
-    {"Płyta", "Cienka płaszczyzna (podłoże, podłoga)", false, geometry::PrimitiveShape::Plane},
-    {"Folder", "Pusty obiekt do grupowania", true, geometry::PrimitiveShape::Block},
+    {"Blok", "Prostopadłościan - podstawowy klocek do budowania", ItemKind::Part, geometry::PrimitiveShape::Block},
+    {"Kula", "Kula", ItemKind::Part, geometry::PrimitiveShape::Sphere},
+    {"Walec", "Walec (oś Y)", ItemKind::Part, geometry::PrimitiveShape::Cylinder},
+    {"Klin", "Klin - rampy i dachy", ItemKind::Part, geometry::PrimitiveShape::Wedge},
+    {"Płyta", "Cienka płaszczyzna (podłoże, podłoga)", ItemKind::Part, geometry::PrimitiveShape::Plane},
+    {"Folder", "Pusty obiekt do grupowania", ItemKind::Folder, geometry::PrimitiveShape::Block},
+    {"Skrypt", "Skrypt Lua - działa po naciśnięciu Graj (F5). Wstawiany do zaznaczonego obiektu.", ItemKind::Script, geometry::PrimitiveShape::Block},
 };
 
 } // namespace
@@ -33,7 +36,10 @@ void drawToolbox(EditorContext& ctx, bool* open) {
 
     // Wstawianie do zaznaczonego Folderu (jak w Roblox: nowy obiekt trafia do zaznaczonego rodzica).
     scene::Entity parent = ctx.selection();
-    if (parent && parent.has<scene::PartComponent>()) parent = parent.parent();
+    // Skrypt trafia do zaznaczonego obiektu (rowniez Partu) - wtedy script.Parent to ten obiekt.
+    scene::Entity scriptParent = parent;
+    if (scriptParent && scriptParent.has<scene::ScriptComponent>()) scriptParent = scriptParent.parent();
+    if (parent && parent.objectClass() != scene::ObjectClass::Folder) parent = parent.parent();
     ImGui::TextDisabled("Wstaw do: %s", parent ? parent.name().c_str() : "Workspace");
     ImGui::Spacing();
 
@@ -45,8 +51,11 @@ void drawToolbox(EditorContext& ctx, bool* open) {
     for (const ToolboxItem& item : kItems) {
         if (column++ % columns != 0) ImGui::SameLine();
         if (ImGui::Button(item.label, ImVec2(tile, tile * 0.6f))) {
-            if (item.folder) ctx.insertFolder(parent);
-            else ctx.insertPart(item.shape, parent);
+            switch (item.kind) {
+            case ItemKind::Folder: ctx.insertFolder(parent); break;
+            case ItemKind::Script: ctx.insertScript(scriptParent); break;
+            case ItemKind::Part: ctx.insertPart(item.shape, parent); break;
+            }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", item.description);
     }

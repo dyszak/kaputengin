@@ -67,6 +67,7 @@ public:
     [[nodiscard]] const std::string& name() const { return get<NameComponent>().name; }
     [[nodiscard]] TransformComponent& transform() { return get<TransformComponent>(); }
     [[nodiscard]] Entity parent() const;
+    [[nodiscard]] ObjectClass objectClass() const;
     [[nodiscard]] const std::vector<entt::entity>& children() const { return get<HierarchyComponent>().children; }
 
     [[nodiscard]] entt::entity handle() const { return m_handle; }
@@ -96,6 +97,8 @@ public:
     Entity createEntity(const std::string& name, Entity parent = {}, UUID id = UUID());
     // Tworzy "Part" (widoczny ksztalt) - skrot dla createEntity + PartComponent.
     Entity createPart(const std::string& name, geometry::PrimitiveShape shape, Entity parent = {});
+    // Tworzy skrypt Lua (ScriptComponent), zwykle jako dziecko Partu.
+    Entity createScript(const std::string& name, const std::string& source, Entity parent = {});
     void destroyEntity(Entity entity); // usuwa tez wszystkie dzieci
     Entity duplicate(Entity entity);   // gleboka kopia z nowymi UUID, ten sam rodzic
     void clear();
@@ -157,5 +160,19 @@ void Entity::remove() {
 }
 
 inline Entity Entity::parent() const { return {get<HierarchyComponent>().parent, m_scene}; }
+
+inline ObjectClass Entity::objectClass() const {
+    if (has<PartComponent>()) return ObjectClass::Part;
+    if (has<ScriptComponent>()) return ObjectClass::Script;
+    return ObjectClass::Folder;
+}
+
+inline const char* className(ObjectClass c) {
+    switch (c) {
+    case ObjectClass::Part: return "Part";
+    case ObjectClass::Script: return "Script";
+    default: return "Folder";
+    }
+}
 
 } // namespace kaput::scene

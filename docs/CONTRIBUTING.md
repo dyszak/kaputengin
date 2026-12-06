@@ -36,7 +36,10 @@ Nowy plik `.cpp` silnika dopisz do odpowiedniej listy w `engine/CMakeLists.txt`
 1. Plik `engine/shaders/<nazwa>.vert|frag` (wspólne rzeczy: `#include "common/frame.glsl"`).
 2. Dopisz go w `kaput_compile_shaders(...)` w `engine/CMakeLists.txt`.
 3. W C++: `#include "shaders/<nazwa>.vert.h"` → tablica `kSpv_<nazwa>_vert`; pipeline przez `vk::GraphicsPipelineDesc`.
-4. Układ: set 0 = `Renderer::frameSetLayout()` (uniformy klatki), dane per obiekt w push constants.
+4. Układ: set 0 = `Renderer::frameSetLayout()` (uniformy klatki), set 1 zarezerwowany dla materiałów,
+   dane per obiekt w push constants (≤ 128 B).
+5. Nowe dane klatki: pole na **końcu** `FrameUniforms` i bloku `FrameData` w `frame.glsl` (popraw `static_assert`).
+   To kontrakt także dla przyszłych shaderów użytkownika – zob. [SHADERS.md](SHADERS.md).
 
 ## Nowy panel edytora
 
@@ -46,6 +49,18 @@ Nowy plik `.cpp` silnika dopisz do odpowiedniej listy w `engine/CMakeLists.txt`
 3. Wywołanie w `EditorApp::onGui`, flaga widoczności w `PanelVisibility`, pozycja w menu Widok
    i (opcjonalnie) miejsce w `EditorApp::buildDefaultLayout`.
 4. Każda zmiana sceny: najpierw `ctx.beginEdit()`.
+
+## Nowe API Lua
+
+Wszystko w `engine/src/scripting/ScriptEngine.cpp`:
+
+1. Nowe pole obiektu: odczyt w `instIndex`, zapis w `instNewIndex` (sprawdź klasę obiektu).
+2. Nowa metoda obiektu: funkcja `int instX(lua_State*)` + wpis w tablicy metod na początku `instIndex`.
+3. Nowa globalna/serwis: rejestracja w konstruktorze `ScriptEngine` (i w `game:GetService`, jeśli to serwis).
+4. Błędy zgłaszaj przez `luaL_error` – Lua jest kompilowana jako C++, więc to wyjątek i destruktory się wykonają.
+5. Test w `tests/engine_tests.cpp` (`luaScripts`) i opis w `docs/SCRIPTING.md`.
+
+Trzymaj nazwy jak w Roblox (`PascalCase` pól, `:Metody()`), żeby skrypty dało się łatwo przenosić.
 
 ## Testy
 

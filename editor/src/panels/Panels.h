@@ -13,6 +13,8 @@ inline constexpr const char* kExplorerWindow = "Eksplorator###Explorer";
 inline constexpr const char* kPropertiesWindow = "Właściwości###Properties";
 inline constexpr const char* kToolboxWindow = "Wstaw###Toolbox";
 inline constexpr const char* kOutputWindow = "Konsola###Output";
+// Edytor kodu: tytul zmienia sie z nazwa skryptu, staly jest tylko identyfikator.
+inline constexpr const char* kScriptEditorWindow = "###ScriptEditor";
 
 struct PanelVisibility {
     bool explorer = true;
@@ -30,6 +32,8 @@ void drawExplorer(EditorContext& ctx, bool* open);
 void drawProperties(EditorContext& ctx, bool* open);
 void drawToolbox(EditorContext& ctx, bool* open);
 void drawOutput(EditorContext& ctx, bool* open);
+// Edytor kodu otwartego skryptu (ctx.openScriptId); zamyka sie sam, gdy nic nie jest otwarte.
+void drawScriptEditor(EditorContext& ctx);
 
 // Widok 3D: klikanie (picking), gizmo, kamera, nakladka ze statystykami.
 // rect = obszar srodkowego wezla dokowania (tam, gdzie widac scene).

@@ -10,6 +10,7 @@ add_executable(kaputstudio
     src/panels/Properties.cpp
     src/panels/Toolbox.cpp
     src/panels/Output.cpp
+    src/panels/ScriptEditor.cpp
     src/panels/Viewport.cpp
 )
 
