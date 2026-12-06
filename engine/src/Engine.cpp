@@ -12,11 +12,13 @@ Engine::Engine(const EngineConfig& config) {
     m_window = std::make_unique<Window>(config.window);
     m_renderer = std::make_unique<Renderer>(
         *m_window, RendererDesc{.vsync = config.window.vsync, .enableValidation = config.enableValidation});
+    if (config.enableImGui) m_imgui = std::make_unique<ImGuiLayer>(*m_window, *m_renderer, config.imgui);
     m_jobs = std::make_unique<JobSystem>(config.workerThreads);
 }
 
 Engine::~Engine() {
     m_jobs.reset();     // najpierw watki robocze
+    m_imgui.reset();    // UI (zasoby GPU)
     m_renderer.reset(); // potem GPU (czeka az skonczy prace)
     m_window.reset();   // na koncu okno
     log::info("kaputengin stopped");
@@ -38,16 +40,19 @@ int Engine::run(Application& app) {
         last = now;
         m_time += m_deltaTime;
 
+        if (m_imgui) m_imgui->beginFrame();
         app.onUpdate(*this, m_deltaTime);
+        if (m_imgui) app.onGui(*this);
 
         const glm::ivec2 fb = m_window->framebufferSize();
-        if (fb.x <= 0 || fb.y <= 0) {
-            m_window->waitEvents(); // zminimalizowane - nie marnuj CPU/GPU
-            continue;
-        }
-        if (FrameContext* frame = m_renderer->beginFrame()) {
+        FrameContext* frame = (fb.x > 0 && fb.y > 0) ? m_renderer->beginFrame() : nullptr;
+        if (frame) {
             app.onRender(*this, *frame);
+            if (m_imgui) m_imgui->render(frame->cmd);
             m_renderer->endFrame();
+        } else {
+            if (m_imgui) m_imgui->discardFrame();
+            if (fb.x <= 0 || fb.y <= 0) m_window->waitEvents(); // zminimalizowane - nie marnuj CPU/GPU
         }
         ++m_frame;
     }

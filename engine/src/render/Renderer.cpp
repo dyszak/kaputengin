@@ -61,13 +61,72 @@ Renderer::~Renderer() {
         vkDestroySemaphore(dev, f.imageAvailable, nullptr);
         vkDestroyFence(dev, f.fence, nullptr);
         vkDestroyCommandPool(dev, f.pool, nullptr);
+        vmaDestroyBuffer(m_context->allocator(), f.uniforms.buffer, f.uniforms.allocation);
     }
+    vkDestroyDescriptorPool(dev, m_descriptorPool, nullptr);
+    vkDestroyDescriptorSetLayout(dev, m_frameSetLayout, nullptr);
     m_swapchain.reset();
     m_context.reset();
 }
 
 void Renderer::createFrames() {
     VkDevice dev = m_context->device();
+
+    // Uklad descriptor setu klatki: jeden uniform buffer widoczny w vertex i fragment shaderze.
+    const VkDescriptorSetLayoutBinding binding{
+        .binding = 0,
+        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    };
+    const VkDescriptorSetLayoutCreateInfo layoutInfo{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 1,
+        .pBindings = &binding,
+    };
+    KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &layoutInfo, nullptr, &m_frameSetLayout));
+
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight};
+    const VkDescriptorPoolCreateInfo descPoolInfo{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = kFramesInFlight,
+        .poolSizeCount = 1,
+        .pPoolSizes = &poolSize,
+    };
+    KAPUT_VK_CHECK(vkCreateDescriptorPool(dev, &descPoolInfo, nullptr, &m_descriptorPool));
+
+    for (auto& f : m_frames) {
+        const VkBufferCreateInfo bufferInfo{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                            .size = sizeof(FrameUniforms),
+                                            .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT};
+        VmaAllocationCreateInfo alloc{};
+        alloc.usage = VMA_MEMORY_USAGE_AUTO;
+        alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo mapped{};
+        KAPUT_VK_CHECK(vmaCreateBuffer(m_context->allocator(), &bufferInfo, &alloc, &f.uniforms.buffer,
+                                       &f.uniforms.allocation, &mapped));
+        f.uniforms.size = sizeof(FrameUniforms);
+        f.uniformsMapped = mapped.pMappedData;
+
+        const VkDescriptorSetAllocateInfo setInfo{
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = m_descriptorPool,
+            .descriptorSetCount = 1,
+            .pSetLayouts = &m_frameSetLayout,
+        };
+        KAPUT_VK_CHECK(vkAllocateDescriptorSets(dev, &setInfo, &f.frameSet));
+        const VkDescriptorBufferInfo bufferDesc{f.uniforms.buffer, 0, sizeof(FrameUniforms)};
+        const VkWriteDescriptorSet write{
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = f.frameSet,
+            .dstBinding = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .pBufferInfo = &bufferDesc,
+        };
+        vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
+    }
+
     for (auto& f : m_frames) {
         const VkCommandPoolCreateInfo poolInfo{
             .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -382,5 +441,14 @@ void Renderer::flushDeletions(bool all) {
 }
 
 void Renderer::waitIdle() { vkDeviceWaitIdle(m_context->device()); }
+
+void Renderer::setFrameUniforms(const FrameUniforms& uniforms) {
+    // Bezpieczne: fence tej klatki zostal juz odczekany w beginFrame, GPU nie czyta tego bufora.
+    Frame& frame = m_frames[m_frameNumber % kFramesInFlight];
+    std::memcpy(frame.uniformsMapped, &uniforms, sizeof(FrameUniforms));
+    vmaFlushAllocation(m_context->allocator(), frame.uniforms.allocation, 0, sizeof(FrameUniforms));
+}
+
+VkDescriptorSet Renderer::frameSet() const { return m_frames[m_frameNumber % kFramesInFlight].frameSet; }
 
 } // namespace kaput

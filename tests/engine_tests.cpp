@@ -1,7 +1,11 @@
-// Testy logiki swiata (bez okna i GPU). Uruchamiane przez CTest.
+// Testy logiki silnika (bez okna i GPU). Uruchamiane przez CTest.
 #include <kaput/core/JobSystem.h>
 #include <kaput/core/Log.h>
+#include <kaput/geometry/Primitives.h>
 #include <kaput/math/Frustum.h>
+#include <kaput/math/Ray.h>
+#include <kaput/scene/Scene.h>
+#include <kaput/scene/SceneSerializer.h>
 #include <kaput/world/ChunkMesher.h>
 #include <kaput/world/FloatingOrigin.h>
 #include <kaput/world/TerrainGenerator.h>
@@ -169,6 +173,127 @@ void streaming() {
     } // destruktor streamera nie moze sie zawiesic
 }
 
+// --- scena -------------------------------------------------------------------
+
+bool nearlyEqual(const glm::dmat4& a, const glm::dmat4& b, double eps = 1e-9) {
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r)
+            if (std::abs(a[c][r] - b[c][r]) > eps) return false;
+    return true;
+}
+
+void sceneHierarchy() {
+    scene::Scene s;
+    auto folder = s.createEntity("Folder");
+    auto a = s.createPart("A", geometry::PrimitiveShape::Block, folder);
+    auto b = s.createPart("B", geometry::PrimitiveShape::Sphere, a);
+    CHECK(s.entityCount() == 3);
+    CHECK(s.roots().size() == 1);
+    CHECK(b.parent() == a);
+    CHECK(s.isAncestorOf(folder, b));
+    CHECK(!s.setParent(folder, b)); // cykl
+    CHECK(s.findById(b.id()) == b);
+
+    // Zmiana rodzica zachowuje pozycje w swiecie.
+    folder.transform().position = {100.0, 0.0, 0.0};
+    a.transform().position = {0.0, 5.0, 0.0};
+    a.transform().rotation = glm::angleAxis(0.7, glm::dvec3(0.0, 1.0, 0.0));
+    a.transform().scale = {2.0, 3.0, 4.0};
+    const glm::dmat4 before = s.worldMatrix(a);
+    CHECK(s.setParent(a, scene::Entity{}));
+    CHECK(s.roots().size() == 2);
+    CHECK(nearlyEqual(before, s.worldMatrix(a), 1e-6));
+
+    auto copy = s.duplicate(a);
+    CHECK(copy.id() != a.id());
+    CHECK(copy.children().size() == 1);
+    CHECK(s.entityCount() == 5);
+
+    const UUID bId = b.id(); // po usunieciu uchwyt b jest niewazny
+    s.destroyEntity(a);
+    CHECK(s.entityCount() == 3);
+    CHECK(!b.valid());
+    CHECK(!s.findById(bId));
+}
+
+void sceneSerialization() {
+    scene::Scene s;
+    s.settings().name = "Test";
+    s.settings().terrain.seed = 77;
+    s.settings().lighting.fogDensity = 0.01f;
+    auto folder = s.createEntity("Grupa");
+    auto part = s.createPart("Kula", geometry::PrimitiveShape::Sphere, folder);
+    part.transform().position = {1.0e7 + 0.125, 12.5, -3.0};
+    part.transform().rotation = glm::normalize(glm::dquat(0.9, 0.1, 0.3, 0.0));
+    part.get<scene::PartComponent>().color = {1.0f, 0.5f, 0.25f};
+
+    const std::string json = scene::SceneSerializer::toJson(s);
+    scene::Scene loaded;
+    std::string error;
+    CHECK(scene::SceneSerializer::fromJson(loaded, json, &error));
+    CHECK(loaded.settings().name == "Test");
+    CHECK(loaded.settings().terrain.seed == 77);
+    CHECK(loaded.entityCount() == 2);
+
+    auto p = loaded.findById(part.id());
+    CHECK(p.valid());
+    if (p) {
+        CHECK(p.name() == "Kula");
+        CHECK(p.parent().id() == folder.id());
+        CHECK(p.transform().position == part.transform().position); // double bez strat
+        CHECK(p.get<scene::PartComponent>().shape == geometry::PrimitiveShape::Sphere);
+        CHECK(nearlyEqual(loaded.worldMatrix(p), s.worldMatrix(part), 1e-9));
+    }
+    CHECK(scene::SceneSerializer::toJson(loaded) == json); // stabilny format
+
+    CHECK(!scene::SceneSerializer::fromJson(loaded, "{ \"format\": \"inny\" }", &error));
+}
+
+void picking() {
+    Ray ray{{0.0, 0.0, 10.0}, {0.0, 0.0, -1.0}};
+    auto t = intersectAabb(ray, glm::dvec3(-1.0), glm::dvec3(1.0));
+    CHECK(t && std::abs(*t - 9.0) < 1e-9);
+    t = intersectSphere(ray, {0.0, 0.0, 0.0}, 2.0);
+    CHECK(t && std::abs(*t - 8.0) < 1e-9);
+    CHECK(!intersectAabb(ray, {5.0, 5.0, -1.0}, {6.0, 6.0, 1.0}));
+
+    scene::Scene s;
+    auto nearPart = s.createPart("Blisko", geometry::PrimitiveShape::Block);
+    nearPart.transform().position = {0.0, 0.0, 2.0};
+    auto farPart = s.createPart("Daleko", geometry::PrimitiveShape::Sphere);
+    farPart.transform().position = {0.0, 0.0, -5.0};
+    farPart.transform().scale = glm::dvec3(4.0);
+    auto hit = s.raycast(ray);
+    CHECK(hit && hit->entity == nearPart && std::abs(hit->distance - 7.5) < 1e-9);
+
+    s.destroyEntity(nearPart);
+    hit = s.raycast(ray);
+    CHECK(hit && hit->entity == farPart && std::abs(hit->distance - 13.0) < 1e-9);
+}
+
+void primitives() {
+    using geometry::PrimitiveShape;
+    for (int i = 0; i < static_cast<int>(PrimitiveShape::Count); ++i) {
+        const auto shape = static_cast<PrimitiveShape>(i);
+        const geometry::MeshData m = geometry::makePrimitive(shape);
+        CHECK(!m.vertices.empty() && m.indices.size() % 3 == 0);
+
+        PrimitiveShape parsed{};
+        CHECK(geometry::primitiveFromName(geometry::primitiveName(shape), parsed) && parsed == shape);
+
+        for (std::size_t t = 0; t < m.indices.size(); t += 3) {
+            const auto& a = m.vertices[m.indices[t]];
+            const auto& b = m.vertices[m.indices[t + 1]];
+            const auto& c = m.vertices[m.indices[t + 2]];
+            CHECK(glm::all(glm::lessThanEqual(glm::abs(a.position), glm::vec3(0.5001f))));
+            // Trojkaty CCW patrzac z zewnatrz (zgodnie z normalna) - wazne dla backface cullingu.
+            const glm::vec3 geometric = glm::cross(b.position - a.position, c.position - a.position);
+            if (glm::length(geometric) > 1e-6f) CHECK(glm::dot(geometric, a.normal + b.normal + c.normal) > 0.0f);
+        }
+    }
+    CHECK(geometry::makeBlock().indices.size() == 36);
+}
+
 } // namespace
 
 int main() {
@@ -178,6 +303,8 @@ int main() {
         {"chunkCoords", chunkCoords},       {"floatingOrigin", floatingOrigin},
         {"terrainDeterminism", terrainDeterminism}, {"chunkMesh", chunkMesh},
         {"frustum", frustum},               {"streaming", streaming},
+        {"sceneHierarchy", sceneHierarchy}, {"sceneSerialization", sceneSerialization},
+        {"picking", picking},               {"primitives", primitives},
     };
 
     for (const auto& t : tests) {

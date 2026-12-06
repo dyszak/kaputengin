@@ -14,9 +14,17 @@ ctest --preset mingw-release
 ```
 Przed commitem: kompilacja bez ostrzeżeń + zielone testy.
 
+Uruchamianie: `build\mingw-release\editor\kaputstudio.exe` (edytor), `build\mingw-release\samples\openworld\openworld.exe` (przykład).
+
+## Struktura
+- `engine/` silnik, `editor/` Kaput Studio (panele w `editor/src/panels/`, jeden plik = jeden panel), `samples/` przykładowe gry, `tests/` testy, `docs/` dokumentacja.
+- Szczegóły: `docs/ARCHITECTURE.md`, `docs/EDITOR.md`, `docs/SCENE_FORMAT.md`, `docs/CONTRIBUTING.md` (jak dodać komponent/shader/panel), `docs/ROADMAP.md`. Aktualizuj je razem z kodem.
+
 ## Architektura
-- `kaput_core` (engine/src/core, math, world): bez OpenGL/GLFW, w pełni testowalne w `tests/`.
-- `kaput` (platform, render, scene, Engine): okno, renderer, pętla główna.
+- `kaput_core` (engine/src/core, math, geometry, world, scene): bez Vulkan/GLFW/ImGui, w pełni testowalne w `tests/`.
+- `kaput` (platform, render, camera, ui, Engine): okno, renderer, Dear ImGui, pętla główna.
+- Scena: EnTT; trwałe referencje to `UUID`, nie `scene::Entity`. Nie przekazuj do `emplace` referencji do komponentu z tej samej puli (realokacja).
+- Edytor: każda zmiana sceny poprzedzona `ctx.beginEdit()` (cofanie oparte na migawkach JSON).
 - Pozycje świata to `double` (`world::WorldPos`); na GPU idą tylko pozycje względem `FloatingOrigin`.
 - Generowanie chunków działa w wątkach `JobSystem`; wywołania Vulkan tylko w wątku głównym.
 - Grafika: Vulkan 1.3 (dynamic rendering + synchronization2), funkcje przez volk, pamięć przez VMA. Bez Vulkan SDK na tej maszynie: glslang budowany ze źródeł.

@@ -1,26 +1,42 @@
-# -----------------------------------------------------------------------------
-# kaput_core: logika niezalezna od grafiki (watki, matematyka, swiat, streaming)
-# -----------------------------------------------------------------------------
+# =============================================================================
+# kaput_core - logika bez grafiki i okna (w pelni testowalna w tests/)
+#   core/      podstawy: log, watki, UUID
+#   math/      frustum, promienie (picking)
+#   geometry/  siatki CPU, prymitywy (blok, kula, walec...)
+#   world/     otwarty swiat: teren, chunki, streaming, floating origin
+#   scene/     scena: encje (EnTT), komponenty, hierarchia, zapis/odczyt JSON
+# =============================================================================
 add_library(kaput_core STATIC
     src/core/Log.cpp
     src/core/JobSystem.cpp
+    src/core/UUID.cpp
     src/math/Frustum.cpp
+    src/math/Ray.cpp
+    src/geometry/Primitives.cpp
     src/world/FloatingOrigin.cpp
     src/world/TerrainGenerator.cpp
     src/world/ChunkMesher.cpp
     src/world/WorldStreamer.cpp
+    src/scene/Scene.cpp
+    src/scene/SceneSerializer.cpp
 )
 add_library(kaput::core ALIAS kaput_core)
 target_include_directories(kaput_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(kaput_core PUBLIC glm::glm Threads::Threads)
-# Vulkan: glebia w zakresie [0, 1] (uzywamy reverse-Z).
-target_compile_definitions(kaput_core PUBLIC GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
+target_link_libraries(kaput_core PUBLIC glm::glm Threads::Threads EnTT::EnTT nlohmann_json::nlohmann_json)
+# Vulkan: glebia w zakresie [0, 1] (uzywamy reverse-Z); gtx/* (decompose, quaternion).
+target_compile_definitions(kaput_core PUBLIC GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_ENABLE_EXPERIMENTAL)
 kaput_configure_target(kaput_core)
 set_target_properties(kaput_core PROPERTIES FOLDER "Engine")
 
-# -----------------------------------------------------------------------------
-# kaput: platforma (okno, wejscie), renderer Vulkan, kamera, petla silnika
-# -----------------------------------------------------------------------------
+# =============================================================================
+# kaput - wszystko, co potrzebuje okna i GPU
+#   platform/  okno, klawiatura, mysz (GLFW)
+#   render/vk/ niskopoziomowa warstwa Vulkan (Context, Swapchain, Pipeline)
+#   render/    Renderer (klatki), renderery terenu i siatek, SceneRenderer
+#   camera/    kamery
+#   ui/        Dear ImGui (warstwa UI dla edytora i debug-overlay w grach)
+#   Engine     petla glowna + Application
+# =============================================================================
 add_library(kaput STATIC
     src/Engine.cpp
     src/platform/Window.cpp
@@ -32,17 +48,22 @@ add_library(kaput STATIC
     src/render/vk/Pipeline.cpp
     src/render/Renderer.cpp
     src/render/TerrainRenderer.cpp
-    src/scene/FlyCamera.cpp
+    src/render/MeshRenderer.cpp
+    src/render/SceneRenderer.cpp
+    src/camera/FlyCamera.cpp
+    src/ui/ImGuiLayer.cpp
 )
 add_library(kaput::engine ALIAS kaput)
 target_include_directories(kaput PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(kaput PUBLIC kaput_core kaput_volk kaput_vma PRIVATE glfw)
+target_link_libraries(kaput PUBLIC kaput_core kaput_volk kaput_vma kaput_imgui PRIVATE glfw)
 kaput_configure_target(kaput)
 set_target_properties(kaput PROPERTIES FOLDER "Engine")
 
 kaput_compile_shaders(kaput
     shaders/terrain.vert
     shaders/terrain.frag
+    shaders/mesh.vert
+    shaders/mesh.frag
 )
 
 # Implementacja VMA to kod zewnetrzny - bez ostrzezen.

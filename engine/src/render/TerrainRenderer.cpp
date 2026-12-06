@@ -1,6 +1,5 @@
 #include "kaput/render/TerrainRenderer.h"
 
-#include "kaput/math/Frustum.h"
 #include "kaput/render/vk/Pipeline.h"
 
 #include <array>
@@ -15,15 +14,8 @@ namespace kaput {
 namespace {
 
 struct TerrainPush {
-    glm::mat4 viewProj;
     glm::vec4 chunkOffset;
-    glm::vec4 cameraPos;
-    glm::vec4 sunDir;
-    glm::vec4 skyFog;
 };
-static_assert(sizeof(TerrainPush) == 128, "push constants must fit the guaranteed 128 bytes");
-
-constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
 } // namespace
 
@@ -31,9 +23,12 @@ TerrainRenderer::TerrainRenderer(Renderer& renderer, double chunkSize)
     : m_renderer(renderer), m_chunkSize(chunkSize) {
     VkDevice dev = renderer.device();
 
-    const VkPushConstantRange pushRange{kPushStages, 0, sizeof(TerrainPush)};
+    const VkDescriptorSetLayout setLayout = renderer.frameSetLayout();
+    const VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(TerrainPush)};
     const VkPipelineLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1,
+        .pSetLayouts = &setLayout,
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &pushRange,
     };
@@ -66,8 +61,7 @@ TerrainRenderer::TerrainRenderer(Renderer& renderer, double chunkSize)
 
 TerrainRenderer::~TerrainRenderer() {
     m_renderer.waitIdle();
-    for (auto& [coord, e] : m_chunks) release(e);
-    m_chunks.clear();
+    clear();
 
     VkDevice dev = m_renderer.device();
     if (m_wireframePipeline) vkDestroyPipeline(dev, m_wireframePipeline, nullptr);
@@ -78,6 +72,11 @@ TerrainRenderer::~TerrainRenderer() {
 void TerrainRenderer::release(Entry& e) {
     m_renderer.destroyBuffer(e.vertices);
     m_renderer.destroyBuffer(e.indices);
+}
+
+void TerrainRenderer::clear() {
+    for (auto& [coord, e] : m_chunks) release(e);
+    m_chunks.clear();
 }
 
 void TerrainRenderer::onChunkReady(world::ChunkMeshData&& data) {
@@ -102,35 +101,28 @@ void TerrainRenderer::onChunkUnloaded(world::ChunkCoord coord) {
     m_chunks.erase(it);
 }
 
-void TerrainRenderer::render(const FrameContext& frame, const TerrainRenderParams& p) {
-    VkCommandBuffer cmd = frame.cmd;
-    const bool wireframe = p.wireframe && m_wireframePipeline;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe ? m_wireframePipeline : m_pipeline);
-
-    TerrainPush push{
-        .viewProj = p.viewProj,
-        .chunkOffset = glm::vec4(0.0f),
-        .cameraPos = glm::vec4(p.cameraPos, 1.0f),
-        .sunDir = glm::vec4(glm::normalize(p.sunDirection), 0.0f),
-        .skyFog = glm::vec4(p.skyColor, p.fogDensity),
-    };
-    vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(TerrainPush), &push);
-
-    const Frustum frustum = Frustum::fromMatrix(p.viewProj);
-    const auto cs = static_cast<float>(m_chunkSize);
-
+void TerrainRenderer::render(const FrameContext& frame, const Frustum& frustum, const world::WorldPos& floatingOrigin,
+                             bool wireframe) {
     m_stats = {};
     m_stats.chunks = m_chunks.size();
+    if (m_chunks.empty()) return;
+
+    VkCommandBuffer cmd = frame.cmd;
+    const bool wire = wireframe && m_wireframePipeline;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wire ? m_wireframePipeline : m_pipeline);
+    const VkDescriptorSet set = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
+
+    const auto cs = static_cast<float>(m_chunkSize);
     for (auto& [coord, e] : m_chunks) {
         // Roznica liczona w double, dopiero wynik (maly) trafia do float.
-        const glm::vec3 offset(e.origin - p.floatingOrigin);
+        const glm::vec3 offset(e.origin - floatingOrigin);
         const glm::vec3 min = offset + glm::vec3(0.0f, e.minY, 0.0f);
         const glm::vec3 max = offset + glm::vec3(cs, e.maxY, cs);
         if (!frustum.intersectsAabb(min, max)) continue;
 
-        const glm::vec4 chunkOffset(offset, 0.0f);
-        vkCmdPushConstants(cmd, m_layout, kPushStages, offsetof(TerrainPush, chunkOffset), sizeof(glm::vec4),
-                           &chunkOffset);
+        const TerrainPush push{glm::vec4(offset, 0.0f)};
+        vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(push), &push);
         const VkDeviceSize zero = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &e.vertices.buffer, &zero);
         vkCmdBindIndexBuffer(cmd, e.indices.buffer, 0, VK_INDEX_TYPE_UINT32);

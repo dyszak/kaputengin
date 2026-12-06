@@ -4,6 +4,7 @@
 #include "kaput/platform/Input.h"
 #include "kaput/platform/Window.h"
 #include "kaput/render/Renderer.h"
+#include "kaput/ui/ImGuiLayer.h"
 
 #include <cstdint>
 #include <memory>
@@ -12,12 +13,15 @@ namespace kaput {
 
 class Engine;
 
-// Gra dziedziczy po Application i nadpisuje potrzebne metody.
+// Gra (lub edytor) dziedziczy po Application i nadpisuje potrzebne metody.
+// Kolejnosc w kazdej klatce: onUpdate -> onGui -> onRender.
 class Application {
 public:
     virtual ~Application() = default;
     virtual void onInit(Engine&) {}
     virtual void onUpdate(Engine&, double /*dt*/) {}
+    // Interfejs Dear ImGui (tylko gdy EngineConfig::enableImGui).
+    virtual void onGui(Engine&) {}
     // Wywolywane miedzy beginFrame/endFrame - mozna nagrywac komendy do frame.cmd.
     virtual void onRender(Engine&, const FrameContext& /*frame*/) {}
     // Wywolywane przed zniszczeniem renderera - tu zwalniaj zasoby GPU.
@@ -27,6 +31,8 @@ public:
 struct EngineConfig {
     WindowDesc window;
     unsigned workerThreads = 0; // 0 = automatycznie
+    bool enableImGui = false;
+    ImGuiLayerDesc imgui;
 #ifdef NDEBUG
     bool enableValidation = false;
 #else
@@ -42,7 +48,7 @@ public:
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
-    // Glowna petla: wejscie -> update -> render (Vulkan) -> present.
+    // Glowna petla: wejscie -> update -> UI -> render (Vulkan) -> present.
     int run(Application& app);
     void quit() { m_running = false; }
 
@@ -50,6 +56,7 @@ public:
     [[nodiscard]] Input& input() { return m_input; }
     [[nodiscard]] JobSystem& jobs() { return *m_jobs; }
     [[nodiscard]] Renderer& renderer() { return *m_renderer; }
+    [[nodiscard]] ImGuiLayer* imgui() { return m_imgui.get(); } // nullptr, gdy UI wylaczone
 
     [[nodiscard]] double time() const { return m_time; }
     [[nodiscard]] double deltaTime() const { return m_deltaTime; }
@@ -58,6 +65,7 @@ public:
 private:
     std::unique_ptr<Window> m_window;
     std::unique_ptr<Renderer> m_renderer;
+    std::unique_ptr<ImGuiLayer> m_imgui;
     std::unique_ptr<JobSystem> m_jobs;
     Input m_input;
     bool m_running = true;

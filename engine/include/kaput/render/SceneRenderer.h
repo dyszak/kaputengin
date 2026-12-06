@@ -1,0 +1,71 @@
+#pragma once
+
+#include "kaput/camera/FlyCamera.h"
+#include "kaput/core/JobSystem.h"
+#include "kaput/render/MeshRenderer.h"
+#include "kaput/render/Renderer.h"
+#include "kaput/render/TerrainRenderer.h"
+#include "kaput/scene/Scene.h"
+#include "kaput/world/FloatingOrigin.h"
+#include "kaput/world/TerrainGenerator.h"
+#include "kaput/world/WorldStreamer.h"
+
+#include <memory>
+#include <optional>
+
+namespace kaput {
+
+struct SceneRenderOptions {
+    bool wireframe = false;
+    entt::entity selected = entt::null; // obrys zaznaczenia (edytor)
+};
+
+struct SceneRenderStats {
+    TerrainRenderStats terrain;
+    MeshRenderStats meshes;
+    world::StreamingStats streaming;
+};
+
+// Wysokopoziomowy renderer swiata: laczy teren (streaming chunkow), Party sceny,
+// oswietlenie i floating origin. Uzywany przez edytor i przez gry.
+//
+//   update()  - raz na klatke przed renderowaniem (origin, streaming, zmiany ustawien terenu)
+//   render()  - w trakcie klatki (miedzy Renderer::beginFrame i endFrame)
+class SceneRenderer {
+public:
+    SceneRenderer(Renderer& renderer, JobSystem& jobs);
+    ~SceneRenderer();
+
+    SceneRenderer(const SceneRenderer&) = delete;
+    SceneRenderer& operator=(const SceneRenderer&) = delete;
+
+    void update(const scene::Scene& scene, const world::WorldPos& cameraPosition);
+    void render(const FrameContext& frame, scene::Scene& scene, const FlyCamera& camera,
+                const SceneRenderOptions& options = {});
+
+    // Macierz projekcja*widok w przestrzeni renderowania (do pickingu i gizmo).
+    [[nodiscard]] glm::mat4 viewProj(const FlyCamera& camera, float aspect) const;
+    [[nodiscard]] glm::mat4 view(const FlyCamera& camera) const { return camera.view(m_origin.origin()); }
+
+    [[nodiscard]] const world::FloatingOrigin& origin() const { return m_origin; }
+    // Wysokosc terenu w danym punkcie (brak, gdy teren wylaczony).
+    [[nodiscard]] std::optional<double> terrainHeight(double x, double z) const;
+    [[nodiscard]] const SceneRenderStats& stats() const { return m_stats; }
+
+private:
+    void rebuildTerrain(const scene::TerrainSettings& settings);
+
+    Renderer& m_renderer;
+    JobSystem& m_jobs;
+    world::FloatingOrigin m_origin;
+
+    std::shared_ptr<world::TerrainGenerator> m_terrain;
+    std::unique_ptr<world::WorldStreamer> m_streamer;
+    std::unique_ptr<TerrainRenderer> m_terrainRenderer;
+    std::unique_ptr<MeshRenderer> m_meshRenderer;
+    std::optional<scene::TerrainSettings> m_appliedTerrain;
+
+    SceneRenderStats m_stats;
+};
+
+} // namespace kaput

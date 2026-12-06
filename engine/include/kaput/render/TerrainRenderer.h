@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kaput/math/Frustum.h"
 #include "kaput/render/Renderer.h"
 #include "kaput/world/ChunkMesher.h"
 #include "kaput/world/WorldTypes.h"
@@ -9,23 +10,14 @@
 
 namespace kaput {
 
-struct TerrainRenderParams {
-    glm::mat4 viewProj{1.0f};        // w przestrzeni renderowania (wzgledem floating origin)
-    glm::vec3 cameraPos{0.0f};       // w przestrzeni renderowania
-    world::WorldPos floatingOrigin{0.0};
-    glm::vec3 sunDirection{0.4f, 0.8f, 0.3f};
-    glm::vec3 skyColor{0.62f, 0.75f, 0.90f};
-    float fogDensity = 1.0f / 2600.0f;
-    bool wireframe = false;
-};
-
 struct TerrainRenderStats {
     std::size_t chunks = 0;
     std::size_t drawnChunks = 0;
     std::size_t triangles = 0;
 };
 
-// Trzyma bufory chunkow na GPU i rysuje je z frustum cullingiem.
+// Trzyma bufory chunkow terenu na GPU i rysuje je z frustum cullingiem.
+// Dane klatki (kamera, slonce, mgla) bierze z Renderer::frameSet().
 class TerrainRenderer {
 public:
     TerrainRenderer(Renderer& renderer, double chunkSize = world::kDefaultChunkSize);
@@ -36,8 +28,10 @@ public:
 
     void onChunkReady(world::ChunkMeshData&& mesh);
     void onChunkUnloaded(world::ChunkCoord coord);
+    void clear(); // usuwa wszystkie chunki (np. po zmianie ziarna terenu)
 
-    void render(const FrameContext& frame, const TerrainRenderParams& params);
+    void render(const FrameContext& frame, const Frustum& frustum, const world::WorldPos& floatingOrigin,
+                bool wireframe);
 
     [[nodiscard]] const TerrainRenderStats& stats() const { return m_stats; }
 

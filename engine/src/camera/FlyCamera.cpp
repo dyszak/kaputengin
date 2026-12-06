@@ -1,4 +1,4 @@
-#include "kaput/scene/FlyCamera.h"
+﻿#include "kaput/camera/FlyCamera.h"
 
 #include "kaput/platform/Input.h"
 

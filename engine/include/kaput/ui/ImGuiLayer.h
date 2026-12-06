@@ -1,0 +1,44 @@
+#pragma once
+
+#include "kaput/render/Renderer.h"
+
+#include <string>
+
+namespace kaput {
+
+class Window;
+
+struct ImGuiLayerDesc {
+    std::string iniFile = "imgui.ini"; // uklad paneli (pusty = bez zapisu)
+    bool docking = true;               // przeciaganie i dokowanie paneli
+    float fontSize = 17.0f;
+};
+
+// Integracja Dear ImGui (GLFW + Vulkan, dynamic rendering). Wlaczana przez EngineConfig::enableImGui.
+// UI rysujesz w Application::onGui(); Engine sam wywola beginFrame/render.
+class ImGuiLayer {
+public:
+    ImGuiLayer(Window& window, Renderer& renderer, const ImGuiLayerDesc& desc = {});
+    ~ImGuiLayer();
+
+    ImGuiLayer(const ImGuiLayer&) = delete;
+    ImGuiLayer& operator=(const ImGuiLayer&) = delete;
+
+    void beginFrame();
+    void render(VkCommandBuffer cmd); // zamyka klatke UI i nagrywa jej rysowanie
+    void discardFrame();              // zamyka klatke UI bez rysowania (np. okno zminimalizowane)
+
+    // true, gdy mysz/klawiatura sa nad UI (gra/edytor powinny je wtedy ignorowac).
+    [[nodiscard]] bool wantsMouse() const;
+    [[nodiscard]] bool wantsKeyboard() const;
+
+private:
+    void applyStyle();
+
+    Renderer& m_renderer;
+    std::string m_iniFile;
+    VkDescriptorPool m_pool = VK_NULL_HANDLE;
+    VkFormat m_colorFormat = VK_FORMAT_UNDEFINED;
+};
+
+} // namespace kaput

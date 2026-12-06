@@ -1,0 +1,112 @@
+#include "EditorApp.h"
+
+#include <imgui.h>
+#include <imgui_internal.h> // DockBuilder*
+
+namespace kaput::editor {
+
+void EditorApp::onInit(Engine& engine) {
+    m_ctx.engine = &engine;
+    m_logSink = log::addSink([this](log::Level level, double time, std::string_view message) {
+        m_ctx.logs.add(level, time, message);
+    });
+
+    m_ctx.sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
+    if (m_startupScene.empty() || !m_ctx.openScene(m_startupScene)) m_ctx.loadDemoScene();
+    log::info("Kaput Studio gotowe. PPM - rozgladanie, WASD - ruch, LPM - zaznaczanie");
+}
+
+void EditorApp::onUpdate(Engine&, double) {}
+
+void EditorApp::onGui(Engine& engine) {
+    drawMenuBar(m_ctx, m_panels);
+    const float toolbarHeight = drawToolbar(m_ctx);
+    const ViewportRect viewport = drawDockSpace(toolbarHeight);
+
+    if (m_panels.toolbox) drawToolbox(m_ctx, &m_panels.toolbox);
+    if (m_panels.explorer) drawExplorer(m_ctx, &m_panels.explorer);
+    if (m_panels.properties) drawProperties(m_ctx, &m_panels.properties);
+    if (m_panels.output) drawOutput(m_ctx, &m_panels.output);
+    drawViewport(m_ctx, viewport, m_viewport);
+
+    drawFileDialogs(m_ctx);
+    handleShortcuts(m_ctx);
+
+    // Streaming terenu i floating origin dla aktualnej pozycji kamery (po ruchu w tej klatce).
+    m_ctx.sceneRenderer->update(m_ctx.scene, m_ctx.camera.position);
+
+    const std::string title = m_ctx.windowTitle();
+    if (title != m_title) {
+        m_title = title;
+        engine.window().setTitle(title);
+    }
+}
+
+void EditorApp::onRender(Engine&, const FrameContext& frame) {
+    const scene::Entity selected = m_ctx.selection();
+    m_ctx.sceneRenderer->render(frame, m_ctx.scene, m_ctx.camera,
+                                {.wireframe = m_ctx.wireframe,
+                                 .selected = selected.valid() ? selected.handle() : entt::null});
+}
+
+void EditorApp::onShutdown(Engine&) {
+    if (m_ctx.dirty) log::warn("Zamknieto edytor z niezapisanymi zmianami");
+    log::removeSink(m_logSink);
+    m_ctx.sceneRenderer.reset();
+}
+
+ViewportRect EditorApp::drawDockSpace(float toolbarHeight) {
+    // Okno-gospodarz dokowania pod paskiem narzedzi. Srodkowy wezel jest "przezroczysty":
+    // tam widac scene 3D renderowana na calym oknie.
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 pos(vp->WorkPos.x, vp->WorkPos.y + toolbarHeight);
+    const ImVec2 size(vp->WorkSize.x, std::max(vp->WorkSize.y - toolbarHeight, 1.0f));
+    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(size);
+    ImGui::SetNextWindowViewport(vp->ID);
+
+    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                       ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoBackground |
+                                       ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
+                                       ImGuiWindowFlags_NoSavedSettings;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::Begin("##DockHost", nullptr, flags);
+    ImGui::PopStyleVar(3);
+
+    const ImGuiID dockId = ImGui::GetID("KaputDockSpace");
+    if (ImGui::DockBuilderGetNode(dockId) == nullptr || m_panels.resetLayout) {
+        m_panels = PanelVisibility{};
+        buildDefaultLayout(dockId);
+    }
+    ImGui::DockSpace(dockId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_PassthruCentralNode);
+    ImGui::End();
+
+    ViewportRect rect{pos.x, pos.y, size.x, size.y};
+    if (const ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dockId)) {
+        rect = {central->Pos.x, central->Pos.y, central->Size.x, central->Size.y};
+    }
+    return rect;
+}
+
+void EditorApp::buildDefaultLayout(unsigned dockId) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::DockBuilderRemoveNode(dockId);
+    ImGui::DockBuilderAddNode(dockId, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodeSize(dockId, vp->WorkSize);
+
+    ImGuiID center = dockId;
+    ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.22f, nullptr, &center);
+    const ImGuiID rightBottom = ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.55f, nullptr, &right);
+    const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.15f, nullptr, &center);
+    const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.22f, nullptr, &center);
+
+    ImGui::DockBuilderDockWindow(kExplorerWindow, right);
+    ImGui::DockBuilderDockWindow(kPropertiesWindow, rightBottom);
+    ImGui::DockBuilderDockWindow(kToolboxWindow, left);
+    ImGui::DockBuilderDockWindow(kOutputWindow, bottom);
+    ImGui::DockBuilderFinish(dockId);
+}
+
+} // namespace kaput::editor

@@ -1,0 +1,138 @@
+#include "panels/Panels.h"
+
+#include <kaput/Engine.h>
+
+#include <cstring>
+#include <imgui.h>
+
+namespace kaput::editor {
+namespace {
+
+// Bufor sciezki dla okien "Otworz" / "Zapisz jako".
+char g_pathBuffer[512] = "scenes/demo.kscene";
+
+void setPathBuffer(const std::string& path) {
+    std::strncpy(g_pathBuffer, path.c_str(), sizeof(g_pathBuffer) - 1);
+    g_pathBuffer[sizeof(g_pathBuffer) - 1] = '\0';
+}
+
+std::string defaultScenePath(const EditorContext& ctx) {
+    if (!ctx.scenePath.empty()) return ctx.scenePath.generic_string();
+    return "scenes/" + ctx.scene.settings().name + ".kscene";
+}
+
+bool pathPopup(const char* id, const char* button, bool* confirmed) {
+    bool open = true;
+    *confirmed = false;
+    ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal(id, &open, ImGuiWindowFlags_AlwaysAutoResize)) return false;
+
+    ImGui::TextUnformatted("Ścieżka pliku sceny (*.kscene):");
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(500);
+    const bool enter = ImGui::InputText("##path", g_pathBuffer, sizeof(g_pathBuffer),
+                                        ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::Spacing();
+    if (ImGui::Button(button, ImVec2(120, 0)) || enter) {
+        *confirmed = true;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Anuluj", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return true;
+}
+
+} // namespace
+
+void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
+    if (!ImGui::BeginMainMenuBar()) return;
+
+    if (ImGui::BeginMenu("Plik")) {
+        if (ImGui::MenuItem("Nowa scena", "Ctrl+N")) ctx.newScene();
+        if (ImGui::MenuItem("Scena demo")) ctx.loadDemoScene();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Otwórz...", "Ctrl+O")) ctx.requestOpenDialog = true;
+        if (ImGui::MenuItem("Zapisz", "Ctrl+S")) ctx.save();
+        if (ImGui::MenuItem("Zapisz jako...", "Ctrl+Shift+S")) ctx.requestSaveAsDialog = true;
+        ImGui::Separator();
+        if (ImGui::MenuItem("Wyjdź", "Alt+F4")) ctx.engine->quit();
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Edycja")) {
+        if (ImGui::MenuItem("Cofnij", "Ctrl+Z", false, ctx.undo.canUndo())) ctx.performUndo();
+        if (ImGui::MenuItem("Ponów", "Ctrl+Y", false, ctx.undo.canRedo())) ctx.performRedo();
+        ImGui::Separator();
+        const bool hasSelection = ctx.selection().valid();
+        if (ImGui::MenuItem("Duplikuj", "Ctrl+D", false, hasSelection)) ctx.duplicateSelection();
+        if (ImGui::MenuItem("Usuń", "Delete", false, hasSelection)) ctx.deleteSelection();
+        if (ImGui::MenuItem("Pokaż zaznaczenie", "F", false, hasSelection)) ctx.focusSelection();
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Widok")) {
+        ImGui::MenuItem("Eksplorator", nullptr, &panels.explorer);
+        ImGui::MenuItem("Właściwości", nullptr, &panels.properties);
+        ImGui::MenuItem("Wstaw", nullptr, &panels.toolbox);
+        ImGui::MenuItem("Konsola", nullptr, &panels.output);
+        if (ImGui::MenuItem("Przywróć układ paneli")) panels.resetLayout = true;
+        ImGui::Separator();
+        ImGui::MenuItem("Statystyki", nullptr, &ctx.showStats);
+        ImGui::MenuItem("Siatka (wireframe)", "F1", &ctx.wireframe);
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Pomoc")) {
+        ImGui::TextUnformatted("Kaput Studio - edytor kaputengin");
+        ImGui::Separator();
+        ImGui::TextUnformatted("PPM + mysz       rozglądanie się");
+        ImGui::TextUnformatted("W A S D, Q / E   ruch kamery (z PPM lub nad widokiem)");
+        ImGui::TextUnformatted("Shift            szybciej, kółko = prędkość");
+        ImGui::TextUnformatted("LPM              zaznacz obiekt");
+        ImGui::TextUnformatted("Ctrl+1..4        Zaznacz / Przesuń / Skaluj / Obróć");
+        ImGui::TextUnformatted("F                pokaż zaznaczony obiekt");
+        ImGui::EndMenu();
+    }
+
+    ImGui::EndMainMenuBar();
+}
+
+void drawFileDialogs(EditorContext& ctx) {
+    if (ctx.requestOpenDialog) {
+        ctx.requestOpenDialog = false;
+        setPathBuffer(defaultScenePath(ctx));
+        ImGui::OpenPopup("Otwórz scenę");
+    }
+    if (ctx.requestSaveAsDialog) {
+        ctx.requestSaveAsDialog = false;
+        setPathBuffer(defaultScenePath(ctx));
+        ImGui::OpenPopup("Zapisz scenę jako");
+    }
+
+    bool confirmed = false;
+    if (pathPopup("Otwórz scenę", "Otwórz", &confirmed) && confirmed) ctx.openScene(g_pathBuffer);
+    if (pathPopup("Zapisz scenę jako", "Zapisz", &confirmed) && confirmed) ctx.saveScene(g_pathBuffer);
+}
+
+void handleShortcuts(EditorContext& ctx) {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.WantTextInput) return; // pisanie w polu tekstowym ma pierwszenstwo
+
+    auto chord = [](ImGuiKeyChord c) { return ImGui::IsKeyChordPressed(c); };
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_N)) ctx.newScene();
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_O)) ctx.requestOpenDialog = true;
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_S)) ctx.save();
+    if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) ctx.requestSaveAsDialog = true;
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_Z)) ctx.performUndo();
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_Y) || chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) ctx.performRedo();
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_D)) ctx.duplicateSelection();
+    if (chord(ImGuiKey_Delete)) ctx.deleteSelection();
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_1)) ctx.tool = Tool::Select;
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_2)) ctx.tool = Tool::Move;
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_3)) ctx.tool = Tool::Scale;
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_4)) ctx.tool = Tool::Rotate;
+    if (chord(ImGuiKey_F1)) ctx.wireframe = !ctx.wireframe;
+}
+
+} // namespace kaput::editor

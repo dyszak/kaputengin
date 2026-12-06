@@ -1,0 +1,160 @@
+#include "kaput/ui/ImGuiLayer.h"
+
+#include "kaput/core/Log.h"
+#include "kaput/platform/Window.h"
+
+#include <filesystem>
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+// ImGuizmo wymaga wczesniejszego imgui.h.
+#include <ImGuizmo.h>
+
+namespace kaput {
+namespace {
+
+void checkVk(VkResult result) {
+    if (result != VK_SUCCESS) log::error("ImGui Vulkan backend: {}", vk::resultString(result));
+}
+
+void loadFonts(float size) {
+    ImGuiIO& io = ImGui::GetIO();
+    // Polskie znaki: Latin Extended-A (U+0100-U+017F).
+    static const ImWchar ranges[] = {0x0020, 0x00FF, 0x0100, 0x017F, 0x2000, 0x206F, 0};
+
+    const char* candidates[] = {
+        "C:/Windows/Fonts/segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/SFNS.ttf",
+    };
+    for (const char* path : candidates) {
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec)) {
+            io.Fonts->AddFontFromFileTTF(path, size, nullptr, ranges);
+            return;
+        }
+    }
+    io.Fonts->AddFontDefault();
+    log::warn("ImGui: system font not found, using default (no Polish characters)");
+}
+
+} // namespace
+
+ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, const ImGuiLayerDesc& desc)
+    : m_renderer(renderer), m_iniFile(desc.iniFile), m_colorFormat(renderer.colorFormat()) {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    if (desc.docking) io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    io.IniFilename = m_iniFile.empty() ? nullptr : m_iniFile.c_str();
+
+    applyStyle();
+    loadFonts(desc.fontSize);
+
+    ImGui_ImplGlfw_InitForVulkan(window.handle(), true);
+
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64};
+    const VkDescriptorPoolCreateInfo poolInfo{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+        .maxSets = 64,
+        .poolSizeCount = 1,
+        .pPoolSizes = &poolSize,
+    };
+    KAPUT_VK_CHECK(vkCreateDescriptorPool(renderer.device(), &poolInfo, nullptr, &m_pool));
+
+    auto& ctx = renderer.context();
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion = VK_API_VERSION_1_3;
+    info.Instance = ctx.instance();
+    info.PhysicalDevice = ctx.physicalDevice();
+    info.Device = ctx.device();
+    info.QueueFamily = ctx.queueFamily();
+    info.Queue = ctx.queue();
+    info.DescriptorPool = m_pool;
+    info.MinImageCount = 2;
+    info.ImageCount = std::max(2u, renderer.swapchainImageCount());
+    info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    info.UseDynamicRendering = true;
+    info.PipelineRenderingCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .colorAttachmentCount = 1,
+        .pColorAttachmentFormats = &m_colorFormat,
+        // Musi pasowac do zalacznika glebi uzywanego w klatce (UI rysujemy w tym samym przebiegu).
+        .depthAttachmentFormat = renderer.depthFormat(),
+    };
+    info.CheckVkResultFn = checkVk;
+    ImGui_ImplVulkan_Init(&info);
+}
+
+ImGuiLayer::~ImGuiLayer() {
+    m_renderer.waitIdle();
+    ImGui_ImplVulkan_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+    vkDestroyDescriptorPool(m_renderer.device(), m_pool, nullptr);
+}
+
+void ImGuiLayer::beginFrame() {
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+    ImGuizmo::BeginFrame();
+}
+
+void ImGuiLayer::render(VkCommandBuffer cmd) {
+    ImGui::Render();
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+}
+
+void ImGuiLayer::discardFrame() { ImGui::Render(); }
+
+bool ImGuiLayer::wantsMouse() const { return ImGui::GetIO().WantCaptureMouse; }
+bool ImGuiLayer::wantsKeyboard() const { return ImGui::GetIO().WantCaptureKeyboard; }
+
+void ImGuiLayer::applyStyle() {
+    // Ciemny motyw w stylu edytorow (Roblox Studio / Unity) z niebieskim akcentem.
+    ImGui::StyleColorsDark();
+    ImGuiStyle& s = ImGui::GetStyle();
+    s.WindowRounding = 4.0f;
+    s.FrameRounding = 3.0f;
+    s.TabRounding = 3.0f;
+    s.GrabRounding = 3.0f;
+    s.WindowBorderSize = 1.0f;
+    s.FramePadding = ImVec2(6.0f, 4.0f);
+    s.ItemSpacing = ImVec2(8.0f, 5.0f);
+
+    ImVec4* c = s.Colors;
+    const ImVec4 bg(0.13f, 0.14f, 0.15f, 1.0f);
+    const ImVec4 panel(0.17f, 0.18f, 0.19f, 1.0f);
+    const ImVec4 accent(0.00f, 0.47f, 0.84f, 1.0f);
+    const ImVec4 accentHover(0.10f, 0.56f, 0.93f, 1.0f);
+    c[ImGuiCol_WindowBg] = panel;
+    c[ImGuiCol_ChildBg] = panel;
+    c[ImGuiCol_PopupBg] = bg;
+    c[ImGuiCol_MenuBarBg] = bg;
+    c[ImGuiCol_TitleBg] = bg;
+    c[ImGuiCol_TitleBgActive] = bg;
+    c[ImGuiCol_FrameBg] = ImVec4(0.23f, 0.24f, 0.26f, 1.0f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.28f, 0.29f, 0.31f, 1.0f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.30f, 0.32f, 0.35f, 1.0f);
+    c[ImGuiCol_Button] = ImVec4(0.24f, 0.25f, 0.27f, 1.0f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.30f, 0.32f, 0.35f, 1.0f);
+    c[ImGuiCol_ButtonActive] = accent;
+    c[ImGuiCol_Header] = ImVec4(0.00f, 0.47f, 0.84f, 0.55f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.00f, 0.47f, 0.84f, 0.35f);
+    c[ImGuiCol_HeaderActive] = accent;
+    c[ImGuiCol_Tab] = bg;
+    c[ImGuiCol_TabHovered] = accentHover;
+    c[ImGuiCol_TabSelected] = panel;
+    c[ImGuiCol_TabDimmed] = bg;
+    c[ImGuiCol_TabDimmedSelected] = panel;
+    c[ImGuiCol_CheckMark] = accentHover;
+    c[ImGuiCol_SliderGrab] = accent;
+    c[ImGuiCol_SliderGrabActive] = accentHover;
+    c[ImGuiCol_DockingPreview] = ImVec4(0.00f, 0.47f, 0.84f, 0.6f);
+    c[ImGuiCol_DockingEmptyBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+} // namespace kaput

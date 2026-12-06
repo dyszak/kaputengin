@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kaput/geometry/MeshData.h"
 #include "kaput/world/TerrainGenerator.h"
 #include "kaput/world/WorldTypes.h"
 
@@ -8,10 +9,8 @@
 
 namespace kaput::world {
 
-struct TerrainVertex {
-    glm::vec3 position; // wzgledem naroznika chunka (male liczby -> pelna precyzja float)
-    glm::vec3 normal;
-};
+// Pozycja wzgledem naroznika chunka (male liczby -> pelna precyzja float).
+using TerrainVertex = geometry::Vertex;
 
 // Dane siatki chunka po stronie CPU. Powstaja w watku roboczym,
 // a do GPU sa wysylane w watku glownym (OpenGL jest jednowatkowy).

@@ -1,4 +1,4 @@
-# Zaleznosci zewnetrzne pobierane automatycznie przy konfiguracji (FetchContent).
+﻿# Zaleznosci zewnetrzne pobierane automatycznie przy konfiguracji (FetchContent).
 # Vulkan SDK NIE jest wymagany: naglowki, loader (volk), alokator (VMA) i kompilator
 # shaderow (glslang) pobieraja sie same. Do uruchomienia wystarcza sterownik GPU z Vulkan 1.3.
 include(FetchContent)
@@ -48,7 +48,47 @@ FetchContent_Declare(vma
     GIT_SHALLOW    TRUE
     SOURCE_SUBDIR  _no_cmake) # tylko naglowek
 
-FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma)
+# --- Scena: EnTT (ECS) + JSON (zapis/odczyt scen) ----------------------------
+FetchContent_Declare(entt
+    GIT_REPOSITORY https://github.com/skypjack/entt.git
+    GIT_TAG        v3.14.0
+    GIT_SHALLOW    TRUE
+    SYSTEM)
+
+set(JSON_BuildTests OFF CACHE INTERNAL "")
+FetchContent_Declare(nlohmann_json
+    URL  https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SYSTEM)
+
+# --- UI: Dear ImGui (galaz docking) + ImGuizmo (gizmo przesuwania/obrotu) ---
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG        v1.91.9b-docking
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _no_cmake)
+
+FetchContent_Declare(imguizmo
+    GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+    GIT_TAG        1.9
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _no_cmake)
+
+FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo)
+
+add_library(kaput_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/imgui_demo.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
+    ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp)
+target_include_directories(kaput_imgui SYSTEM PUBLIC
+    ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imguizmo_SOURCE_DIR}/src)
+target_compile_definitions(kaput_imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK IMGUI_DEFINE_MATH_OPERATORS)
+target_link_libraries(kaput_imgui PUBLIC kaput_volk glfw)
 
 add_library(kaput_volk STATIC ${volk_SOURCE_DIR}/volk.c)
 target_include_directories(kaput_volk SYSTEM PUBLIC ${volk_SOURCE_DIR})
@@ -94,6 +134,8 @@ endif()
 # Plik "terrain.vert" -> naglowek "shaders/terrain.vert.h" z tablica kSpv_terrain_vert.
 function(kaput_compile_shaders target)
     set(outputs "")
+    # Wspolne pliki dolaczane przez #include (np. shaders/common/frame.glsl).
+    file(GLOB shared_includes CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common/*.glsl")
     foreach(src IN LISTS ARGN)
         get_filename_component(name "${src}" NAME)
         string(REPLACE "." "_" var "${name}")
@@ -102,8 +144,9 @@ function(kaput_compile_shaders target)
             OUTPUT  "${out}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders"
             COMMAND ${KAPUT_GLSLANG_COMMAND} -V --target-env vulkan1.3 --vn kSpv_${var}
+                    -I"${CMAKE_CURRENT_SOURCE_DIR}/shaders"
                     -o "${out}" "${CMAKE_CURRENT_SOURCE_DIR}/${src}"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${src}" ${KAPUT_GLSLANG_DEPENDS}
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${src}" ${shared_includes} ${KAPUT_GLSLANG_DEPENDS}
             COMMENT "Compiling shader ${name}"
             VERBATIM)
         list(APPEND outputs "${out}")
@@ -112,7 +155,7 @@ function(kaput_compile_shaders target)
     target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 endfunction()
 
-foreach(dep glfw glm kaput_volk glslang glslang-standalone SPIRV GenericCodeGen MachineIndependent OSDependent)
+foreach(dep glfw glm kaput_volk kaput_imgui glslang glslang-standalone SPIRV GenericCodeGen MachineIndependent OSDependent)
     if(TARGET ${dep})
         set_target_properties(${dep} PROPERTIES FOLDER "ThirdParty")
     endif()

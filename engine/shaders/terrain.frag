@@ -1,16 +1,10 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common/frame.glsl"
 
 layout(location = 0) in vec3 vPos;
 layout(location = 1) in vec3 vNormal;
 layout(location = 2) in float vHeight;
-
-layout(push_constant) uniform Push {
-    mat4 viewProj;
-    vec4 chunkOffset;
-    vec4 cameraPos;
-    vec4 sunDir;
-    vec4 skyFog;
-} pc;
 
 layout(location = 0) out vec4 outColor;
 
@@ -33,10 +27,5 @@ void main() {
         c = mix(c, snow, smoothstep(170.0, 230.0, vHeight) * (1.0 - smoothstep(0.35, 0.6, slope)));
     }
 
-    float diffuse = max(dot(n, normalize(pc.sunDir.xyz)), 0.0);
-    vec3 lit = c * (0.35 + 0.65 * diffuse);
-
-    float d = length(vPos - pc.cameraPos.xyz);
-    float fog = 1.0 - exp(-pow(d * pc.skyFog.a, 2.0));
-    outColor = vec4(mix(lit, pc.skyFog.rgb, clamp(fog, 0.0, 1.0)), 1.0);
+    outColor = vec4(applyFog(applyLighting(c, n), vPos), 1.0);
 }

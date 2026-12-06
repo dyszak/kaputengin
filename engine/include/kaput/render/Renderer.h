@@ -31,6 +31,14 @@ struct FrameContext {
     std::uint64_t frameNumber = 0;
 };
 
+// Dane wspolne dla wszystkich shaderow w klatce (set = 0, binding = 0; shaders/common/frame.glsl).
+struct FrameUniforms {
+    glm::mat4 viewProj{1.0f}; // przestrzen renderowania (wzgledem floating origin), reverse-Z
+    glm::vec4 cameraPos{0.0f};
+    glm::vec4 sunDirection{0.4f, 0.8f, 0.3f, 0.35f}; // w = swiatlo otoczenia (ambient)
+    glm::vec4 skyFog{0.62f, 0.75f, 0.90f, 1.0f / 2600.0f}; // rgb = niebo, a = gestosc mgly
+};
+
 struct RendererDesc {
     bool vsync = true;
     bool enableValidation = false;
@@ -58,6 +66,11 @@ public:
 
     void setClearColor(const glm::vec3& color) { m_clearColor = color; }
 
+    // Ustawia dane klatki (wywolywac miedzy beginFrame i endFrame, przed rysowaniem).
+    void setFrameUniforms(const FrameUniforms& uniforms);
+    [[nodiscard]] VkDescriptorSetLayout frameSetLayout() const { return m_frameSetLayout; }
+    [[nodiscard]] VkDescriptorSet frameSet() const;
+
     // Tworzy bufor w pamieci GPU i kolejkuje kopie danych (wykona sie na poczatku najblizszej klatki).
     GpuBuffer createBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage);
     // Niszczy bufor dopiero, gdy GPU skonczy wszystkie klatki, ktore mogly go uzywac.
@@ -70,6 +83,7 @@ public:
     [[nodiscard]] VkDevice device() const { return m_context->device(); }
     [[nodiscard]] VkFormat colorFormat() const { return m_swapchain->format(); }
     [[nodiscard]] VkFormat depthFormat() const { return m_depthFormat; }
+    [[nodiscard]] std::uint32_t swapchainImageCount() const { return m_swapchain->imageCount(); }
 
 private:
     struct Frame {
@@ -77,6 +91,9 @@ private:
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         VkSemaphore imageAvailable = VK_NULL_HANDLE;
+        GpuBuffer uniforms;            // FrameUniforms, stale zmapowany
+        void* uniformsMapped = nullptr;
+        VkDescriptorSet frameSet = VK_NULL_HANDLE;
     };
     struct PendingUpload {
         GpuBuffer staging;
@@ -100,6 +117,8 @@ private:
     std::unique_ptr<vk::Swapchain> m_swapchain;
 
     std::array<Frame, kFramesInFlight> m_frames{};
+    VkDescriptorSetLayout m_frameSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
     std::vector<VkSemaphore> m_renderFinished; // jeden na obraz swapchaina
 
     VkFormat m_depthFormat = VK_FORMAT_UNDEFINED;

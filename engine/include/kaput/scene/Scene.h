@@ -1,0 +1,161 @@
+#pragma once
+
+#include "kaput/math/Ray.h"
+#include "kaput/scene/Components.h"
+
+#include <cstdint>
+#include <entt/entity/registry.hpp>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace kaput::scene {
+
+class Scene;
+
+// Ustawienia calej sceny (w Roblox: Lighting, Terrain, Workspace.Camera).
+struct LightingSettings {
+    glm::vec3 sunDirection{0.4f, 0.8f, 0.3f};
+    glm::vec3 skyColor{0.62f, 0.75f, 0.90f};
+    float fogDensity = 1.0f / 2600.0f;
+    float ambient = 0.35f;
+};
+
+struct TerrainSettings {
+    bool enabled = true;
+    std::uint32_t seed = 20261206;
+    int viewDistance = 12; // w chunkach
+};
+
+struct CameraSettings {
+    world::WorldPos position{0.0, 150.0, 0.0};
+    float yawDeg = -90.0f;
+    float pitchDeg = -15.0f;
+};
+
+struct SceneSettings {
+    std::string name = "Untitled";
+    LightingSettings lighting;
+    TerrainSettings terrain;
+    CameraSettings camera; // ostatnia pozycja kamery edytora
+};
+
+// Lekki uchwyt do encji (kopiuj swobodnie). Nie przechowuj go dluzej niz zyje encja -
+// trwale referencje trzymaj jako UUID.
+class Entity {
+public:
+    Entity() = default;
+    Entity(entt::entity handle, Scene* scene) : m_handle(handle), m_scene(scene) {}
+
+    [[nodiscard]] bool valid() const;
+    explicit operator bool() const { return valid(); }
+
+    template <class T, class... Args>
+    T& add(Args&&... args);
+    template <class T>
+    [[nodiscard]] T& get();
+    template <class T>
+    [[nodiscard]] const T& get() const;
+    template <class T>
+    [[nodiscard]] bool has() const;
+    template <class T>
+    void remove();
+
+    [[nodiscard]] UUID id() const { return get<IdComponent>().id; }
+    [[nodiscard]] std::string& name() { return get<NameComponent>().name; }
+    [[nodiscard]] const std::string& name() const { return get<NameComponent>().name; }
+    [[nodiscard]] TransformComponent& transform() { return get<TransformComponent>(); }
+    [[nodiscard]] Entity parent() const;
+    [[nodiscard]] const std::vector<entt::entity>& children() const { return get<HierarchyComponent>().children; }
+
+    [[nodiscard]] entt::entity handle() const { return m_handle; }
+    [[nodiscard]] Scene* scene() const { return m_scene; }
+
+    friend bool operator==(const Entity& a, const Entity& b) {
+        return a.m_handle == b.m_handle && a.m_scene == b.m_scene;
+    }
+
+private:
+    entt::entity m_handle{entt::null};
+    Scene* m_scene = nullptr;
+};
+
+struct RaycastHit {
+    Entity entity;
+    double distance = 0.0;
+};
+
+// Scena: rejestr encji (EnTT) + drzewo hierarchii + ustawienia.
+class Scene {
+public:
+    Scene() = default;
+    Scene(const Scene&) = delete;
+    Scene& operator=(const Scene&) = delete;
+
+    Entity createEntity(const std::string& name, Entity parent = {}, UUID id = UUID());
+    // Tworzy "Part" (widoczny ksztalt) - skrot dla createEntity + PartComponent.
+    Entity createPart(const std::string& name, geometry::PrimitiveShape shape, Entity parent = {});
+    void destroyEntity(Entity entity); // usuwa tez wszystkie dzieci
+    Entity duplicate(Entity entity);   // gleboka kopia z nowymi UUID, ten sam rodzic
+    void clear();
+
+    // Zwraca false, jesli zmiana stworzylaby cykl (np. rodzic do wlasnego dziecka).
+    bool setParent(Entity child, Entity newParent, bool keepWorldTransform = true);
+    [[nodiscard]] bool isAncestorOf(Entity ancestor, Entity entity) const;
+
+    [[nodiscard]] Entity findById(UUID id);
+    [[nodiscard]] Entity wrap(entt::entity handle) { return {handle, this}; }
+    [[nodiscard]] const std::vector<entt::entity>& roots() const { return m_roots; }
+    [[nodiscard]] std::size_t entityCount() const { return m_byId.size(); }
+
+    [[nodiscard]] glm::dmat4 worldMatrix(Entity entity) const;
+    void setWorldMatrix(Entity entity, const glm::dmat4& world);
+
+    // Najblizszy trafiony Part (dokladnie dla kuli, OBB dla pozostalych ksztaltow).
+    [[nodiscard]] std::optional<RaycastHit> raycast(const Ray& ray);
+
+    [[nodiscard]] entt::registry& registry() { return m_registry; }
+    [[nodiscard]] const entt::registry& registry() const { return m_registry; }
+    [[nodiscard]] SceneSettings& settings() { return m_settings; }
+    [[nodiscard]] const SceneSettings& settings() const { return m_settings; }
+
+private:
+    std::vector<entt::entity>& siblingList(entt::entity parent);
+    void detach(entt::entity entity);
+    Entity duplicateRecursive(Entity source, Entity parent);
+
+    entt::registry m_registry;
+    std::vector<entt::entity> m_roots;
+    std::unordered_map<UUID, entt::entity> m_byId;
+    SceneSettings m_settings;
+};
+
+// --- implementacja szablonow Entity ---
+
+inline bool Entity::valid() const { return m_scene && m_scene->registry().valid(m_handle); }
+
+template <class T, class... Args>
+T& Entity::add(Args&&... args) {
+    return m_scene->registry().emplace_or_replace<T>(m_handle, std::forward<Args>(args)...);
+}
+template <class T>
+T& Entity::get() {
+    return m_scene->registry().get<T>(m_handle);
+}
+template <class T>
+const T& Entity::get() const {
+    return m_scene->registry().get<T>(m_handle);
+}
+template <class T>
+bool Entity::has() const {
+    return m_scene->registry().all_of<T>(m_handle);
+}
+template <class T>
+void Entity::remove() {
+    m_scene->registry().remove<T>(m_handle);
+}
+
+inline Entity Entity::parent() const { return {get<HierarchyComponent>().parent, m_scene}; }
+
+} // namespace kaput::scene
