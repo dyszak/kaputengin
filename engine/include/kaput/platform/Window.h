@@ -14,7 +14,7 @@ struct WindowDesc {
     bool vsync = true;
 };
 
-// Okno systemowe + kontekst OpenGL 3.3 core (GLFW).
+// Okno systemowe (GLFW) bez kontekstu OpenGL; powierzchnie Vulkan tworzy Renderer.
 class Window {
 public:
     explicit Window(const WindowDesc& desc);
@@ -26,7 +26,7 @@ public:
     [[nodiscard]] bool shouldClose() const;
     void requestClose();
     void pollEvents();
-    void swapBuffers();
+    void waitEvents(); // blokuje do nastepnego zdarzenia (np. gdy okno zminimalizowane)
 
     void setTitle(const std::string& title);
     void setCursorCaptured(bool captured);

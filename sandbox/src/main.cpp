@@ -12,7 +12,6 @@
 
 #include <kaput/Engine.h>
 #include <kaput/core/Log.h>
-#include <kaput/render/GL.h>
 #include <kaput/render/TerrainRenderer.h>
 #include <kaput/scene/FlyCamera.h>
 #include <kaput/world/FloatingOrigin.h>
@@ -35,11 +34,12 @@ public:
         world::StreamingSettings streaming;
         streaming.viewDistance = 16; // 16 chunkow * 256 m = ~4 km widocznosci
         m_streamer = std::make_unique<world::WorldStreamer>(m_terrain, engine.jobs(), streaming);
-        m_renderer = std::make_unique<TerrainRenderer>(streaming.chunkSize);
+        m_terrainRenderer = std::make_unique<TerrainRenderer>(engine.renderer(), streaming.chunkSize);
+        engine.renderer().setClearColor(TerrainRenderParams{}.skyColor);
 
         m_streamer->setCallbacks(
-            [this](world::ChunkMeshData&& mesh) { m_renderer->onChunkReady(std::move(mesh)); },
-            [this](world::ChunkCoord coord) { m_renderer->onChunkUnloaded(coord); });
+            [this](world::ChunkMeshData&& mesh) { m_terrainRenderer->onChunkReady(std::move(mesh)); },
+            [this](world::ChunkCoord coord) { m_terrainRenderer->onChunkUnloaded(coord); });
 
         resetCamera();
         log::info("Controls: RMB/Tab look, WASD+QE move, Shift fast, wheel speed, F1 wireframe, "
@@ -71,9 +71,8 @@ public:
         updateTitle(engine, dt);
     }
 
-    void onRender(Engine& engine) override {
-        const glm::ivec2 fb = engine.window().framebufferSize();
-        const float aspect = static_cast<float>(fb.x) / static_cast<float>(fb.y);
+    void onRender(Engine&, const FrameContext& frame) override {
+        const float aspect = static_cast<float>(frame.extent.width) / static_cast<float>(frame.extent.height);
 
         TerrainRenderParams params;
         params.floatingOrigin = m_origin.origin();
@@ -81,14 +80,12 @@ public:
         params.viewProj = m_camera.projection(aspect) * m_camera.view(m_origin.origin());
         params.wireframe = m_wireframe;
 
-        gl::ClearColor(params.skyColor.r, params.skyColor.g, params.skyColor.b, 1.0f);
-        gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
-        m_renderer->render(params);
+        m_terrainRenderer->render(frame, params);
     }
 
     void onShutdown(Engine&) override {
-        m_streamer.reset(); // czeka na zadania w tle
-        m_renderer.reset(); // zwalnia bufory GPU, poki kontekst GL zyje
+        m_streamer.reset();        // czeka na zadania w tle
+        m_terrainRenderer.reset(); // zwalnia bufory GPU, poki renderer zyje
     }
 
 private:
@@ -104,9 +101,9 @@ private:
         if (m_titleTimer < 0.5) return;
 
         const auto& s = m_streamer->stats();
-        const auto& r = m_renderer->stats();
+        const auto& r = m_terrainRenderer->stats();
         engine.window().setTitle(std::format(
-            "kaputengin | {:.0f} FPS | pos ({:.0f}, {:.0f}, {:.0f}) | speed {:.0f} m/s | chunks {}/{} "
+            "kaputengin [Vulkan] | {:.0f} FPS | pos ({:.0f}, {:.0f}, {:.0f}) | speed {:.0f} m/s | chunks {}/{} "
             "(drawn {}, jobs {}) | {:.1f}k tris",
             m_titleFrames / m_titleTimer, m_camera.position.x, m_camera.position.y, m_camera.position.z,
             m_camera.speed, s.residentChunks, s.desiredChunks, r.drawnChunks, s.jobsInFlight,
@@ -117,7 +114,7 @@ private:
 
     std::shared_ptr<world::TerrainGenerator> m_terrain;
     std::unique_ptr<world::WorldStreamer> m_streamer;
-    std::unique_ptr<TerrainRenderer> m_renderer;
+    std::unique_ptr<TerrainRenderer> m_terrainRenderer;
     world::FloatingOrigin m_origin;
     FlyCamera m_camera;
     bool m_wireframe = false;

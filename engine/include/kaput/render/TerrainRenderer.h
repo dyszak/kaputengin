@@ -1,7 +1,6 @@
 #pragma once
 
-#include "kaput/render/Mesh.h"
-#include "kaput/render/Shader.h"
+#include "kaput/render/Renderer.h"
 #include "kaput/world/ChunkMesher.h"
 #include "kaput/world/WorldTypes.h"
 
@@ -26,29 +25,40 @@ struct TerrainRenderStats {
     std::size_t triangles = 0;
 };
 
-// Trzyma siatki chunkow na GPU i rysuje je z frustum cullingiem.
+// Trzyma bufory chunkow na GPU i rysuje je z frustum cullingiem.
 class TerrainRenderer {
 public:
-    explicit TerrainRenderer(double chunkSize = world::kDefaultChunkSize);
+    TerrainRenderer(Renderer& renderer, double chunkSize = world::kDefaultChunkSize);
+    ~TerrainRenderer();
+
+    TerrainRenderer(const TerrainRenderer&) = delete;
+    TerrainRenderer& operator=(const TerrainRenderer&) = delete;
 
     void onChunkReady(world::ChunkMeshData&& mesh);
     void onChunkUnloaded(world::ChunkCoord coord);
 
-    void render(const TerrainRenderParams& params);
+    void render(const FrameContext& frame, const TerrainRenderParams& params);
 
     [[nodiscard]] const TerrainRenderStats& stats() const { return m_stats; }
 
 private:
     struct Entry {
-        Mesh mesh;
+        GpuBuffer vertices;
+        GpuBuffer indices;
+        std::uint32_t indexCount = 0;
         world::WorldPos origin;
         float minY = 0.0f;
         float maxY = 0.0f;
         int lod = 0;
     };
 
+    void release(Entry& e);
+
+    Renderer& m_renderer;
     double m_chunkSize;
-    Shader m_shader;
+    VkPipelineLayout m_layout = VK_NULL_HANDLE;
+    VkPipeline m_pipeline = VK_NULL_HANDLE;
+    VkPipeline m_wireframePipeline = VK_NULL_HANDLE;
     std::unordered_map<world::ChunkCoord, Entry, world::ChunkCoordHash> m_chunks;
     TerrainRenderStats m_stats;
 };

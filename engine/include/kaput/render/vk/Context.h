@@ -1,0 +1,59 @@
+#pragma once
+
+#include "kaput/render/vk/VkCommon.h"
+
+#include <cstdint>
+#include <string>
+
+struct GLFWwindow;
+
+namespace kaput::vk {
+
+struct ContextDesc {
+    const char* appName = "kaputengin";
+    bool enableValidation = false; // wymaga warstw walidacji (Vulkan SDK)
+};
+
+// Instancja, powierzchnia okna, wybrane GPU, urzadzenie logiczne, kolejka i alokator VMA.
+// Wymaga Vulkan 1.3 (dynamic rendering + synchronization2).
+class Context {
+public:
+    Context(GLFWwindow* window, const ContextDesc& desc);
+    ~Context();
+
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+
+    [[nodiscard]] VkInstance instance() const { return m_instance; }
+    [[nodiscard]] VkSurfaceKHR surface() const { return m_surface; }
+    [[nodiscard]] VkPhysicalDevice physicalDevice() const { return m_physical; }
+    [[nodiscard]] VkDevice device() const { return m_device; }
+    [[nodiscard]] VkQueue queue() const { return m_queue; }
+    [[nodiscard]] std::uint32_t queueFamily() const { return m_queueFamily; }
+    [[nodiscard]] VmaAllocator allocator() const { return m_allocator; }
+
+    [[nodiscard]] const std::string& gpuName() const { return m_gpuName; }
+    [[nodiscard]] bool wireframeSupported() const { return m_wireframeSupported; }
+    [[nodiscard]] bool validationEnabled() const { return m_validation; }
+
+private:
+    void createInstance(const ContextDesc& desc);
+    void pickPhysicalDevice();
+    void createDevice();
+    void createAllocator();
+
+    VkInstance m_instance = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT m_messenger = VK_NULL_HANDLE;
+    VkSurfaceKHR m_surface = VK_NULL_HANDLE;
+    VkPhysicalDevice m_physical = VK_NULL_HANDLE;
+    VkDevice m_device = VK_NULL_HANDLE;
+    VkQueue m_queue = VK_NULL_HANDLE;
+    std::uint32_t m_queueFamily = 0;
+    VmaAllocator m_allocator = VK_NULL_HANDLE;
+
+    std::string m_gpuName;
+    bool m_wireframeSupported = false;
+    bool m_validation = false;
+};
+
+} // namespace kaput::vk

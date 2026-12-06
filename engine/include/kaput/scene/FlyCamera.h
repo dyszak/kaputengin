@@ -15,8 +15,8 @@ public:
     float yawDeg = -90.0f; // -90 = patrzy w -Z
     float pitchDeg = -10.0f;
     float fovDeg = 70.0f;
-    float nearPlane = 0.5f;
-    float farPlane = 20000.0f;
+    float nearPlane = 0.1f;
+    float farPlane = 50000.0f;
     double speed = 60.0;       // m/s
     float sensitivity = 0.1f;  // stopnie na piksel
 
@@ -25,6 +25,7 @@ public:
     [[nodiscard]] glm::vec3 forward() const;
     // Macierz widoku wzgledem floating origin.
     [[nodiscard]] glm::mat4 view(const world::WorldPos& origin) const;
+    // Projekcja Vulkan z reverse-Z (glebia: 1 = near, 0 = far).
     [[nodiscard]] glm::mat4 projection(float aspect) const;
 };
 

@@ -54,7 +54,10 @@ glm::mat4 FlyCamera::view(const world::WorldPos& origin) const {
 }
 
 glm::mat4 FlyCamera::projection(float aspect) const {
-    return glm::perspective(glm::radians(fovDeg), aspect, nearPlane, farPlane);
+    // Reverse-Z: zamienione near/far -> bliskie obiekty maja glebie 1, dalekie 0.
+    // Razem z buforem glebi float daje to niemal rowna precyzje na calym dystansie
+    // (brak "migotania" terenu kilometry od kamery).
+    return glm::perspectiveRH_ZO(glm::radians(fovDeg), aspect, farPlane, nearPlane);
 }
 
 } // namespace kaput

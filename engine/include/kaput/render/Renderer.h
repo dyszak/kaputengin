@@ -1,0 +1,121 @@
+#pragma once
+
+#include "kaput/render/vk/Context.h"
+#include "kaput/render/vk/Swapchain.h"
+#include "kaput/render/vk/VkCommon.h"
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <glm/glm.hpp>
+#include <memory>
+#include <vector>
+
+namespace kaput {
+
+class Window;
+
+struct GpuBuffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    VkDeviceSize size = 0;
+
+    explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
+};
+
+// Dane biezacej klatki przekazywane do kodu rysujacego.
+struct FrameContext {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+    std::uint64_t frameNumber = 0;
+};
+
+struct RendererDesc {
+    bool vsync = true;
+    bool enableValidation = false;
+};
+
+// Renderer Vulkan: zarzadza swapchainem, klatkami w locie (frames in flight),
+// buforem glebi (reverse-Z, D32), wysylaniem danych na GPU i bezpiecznym, opoznionym
+// niszczeniem zasobow (GPU moze jeszcze ich uzywac w poprzednich klatkach).
+//
+// Konwencje: viewport z ujemna wysokoscia (oś Y w gore jak w OpenGL),
+// glebia reverse-Z: czyszczona do 0, test GREATER_OR_EQUAL.
+class Renderer {
+public:
+    static constexpr std::uint32_t kFramesInFlight = 2;
+
+    Renderer(Window& window, const RendererDesc& desc);
+    ~Renderer();
+
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    // Zwraca nullptr, jesli klatki nie da sie teraz narysowac (np. okno zminimalizowane).
+    FrameContext* beginFrame();
+    void endFrame();
+
+    void setClearColor(const glm::vec3& color) { m_clearColor = color; }
+
+    // Tworzy bufor w pamieci GPU i kolejkuje kopie danych (wykona sie na poczatku najblizszej klatki).
+    GpuBuffer createBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage);
+    // Niszczy bufor dopiero, gdy GPU skonczy wszystkie klatki, ktore mogly go uzywac.
+    void destroyBuffer(GpuBuffer& buffer);
+    void deferDestroy(std::function<void()> fn);
+
+    void waitIdle();
+
+    [[nodiscard]] vk::Context& context() { return *m_context; }
+    [[nodiscard]] VkDevice device() const { return m_context->device(); }
+    [[nodiscard]] VkFormat colorFormat() const { return m_swapchain->format(); }
+    [[nodiscard]] VkFormat depthFormat() const { return m_depthFormat; }
+
+private:
+    struct Frame {
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkSemaphore imageAvailable = VK_NULL_HANDLE;
+    };
+    struct PendingUpload {
+        GpuBuffer staging;
+        VkBuffer destination;
+        VkDeviceSize size;
+    };
+    struct Deletion {
+        std::uint64_t frame;
+        std::function<void()> fn;
+    };
+
+    void createFrames();
+    void createSwapchainResources();
+    void destroySwapchainResources();
+    bool recreateSwapchain();
+    void recordUploads(VkCommandBuffer cmd);
+    void flushDeletions(bool all);
+
+    Window& m_window;
+    std::unique_ptr<vk::Context> m_context;
+    std::unique_ptr<vk::Swapchain> m_swapchain;
+
+    std::array<Frame, kFramesInFlight> m_frames{};
+    std::vector<VkSemaphore> m_renderFinished; // jeden na obraz swapchaina
+
+    VkFormat m_depthFormat = VK_FORMAT_UNDEFINED;
+    VkImage m_depthImage = VK_NULL_HANDLE;
+    VmaAllocation m_depthAllocation = nullptr;
+    VkImageView m_depthView = VK_NULL_HANDLE;
+
+    std::vector<PendingUpload> m_pendingUploads;
+    std::deque<Deletion> m_deletions;
+
+    glm::vec3 m_clearColor{0.0f};
+    FrameContext m_current{};
+    std::uint64_t m_frameNumber = 0;
+    std::uint32_t m_imageIndex = 0;
+    bool m_swapchainDirty = false;
+    bool m_inFrame = false;
+};
+
+} // namespace kaput

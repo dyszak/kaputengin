@@ -12,8 +12,10 @@ Frustum Frustum::fromMatrix(const glm::mat4& m) {
     f.planes[1] = r3 - r0; // prawa
     f.planes[2] = r3 + r1; // dolna
     f.planes[3] = r3 - r1; // gorna
-    f.planes[4] = r3 + r2; // bliska
-    f.planes[5] = r3 - r2; // daleka
+    // Glebia clip-space w zakresie [0, w] (Vulkan, GLM_FORCE_DEPTH_ZERO_TO_ONE).
+    // Przy reverse-Z te dwie plaszczyzny zamieniaja sie rolami (bliska/daleka), ale test jest ten sam.
+    f.planes[4] = r2;      // z >= 0
+    f.planes[5] = r3 - r2; // z <= w
 
     for (auto& p : f.planes) {
         const float len = glm::length(glm::vec3(p));

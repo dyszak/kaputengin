@@ -1,32 +1,24 @@
 #include "kaput/Engine.h"
 
 #include "kaput/core/Log.h"
-#include "kaput/render/GL.h"
-
-#define GLFW_INCLUDE_NONE
-#include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <chrono>
-#include <stdexcept>
 
 namespace kaput {
 
 Engine::Engine(const EngineConfig& config) {
-    log::info("kaputengin starting");
+    log::info("kaputengin starting (Vulkan)");
     m_window = std::make_unique<Window>(config.window);
-
-    if (!gl::load(&glfwGetProcAddress)) throw std::runtime_error("Failed to load OpenGL functions");
-    log::info("OpenGL: {}", reinterpret_cast<const char*>(gl::GetString(gl::VERSION)));
-    log::info("GPU:    {}", reinterpret_cast<const char*>(gl::GetString(gl::RENDERER)));
-    gl::Enable(gl::MULTISAMPLE);
-
+    m_renderer = std::make_unique<Renderer>(
+        *m_window, RendererDesc{.vsync = config.window.vsync, .enableValidation = config.enableValidation});
     m_jobs = std::make_unique<JobSystem>(config.workerThreads);
 }
 
 Engine::~Engine() {
-    m_jobs.reset();   // najpierw watki robocze
-    m_window.reset(); // potem kontekst GL i okno
+    m_jobs.reset();     // najpierw watki robocze
+    m_renderer.reset(); // potem GPU (czeka az skonczy prace)
+    m_window.reset();   // na koncu okno
     log::info("kaputengin stopped");
 }
 
@@ -49,15 +41,18 @@ int Engine::run(Application& app) {
         app.onUpdate(*this, m_deltaTime);
 
         const glm::ivec2 fb = m_window->framebufferSize();
-        if (fb.x > 0 && fb.y > 0) {
-            gl::Viewport(0, 0, fb.x, fb.y);
-            app.onRender(*this);
+        if (fb.x <= 0 || fb.y <= 0) {
+            m_window->waitEvents(); // zminimalizowane - nie marnuj CPU/GPU
+            continue;
         }
-
-        m_window->swapBuffers();
+        if (FrameContext* frame = m_renderer->beginFrame()) {
+            app.onRender(*this, *frame);
+            m_renderer->endFrame();
+        }
         ++m_frame;
     }
 
+    m_renderer->waitIdle();
     app.onShutdown(*this);
     return 0;
 }

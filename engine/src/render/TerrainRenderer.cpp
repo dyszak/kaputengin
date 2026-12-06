@@ -1,111 +1,120 @@
 #include "kaput/render/TerrainRenderer.h"
 
 #include "kaput/math/Frustum.h"
-#include "kaput/render/GL.h"
+#include "kaput/render/vk/Pipeline.h"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+
+// SPIR-V wygenerowany z engine/shaders przy budowaniu (kaput_compile_shaders).
+#include "shaders/terrain.frag.h"
+#include "shaders/terrain.vert.h"
 
 namespace kaput {
 namespace {
 
-constexpr const char* kVertexShader = R"glsl(
-#version 330 core
-layout(location = 0) in vec3 aPosition;
-layout(location = 1) in vec3 aNormal;
+struct TerrainPush {
+    glm::mat4 viewProj;
+    glm::vec4 chunkOffset;
+    glm::vec4 cameraPos;
+    glm::vec4 sunDir;
+    glm::vec4 skyFog;
+};
+static_assert(sizeof(TerrainPush) == 128, "push constants must fit the guaranteed 128 bytes");
 
-uniform mat4 uViewProj;
-uniform vec3 uChunkOffset; // naroznik chunka wzgledem floating origin
-
-out vec3 vPos;
-out vec3 vNormal;
-out float vHeight;
-
-void main() {
-    vec3 p = aPosition + uChunkOffset;
-    vPos = p;
-    vNormal = aNormal;
-    vHeight = aPosition.y;
-    gl_Position = uViewProj * vec4(p, 1.0);
-}
-)glsl";
-
-constexpr const char* kFragmentShader = R"glsl(
-#version 330 core
-in vec3 vPos;
-in vec3 vNormal;
-in float vHeight;
-
-uniform vec3 uCameraPos;
-uniform vec3 uSunDir;
-uniform vec3 uSkyColor;
-uniform float uFogDensity;
-
-out vec4 fragColor;
-
-void main() {
-    vec3 n = normalize(vNormal);
-    float slope = 1.0 - n.y;
-
-    const vec3 water = vec3(0.10, 0.28, 0.45);
-    const vec3 sand  = vec3(0.76, 0.70, 0.50);
-    const vec3 grass = vec3(0.25, 0.45, 0.18);
-    const vec3 rock  = vec3(0.42, 0.40, 0.38);
-    const vec3 snow  = vec3(0.92, 0.94, 0.97);
-
-    vec3 c;
-    if (vHeight < 0.0) {
-        c = mix(water, water * 0.5, clamp(-vHeight / 80.0, 0.0, 1.0));
-    } else {
-        c = mix(sand, grass, smoothstep(2.0, 10.0, vHeight));
-        c = mix(c, rock, smoothstep(0.25, 0.45, slope));
-        c = mix(c, snow, smoothstep(170.0, 230.0, vHeight) * (1.0 - smoothstep(0.35, 0.6, slope)));
-    }
-
-    float diffuse = max(dot(n, normalize(uSunDir)), 0.0);
-    vec3 lit = c * (0.35 + 0.65 * diffuse);
-
-    float d = length(vPos - uCameraPos);
-    float fog = 1.0 - exp(-pow(d * uFogDensity, 2.0));
-    fragColor = vec4(mix(lit, uSkyColor, clamp(fog, 0.0, 1.0)), 1.0);
-}
-)glsl";
-
-constexpr std::array<VertexAttribute, 2> kTerrainLayout{{
-    {0, 3, static_cast<std::uint32_t>(offsetof(world::TerrainVertex, position))},
-    {1, 3, static_cast<std::uint32_t>(offsetof(world::TerrainVertex, normal))},
-}};
+constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
 } // namespace
 
-TerrainRenderer::TerrainRenderer(double chunkSize)
-    : m_chunkSize(chunkSize), m_shader(kVertexShader, kFragmentShader) {}
+TerrainRenderer::TerrainRenderer(Renderer& renderer, double chunkSize)
+    : m_renderer(renderer), m_chunkSize(chunkSize) {
+    VkDevice dev = renderer.device();
+
+    const VkPushConstantRange pushRange{kPushStages, 0, sizeof(TerrainPush)};
+    const VkPipelineLayoutCreateInfo layoutInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &pushRange,
+    };
+    KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &layoutInfo, nullptr, &m_layout));
+
+    const std::array<VkVertexInputBindingDescription, 1> bindings{{
+        {0, sizeof(world::TerrainVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+    }};
+    const std::array<VkVertexInputAttributeDescription, 2> attributes{{
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(world::TerrainVertex, position))},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(world::TerrainVertex, normal))},
+    }};
+
+    vk::GraphicsPipelineDesc desc;
+    desc.vertexSpirv = kSpv_terrain_vert;
+    desc.fragmentSpirv = kSpv_terrain_frag;
+    desc.layout = m_layout;
+    desc.bindings = bindings;
+    desc.attributes = attributes;
+    desc.colorFormat = renderer.colorFormat();
+    desc.depthFormat = renderer.depthFormat();
+    m_pipeline = vk::createGraphicsPipeline(dev, desc);
+
+    if (renderer.context().wireframeSupported()) {
+        desc.polygonMode = VK_POLYGON_MODE_LINE;
+        desc.cullMode = VK_CULL_MODE_NONE;
+        m_wireframePipeline = vk::createGraphicsPipeline(dev, desc);
+    }
+}
+
+TerrainRenderer::~TerrainRenderer() {
+    m_renderer.waitIdle();
+    for (auto& [coord, e] : m_chunks) release(e);
+    m_chunks.clear();
+
+    VkDevice dev = m_renderer.device();
+    if (m_wireframePipeline) vkDestroyPipeline(dev, m_wireframePipeline, nullptr);
+    vkDestroyPipeline(dev, m_pipeline, nullptr);
+    vkDestroyPipelineLayout(dev, m_layout, nullptr);
+}
+
+void TerrainRenderer::release(Entry& e) {
+    m_renderer.destroyBuffer(e.vertices);
+    m_renderer.destroyBuffer(e.indices);
+}
 
 void TerrainRenderer::onChunkReady(world::ChunkMeshData&& data) {
     Entry& e = m_chunks[data.coord];
-    e.mesh.upload(data.vertices.data(), data.vertices.size() * sizeof(world::TerrainVertex),
-                  sizeof(world::TerrainVertex), kTerrainLayout, data.indices);
+    release(e); // zmiana LOD: stare bufory zostana zwolnione, gdy GPU z nimi skonczy
+
+    e.vertices = m_renderer.createBuffer(data.vertices.data(), data.vertices.size() * sizeof(world::TerrainVertex),
+                                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    e.indices = m_renderer.createBuffer(data.indices.data(), data.indices.size() * sizeof(std::uint32_t),
+                                        VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    e.indexCount = static_cast<std::uint32_t>(data.indices.size());
     e.origin = world::chunkOrigin(data.coord, m_chunkSize);
     e.minY = data.minY;
     e.maxY = data.maxY;
     e.lod = data.lod;
 }
 
-void TerrainRenderer::onChunkUnloaded(world::ChunkCoord coord) { m_chunks.erase(coord); }
+void TerrainRenderer::onChunkUnloaded(world::ChunkCoord coord) {
+    auto it = m_chunks.find(coord);
+    if (it == m_chunks.end()) return;
+    release(it->second);
+    m_chunks.erase(it);
+}
 
-void TerrainRenderer::render(const TerrainRenderParams& p) {
-    gl::Enable(gl::DEPTH_TEST);
-    gl::DepthFunc(gl::LESS);
-    gl::Enable(gl::CULL_FACE);
-    gl::CullFace(gl::BACK);
-    if (p.wireframe) gl::PolygonMode(gl::FRONT_AND_BACK, gl::LINE);
+void TerrainRenderer::render(const FrameContext& frame, const TerrainRenderParams& p) {
+    VkCommandBuffer cmd = frame.cmd;
+    const bool wireframe = p.wireframe && m_wireframePipeline;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe ? m_wireframePipeline : m_pipeline);
 
-    m_shader.bind();
-    m_shader.set("uViewProj", p.viewProj);
-    m_shader.set("uCameraPos", p.cameraPos);
-    m_shader.set("uSunDir", p.sunDirection);
-    m_shader.set("uSkyColor", p.skyColor);
-    m_shader.set("uFogDensity", p.fogDensity);
+    TerrainPush push{
+        .viewProj = p.viewProj,
+        .chunkOffset = glm::vec4(0.0f),
+        .cameraPos = glm::vec4(p.cameraPos, 1.0f),
+        .sunDir = glm::vec4(glm::normalize(p.sunDirection), 0.0f),
+        .skyFog = glm::vec4(p.skyColor, p.fogDensity),
+    };
+    vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(TerrainPush), &push);
 
     const Frustum frustum = Frustum::fromMatrix(p.viewProj);
     const auto cs = static_cast<float>(m_chunkSize);
@@ -119,13 +128,17 @@ void TerrainRenderer::render(const TerrainRenderParams& p) {
         const glm::vec3 max = offset + glm::vec3(cs, e.maxY, cs);
         if (!frustum.intersectsAabb(min, max)) continue;
 
-        m_shader.set("uChunkOffset", offset);
-        e.mesh.draw();
-        ++m_stats.drawnChunks;
-        m_stats.triangles += e.mesh.indexCount() / 3;
-    }
+        const glm::vec4 chunkOffset(offset, 0.0f);
+        vkCmdPushConstants(cmd, m_layout, kPushStages, offsetof(TerrainPush, chunkOffset), sizeof(glm::vec4),
+                           &chunkOffset);
+        const VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &e.vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, e.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, e.indexCount, 1, 0, 0, 0);
 
-    if (p.wireframe) gl::PolygonMode(gl::FRONT_AND_BACK, gl::FILL);
+        ++m_stats.drawnChunks;
+        m_stats.triangles += e.indexCount / 3;
+    }
 }
 
 } // namespace kaput

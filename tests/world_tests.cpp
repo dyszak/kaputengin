@@ -108,6 +108,14 @@ void frustum() {
     CHECK(f.intersectsAabb({-1.0f, -1.0f, -11.0f}, {1.0f, 1.0f, -9.0f}));   // przed kamera
     CHECK(!f.intersectsAabb({-1.0f, -1.0f, 9.0f}, {1.0f, 1.0f, 11.0f}));    // za kamera
     CHECK(!f.intersectsAabb({-1.0f, -1.0f, -2000.0f}, {1.0f, 1.0f, -1500.0f})); // za far plane
+
+    // Reverse-Z (jak w FlyCamera): near/far zamienione, culling musi dzialac tak samo.
+    const glm::mat4 rev = glm::perspectiveRH_ZO(glm::radians(70.0f), 16.0f / 9.0f, 1000.0f, 0.5f);
+    const Frustum r = Frustum::fromMatrix(rev * view);
+    CHECK(r.intersectsAabb({-1.0f, -1.0f, -11.0f}, {1.0f, 1.0f, -9.0f}));
+    CHECK(!r.intersectsAabb({-1.0f, -1.0f, 9.0f}, {1.0f, 1.0f, 11.0f}));
+    CHECK(!r.intersectsAabb({-1.0f, -1.0f, -2000.0f}, {1.0f, 1.0f, -1500.0f}));
+    CHECK(!r.intersectsAabb({50.0f, -1.0f, -11.0f}, {52.0f, 1.0f, -9.0f})); // poza bokiem
 }
 
 void streaming() {

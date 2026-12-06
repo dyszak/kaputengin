@@ -3,6 +3,7 @@
 #include "kaput/core/JobSystem.h"
 #include "kaput/platform/Input.h"
 #include "kaput/platform/Window.h"
+#include "kaput/render/Renderer.h"
 
 #include <cstdint>
 #include <memory>
@@ -17,13 +18,20 @@ public:
     virtual ~Application() = default;
     virtual void onInit(Engine&) {}
     virtual void onUpdate(Engine&, double /*dt*/) {}
-    virtual void onRender(Engine&) {}
+    // Wywolywane miedzy beginFrame/endFrame - mozna nagrywac komendy do frame.cmd.
+    virtual void onRender(Engine&, const FrameContext& /*frame*/) {}
+    // Wywolywane przed zniszczeniem renderera - tu zwalniaj zasoby GPU.
     virtual void onShutdown(Engine&) {}
 };
 
 struct EngineConfig {
     WindowDesc window;
     unsigned workerThreads = 0; // 0 = automatycznie
+#ifdef NDEBUG
+    bool enableValidation = false;
+#else
+    bool enableValidation = true; // warstwy walidacji Vulkan (jesli zainstalowany Vulkan SDK)
+#endif
 };
 
 class Engine {
@@ -34,13 +42,14 @@ public:
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
-    // Glowna petla: wejscie -> update -> render -> swap.
+    // Glowna petla: wejscie -> update -> render (Vulkan) -> present.
     int run(Application& app);
     void quit() { m_running = false; }
 
     [[nodiscard]] Window& window() { return *m_window; }
     [[nodiscard]] Input& input() { return m_input; }
     [[nodiscard]] JobSystem& jobs() { return *m_jobs; }
+    [[nodiscard]] Renderer& renderer() { return *m_renderer; }
 
     [[nodiscard]] double time() const { return m_time; }
     [[nodiscard]] double deltaTime() const { return m_deltaTime; }
@@ -48,6 +57,7 @@ public:
 
 private:
     std::unique_ptr<Window> m_window;
+    std::unique_ptr<Renderer> m_renderer;
     std::unique_ptr<JobSystem> m_jobs;
     Input m_input;
     bool m_running = true;

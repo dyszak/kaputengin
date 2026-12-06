@@ -1,10 +1,12 @@
 # Zaleznosci zewnetrzne pobierane automatycznie przy konfiguracji (FetchContent).
+# Vulkan SDK NIE jest wymagany: naglowki, loader (volk), alokator (VMA) i kompilator
+# shaderow (glslang) pobieraja sie same. Do uruchomienia wystarcza sterownik GPU z Vulkan 1.3.
 include(FetchContent)
 
 # Niektore starsze projekty deklaruja bardzo stare cmake_minimum_required.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
 
-# --- GLFW: okno, kontekst OpenGL, wejscie -----------------------------------
+# --- GLFW: okno i wejscie ---------------------------------------------------
 set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -17,7 +19,7 @@ FetchContent_Declare(glfw
     GIT_SHALLOW    TRUE
     SYSTEM)
 
-# --- GLM: matematyka (wektory, macierze, double precision) ------------------
+# --- GLM: matematyka --------------------------------------------------------
 set(GLM_BUILD_TESTS   OFF CACHE BOOL "" FORCE)
 set(GLM_BUILD_INSTALL OFF CACHE BOOL "" FORCE)
 
@@ -27,9 +29,90 @@ FetchContent_Declare(glm
     GIT_SHALLOW    TRUE
     SYSTEM)
 
-FetchContent_MakeAvailable(glfw glm)
+# --- Vulkan: naglowki, volk (dynamiczny loader), VMA (alokator pamieci) ----
+FetchContent_Declare(vulkan_headers
+    GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+    GIT_TAG        v1.4.304
+    GIT_SHALLOW    TRUE
+    SYSTEM)
 
-foreach(dep glfw glm)
+FetchContent_Declare(volk
+    GIT_REPOSITORY https://github.com/zeux/volk.git
+    GIT_TAG        1.4.304
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _no_cmake) # budujemy volk.c sami (ponizej)
+
+FetchContent_Declare(vma
+    GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+    GIT_TAG        v3.2.1
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _no_cmake) # tylko naglowek
+
+FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma)
+
+add_library(kaput_volk STATIC ${volk_SOURCE_DIR}/volk.c)
+target_include_directories(kaput_volk SYSTEM PUBLIC ${volk_SOURCE_DIR})
+target_link_libraries(kaput_volk PUBLIC Vulkan::Headers ${CMAKE_DL_LIBS})
+target_compile_definitions(kaput_volk PUBLIC VK_NO_PROTOTYPES)
+
+add_library(kaput_vma INTERFACE)
+target_include_directories(kaput_vma SYSTEM INTERFACE ${vma_SOURCE_DIR}/include)
+target_link_libraries(kaput_vma INTERFACE kaput_volk)
+target_compile_definitions(kaput_vma INTERFACE VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
+
+# --- Kompilator shaderow GLSL -> SPIR-V -------------------------------------
+# Jesli jest Vulkan SDK, uzyj jego glslangValidator; w przeciwnym razie zbuduj glslang ze zrodel.
+find_program(KAPUT_GLSLANG_EXECUTABLE glslangValidator
+    HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+
+if(KAPUT_GLSLANG_EXECUTABLE)
+    message(STATUS "kaputengin: using glslangValidator from ${KAPUT_GLSLANG_EXECUTABLE}")
+    set(KAPUT_GLSLANG_COMMAND "${KAPUT_GLSLANG_EXECUTABLE}")
+    set(KAPUT_GLSLANG_DEPENDS "")
+else()
+    message(STATUS "kaputengin: glslangValidator not found, building glslang from source")
+    set(ENABLE_OPT               OFF CACHE BOOL "" FORCE)
+    set(ENABLE_HLSL              OFF CACHE BOOL "" FORCE)
+    set(ENABLE_SPVREMAPPER       OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_BINARIES  ON  CACHE BOOL "" FORCE)
+    set(ENABLE_CTEST             OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_TESTS            OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_ENABLE_INSTALL   OFF CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(glslang
+        GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
+        GIT_TAG        15.1.0
+        GIT_SHALLOW    TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(glslang)
+
+    set(KAPUT_GLSLANG_COMMAND "$<TARGET_FILE:glslang-standalone>")
+    set(KAPUT_GLSLANG_DEPENDS glslang-standalone)
+endif()
+
+# Kompiluje shadery do naglowkow C++ (tablice SPIR-V wbudowane w plik wykonywalny).
+# Plik "terrain.vert" -> naglowek "shaders/terrain.vert.h" z tablica kSpv_terrain_vert.
+function(kaput_compile_shaders target)
+    set(outputs "")
+    foreach(src IN LISTS ARGN)
+        get_filename_component(name "${src}" NAME)
+        string(REPLACE "." "_" var "${name}")
+        set(out "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders/${name}.h")
+        add_custom_command(
+            OUTPUT  "${out}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders"
+            COMMAND ${KAPUT_GLSLANG_COMMAND} -V --target-env vulkan1.3 --vn kSpv_${var}
+                    -o "${out}" "${CMAKE_CURRENT_SOURCE_DIR}/${src}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${src}" ${KAPUT_GLSLANG_DEPENDS}
+            COMMENT "Compiling shader ${name}"
+            VERBATIM)
+        list(APPEND outputs "${out}")
+    endforeach()
+    target_sources(${target} PRIVATE ${outputs})
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+endfunction()
+
+foreach(dep glfw glm kaput_volk glslang glslang-standalone SPIRV GenericCodeGen MachineIndependent OSDependent)
     if(TARGET ${dep})
         set_target_properties(${dep} PROPERTIES FOLDER "ThirdParty")
     endif()

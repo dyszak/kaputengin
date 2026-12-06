@@ -13,21 +13,15 @@ Window::Window(const WindowDesc& desc) {
     glfwSetErrorCallback([](int code, const char* message) { log::error("GLFW error {}: {}", code, message); });
     if (!glfwInit()) throw std::runtime_error("glfwInit failed");
 
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-    glfwWindowHint(GLFW_DEPTH_BITS, 24);
-    glfwWindowHint(GLFW_SAMPLES, 4);
+    // Bez kontekstu OpenGL - grafika idzie przez Vulkan (patrz render/Renderer).
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
 
     m_window = glfwCreateWindow(desc.width, desc.height, desc.title.c_str(), nullptr, nullptr);
     if (!m_window) {
         glfwTerminate();
-        throw std::runtime_error("glfwCreateWindow failed (OpenGL 3.3 core required)");
+        throw std::runtime_error("glfwCreateWindow failed");
     }
-
-    glfwMakeContextCurrent(m_window);
-    glfwSwapInterval(desc.vsync ? 1 : 0);
 
     glfwSetWindowUserPointer(m_window, this);
     glfwSetScrollCallback(m_window, [](GLFWwindow* w, double, double yOffset) {
@@ -45,7 +39,7 @@ Window::~Window() {
 bool Window::shouldClose() const { return glfwWindowShouldClose(m_window) != 0; }
 void Window::requestClose() { glfwSetWindowShouldClose(m_window, GLFW_TRUE); }
 void Window::pollEvents() { glfwPollEvents(); }
-void Window::swapBuffers() { glfwSwapBuffers(m_window); }
+void Window::waitEvents() { glfwWaitEvents(); }
 void Window::setTitle(const std::string& title) { glfwSetWindowTitle(m_window, title.c_str()); }
 
 void Window::setCursorCaptured(bool captured) {
