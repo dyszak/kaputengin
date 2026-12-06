@@ -8,6 +8,7 @@
 
 #include <kaput/camera/FlyCamera.h>
 #include <kaput/core/Log.h>
+#include <kaput/physics/PhysicsWorld.h>
 #include <kaput/render/SceneRenderer.h>
 #include <kaput/scene/Scene.h>
 #include <kaput/scripting/ScriptEngine.h>
@@ -21,7 +22,7 @@
 
 namespace kaput {
 class Engine;
-}
+} // namespace kaput
 
 namespace kaput::editor {
 
@@ -59,6 +60,17 @@ struct SnapSettings {
     float scale = 0.5f;   // m
 };
 
+// Graj = gra z postacia gracza (jak Play w Roblox Studio), Uruchom = sama symulacja
+// i skrypty z wolna kamera edytora (jak Run).
+enum class PlayMode { Play, Run };
+
+// Kamera trzecioosobowa gracza: PPM obraca, kolko przybliza.
+struct PlayerCamera {
+    float yawDeg = -90.0f;
+    float pitchDeg = -20.0f;
+    double distance = 12.0;
+};
+
 struct EditorContext {
     Engine* engine = nullptr;
     scene::Scene scene;
@@ -75,10 +87,20 @@ struct EditorContext {
     bool wireframe = false;
     bool showStats = true;
 
-    // Tryb Graj: kopia sceny sprzed startu + silnik skryptow. Stop przywraca kopie.
+    // Tryb Graj: kopia sceny sprzed startu + fizyka + skrypty. Stop przywraca kopie.
     bool playing = false;
+    PlayMode playMode = PlayMode::Play;
+    std::unique_ptr<physics::PhysicsWorld> physics;
     std::unique_ptr<scripting::ScriptEngine> scripts;
     std::string playSnapshot;
+    FlyCamera editorCamera; // kamera edytora sprzed gry (wraca po Stop)
+    PlayerCamera playerCamera;
+    UUID playerId{0};       // Folder "Gracz" (widoczna postac)
+    UUID playerBodyId{0};   // jego Part "Tulow" - to on "dotyka" (Touched), jak czesc ciala w Roblox
+    world::WorldPos playerSpawn{0.0};
+    glm::dvec3 playerMove{0.0}; // kierunek z klawiatury (ustawia Viewport)
+    bool playerJump = false;
+    double playerFacing = 0.0;  // obrot postaci (radiany wokol Y) - w strone ruchu
 
     // Skrypt otwarty w panelu edytora kodu (0 = zaden).
     UUID openScriptId{0};
@@ -112,9 +134,15 @@ struct EditorContext {
     void focusSelection(); // kamera na zaznaczony obiekt (klawisz F)
 
     // --- tryb Graj ---
-    void startPlay();
+    void startPlay(PlayMode mode = PlayMode::Play);
     void stopPlay();
-    void togglePlay() { playing ? stopPlay() : startPlay(); }
+    void togglePlay(PlayMode mode = PlayMode::Play) { playing ? stopPlay() : startPlay(mode); }
+    // Klatka gry: fizyka -> Touched -> skrypty -> postac i kamera gracza.
+    void updatePlay(double dt);
+    [[nodiscard]] bool hasPlayer() const { return playing && playMode == PlayMode::Play; }
+    // Miejsce pojawienia sie gracza: nad Partem "SpawnLocation", inaczej przed kamera.
+    [[nodiscard]] world::WorldPos findPlayerSpawn();
+    void spawnPlayer();
 
     // --- pliki ---
     void newScene();

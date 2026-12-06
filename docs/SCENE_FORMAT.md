@@ -46,6 +46,8 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `transform.scale` | dvec3 | rozmiar w metrach (prymitywy mają rozmiar 1×1×1) |
 | `part.shape` | string | `Block`, `Sphere`, `Cylinder`, `Wedge`, `Plane` |
 | `part.color` | vec3 | kolor RGB 0–1 |
+| `part.anchored` | bool | zakotwiczony (domyślnie `true`); `false` = fizyka w trybie Graj ([PHYSICS.md](PHYSICS.md)) |
+| `part.canCollide` | bool | czy zderza się z innymi (domyślnie `true`) |
 | `script.source` | string | kod Lua skryptu (zob. [SCRIPTING.md](SCRIPTING.md)) |
 | `script.enabled` | bool | czy skrypt uruchamia się w trybie Graj |
 

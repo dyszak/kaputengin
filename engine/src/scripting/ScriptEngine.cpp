@@ -1,6 +1,7 @@
 #include "kaput/scripting/ScriptEngine.h"
 
 #include "kaput/core/Log.h"
+#include "kaput/physics/PhysicsWorld.h"
 
 #include <algorithm>
 #include <chrono>
@@ -39,10 +40,20 @@ struct WaitingThread {
     double startTime;
 };
 
+// Zrodlo zdarzenia: RunService.Heartbeat albo part.Touched (target = UUID Partu).
+enum class SignalKind : std::uint8_t { Heartbeat, Touched };
+
+struct SignalRef {
+    SignalKind kind;
+    std::uint64_t target;
+};
+
 struct Connection {
     int id;
     int fnRef;
     bool connected = true;
+    SignalKind kind = SignalKind::Heartbeat;
+    std::uint64_t target = 0;
 };
 
 } // namespace
@@ -52,8 +63,9 @@ struct ScriptEngine::Impl {
     lua_State* L = nullptr;
     double time = 0.0;
     std::vector<WaitingThread> waiting;
-    std::vector<Connection> heartbeat;
+    std::vector<Connection> connections; // Heartbeat + Touched
     int nextConnectionId = 1;
+    physics::PhysicsWorld* physics = nullptr;
     ScriptStats stats;
     std::string lastError;
     Clock::time_point deadline{};
@@ -64,6 +76,10 @@ struct ScriptEngine::Impl {
     bool resume(lua_State* co, int ref, int nargs, lua_State* from);
     // Uruchamia funkcje ze szczytu stosu L (z nargs argumentami nad nia) w nowym watku.
     bool spawn(lua_State* L, int nargs);
+    [[nodiscard]] bool isConnected(int id) const {
+        return std::any_of(connections.begin(), connections.end(),
+                           [&](const Connection& c) { return c.id == id && c.connected; });
+    }
 };
 
 namespace {
@@ -273,6 +289,19 @@ int instIsA(lua_State* L) {
     return 1;
 }
 
+void pushSignal(lua_State* L, SignalKind kind, std::uint64_t target) {
+    auto* p = static_cast<SignalRef*>(lua_newuserdatauv(L, sizeof(SignalRef), 0));
+    *p = {kind, target};
+    luaL_setmetatable(L, kSignal);
+}
+
+int instApplyImpulse(lua_State* L) {
+    Entity e = checkEntity(L, 1, false);
+    const glm::dvec3 impulse = checkVector3(L, 2);
+    if (impl(L).physics) impl(L).physics->applyImpulse(e.id(), impulse);
+    return 0;
+}
+
 int instIndex(lua_State* L) {
     const std::string_view key = luaL_checkstring(L, 2);
     // Metody (dzialaja tez dla workspace).
@@ -309,6 +338,12 @@ int instIndex(lua_State* L) {
     else if (key == "Color" && part) pushColor3(L, part->color);
     else if (key == "Shape" && part) lua_pushstring(L, std::string(geometry::primitiveName(part->shape)).c_str());
     else if (key == "Enabled" && script) lua_pushboolean(L, script->enabled);
+    else if (key == "Anchored" && part) lua_pushboolean(L, part->anchored);
+    else if (key == "CanCollide" && part) lua_pushboolean(L, part->canCollide);
+    else if ((key == "Velocity" || key == "AssemblyLinearVelocity") && part)
+        pushVector3(L, impl(L).physics ? impl(L).physics->linearVelocity(e.id()) : glm::dvec3(0.0));
+    else if (key == "Touched" && part) pushSignal(L, SignalKind::Touched, e.id().value());
+    else if (key == "ApplyImpulse" && part) lua_pushcfunction(L, instApplyImpulse);
     else return luaL_error(L, "%s '%s' nie ma pola '%s'", classNameOf(e), e.name().c_str(), key.data());
     return 1;
 }
@@ -341,6 +376,13 @@ int instNewIndex(lua_State* L) {
         e.get<scene::PartComponent>().shape = shape;
     } else if (key == "Enabled" && e.has<scene::ScriptComponent>()) {
         e.get<scene::ScriptComponent>().enabled = lua_toboolean(L, 3);
+    } else if (key == "Anchored" && isPart) {
+        e.get<scene::PartComponent>().anchored = lua_toboolean(L, 3);
+    } else if (key == "CanCollide" && isPart) {
+        e.get<scene::PartComponent>().canCollide = lua_toboolean(L, 3);
+    } else if ((key == "Velocity" || key == "AssemblyLinearVelocity") && isPart) {
+        const glm::dvec3 v = checkVector3(L, 3);
+        if (impl(L).physics) impl(L).physics->setLinearVelocity(e.id(), v);
     } else {
         return luaL_error(L, "nie mozna ustawic pola '%s'", key.data());
     }
@@ -371,6 +413,7 @@ int instanceNew(lua_State* L) {
     if (cls == "Part") {
         e = scene.createPart("Part", geometry::PrimitiveShape::Block, parent);
         e.transform().scale = {4.0, 1.0, 2.0};
+        e.get<scene::PartComponent>().anchored = false; // jak w Roblox: nowy Part spada
     } else if (cls == "Folder") {
         e = scene.createEntity("Folder", parent);
     } else {
@@ -380,11 +423,11 @@ int instanceNew(lua_State* L) {
     return 1;
 }
 
-// --- RunService.Heartbeat ----------------------------------------------------
+// --- Signal (RunService.Heartbeat, part.Touched) i Connection ---------------------
 
 int connectionDisconnect(lua_State* L) {
     const int id = *static_cast<int*>(luaL_checkudata(L, 1, kConnection));
-    for (Connection& c : impl(L).heartbeat) {
+    for (Connection& c : impl(L).connections) {
         if (c.id == id && c.connected) {
             c.connected = false;
             luaL_unref(L, LUA_REGISTRYINDEX, c.fnRef);
@@ -400,7 +443,7 @@ int connectionIndex(lua_State* L) {
         lua_pushcfunction(L, connectionDisconnect);
     } else if (key == "Connected") {
         bool connected = false;
-        for (const Connection& c : impl(L).heartbeat) connected |= (c.id == id && c.connected);
+        for (const Connection& c : impl(L).connections) connected |= (c.id == id && c.connected);
         lua_pushboolean(L, connected);
     } else {
         return luaL_error(L, "Connection nie ma pola '%s'", key.data());
@@ -409,13 +452,13 @@ int connectionIndex(lua_State* L) {
 }
 
 int signalConnect(lua_State* L) {
-    luaL_checkudata(L, 1, kSignal);
+    const SignalRef signal = *static_cast<SignalRef*>(luaL_checkudata(L, 1, kSignal));
     luaL_checktype(L, 2, LUA_TFUNCTION);
     lua_pushvalue(L, 2);
     ScriptEngine::Impl& self = impl(L);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     const int id = self.nextConnectionId++;
-    self.heartbeat.push_back({id, ref, true});
+    self.connections.push_back({id, ref, true, signal.kind, signal.target});
 
     auto* p = static_cast<int*>(lua_newuserdatauv(L, sizeof(int), 0));
     *p = id;
@@ -598,8 +641,7 @@ ScriptEngine::ScriptEngine(scene::Scene& scene) : m_impl(std::make_unique<Impl>(
 
     // RunService = { Heartbeat = Signal }, game:GetService("RunService"/"Workspace").
     lua_newtable(L);
-    lua_newuserdatauv(L, 1, 0);
-    luaL_setmetatable(L, kSignal);
+    pushSignal(L, SignalKind::Heartbeat, 0);
     lua_setfield(L, -2, "Heartbeat");
     lua_setglobal(L, "RunService");
     luaL_dostring(L, R"(
@@ -684,21 +726,44 @@ void ScriptEngine::update(double dt) {
     }
 
     // 2) RunService.Heartbeat(dt) - kazde wywolanie w osobnym watku (moze uzyc task.wait).
-    std::erase_if(s.heartbeat, [](const Connection& c) { return !c.connected; });
-    const std::vector<Connection> connections = s.heartbeat;
+    // Polaczenia Touched usunietych Partow znikaja razem z nimi.
+    std::erase_if(s.connections, [&](const Connection& c) {
+        const bool dead = !c.connected || (c.kind == SignalKind::Touched && !s.scene.findById(UUID(c.target)));
+        if (dead && c.connected) luaL_unref(L, LUA_REGISTRYINDEX, c.fnRef);
+        return dead;
+    });
+    const std::vector<Connection> connections = s.connections;
     for (const Connection& c : connections) {
-        // Wczesniejszy callback w tej klatce mogl odlaczyc to polaczenie (Disconnect).
-        const bool stillConnected = std::any_of(s.heartbeat.begin(), s.heartbeat.end(), [&](const Connection& x) {
-            return x.id == c.id && x.connected;
-        });
-        if (!stillConnected) continue;
+        if (c.kind != SignalKind::Heartbeat || !s.isConnected(c.id)) continue;
         lua_rawgeti(L, LUA_REGISTRYINDEX, c.fnRef);
         lua_pushnumber(L, dt);
         s.spawn(L, 1);
     }
 
     s.stats.waitingThreads = s.waiting.size();
-    s.stats.heartbeatConnections = s.heartbeat.size();
+    s.stats.heartbeatConnections = static_cast<std::size_t>(std::count_if(
+        s.connections.begin(), s.connections.end(), [](const Connection& c) { return c.kind == SignalKind::Heartbeat; }));
+    s.stats.touchedConnections = s.connections.size() - s.stats.heartbeatConnections;
+}
+
+void ScriptEngine::setPhysics(physics::PhysicsWorld* physics) { m_impl->physics = physics; }
+
+void ScriptEngine::fireTouched(const std::vector<physics::Contact>& contacts) {
+    Impl& s = *m_impl;
+    lua_State* L = s.L;
+    const std::vector<Connection> connections = s.connections;
+    for (const physics::Contact& contact : contacts) {
+        for (const Connection& c : connections) {
+            if (c.kind != SignalKind::Touched || c.target != contact.part.value()) continue;
+            // Wczesniejszy callback mogl odlaczyc polaczenie albo usunac ktorys z obiektow.
+            if (!s.isConnected(c.id) || !s.scene.findById(contact.part)) continue;
+            const Entity other = s.scene.findById(contact.other);
+            if (!other) continue;
+            lua_rawgeti(L, LUA_REGISTRYINDEX, c.fnRef);
+            pushInstance(L, other);
+            s.spawn(L, 1);
+        }
+    }
 }
 
 const ScriptStats& ScriptEngine::stats() const { return m_impl->stats; }

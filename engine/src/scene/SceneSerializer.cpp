@@ -37,6 +37,8 @@ void writeEntity(const Scene& scene, entt::entity handle, json& out) {
         e["part"] = {
             {"shape", std::string(geometry::primitiveName(part->shape))},
             {"color", vec3ToJson(part->color)},
+            {"anchored", part->anchored},
+            {"canCollide", part->canCollide},
         };
     }
     if (const auto* script = reg.try_get<ScriptComponent>(handle)) {
@@ -129,6 +131,8 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 PartComponent part;
                 geometry::primitiveFromName(p->value("shape", "Block"), part.shape);
                 part.color = vec3FromJson(p->value("color", json()), part.color);
+                part.anchored = p->value("anchored", true);
+                part.canCollide = p->value("canCollide", true);
                 entity.add<PartComponent>(part);
             }
             if (const auto sc = e.find("script"); sc != e.end()) {

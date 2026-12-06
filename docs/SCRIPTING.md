@@ -33,7 +33,7 @@ print("minęły 2 sekundy")
 | `task.spawn(fn, ...)` | uruchamia funkcję w nowym wątku (może używać `task.wait`) |
 | `print(...)`, `warn(...)` | do Konsoli edytora |
 | `time()` | sekundy od naciśnięcia Graj |
-| `Instance.new("Part" \| "Folder", parent?)` | tworzy obiekt (bez rodzica – w workspace) |
+| `Instance.new("Part" \| "Folder", parent?)` | tworzy obiekt (bez rodzica – w workspace); nowy Part ma `Anchored = false`, więc spada |
 
 Dostępne biblioteki standardowe: `math`, `string`, `table`, `coroutine`, `utf8`. **Brak** `io`, `os`, `require`,
 `dofile`, `loadfile`, `debug` (piaskownica – skrypty z sieci nie mają dostępu do dysku).
@@ -51,9 +51,34 @@ Dostępne biblioteki standardowe: `math`, `string`, `table`, `coroutine`, `utf8`
 | `Color` | Part | rw | `Color3` |
 | `Shape` | Part | rw | `"Block"`, `"Sphere"`, `"Cylinder"`, `"Wedge"`, `"Plane"` |
 | `Enabled` | Script | rw | czy skrypt jest włączony (działa przy następnym Graj) |
+| `Anchored` | Part | rw | zakotwiczony = stoi w miejscu; `false` = fizyka (spada, zderza się) |
+| `CanCollide` | Part | rw | czy zderza się z innymi i z graczem |
+| `Velocity`, `AssemblyLinearVelocity` | Part | rw | prędkość liniowa (m/s) niezakotwiczonego Partu |
+| `Touched` | Part | r | zdarzenie: `part.Touched:Connect(function(other) ... end)` – początek kontaktu |
 
 Metody: `:Destroy()`, `:Clone()` (kopia z tym samym rodzicem), `:FindFirstChild(nazwa)`, `:GetChildren()`,
-`:IsA(klasa)` (`"BasePart"` pasuje do Part).
+`:IsA(klasa)` (`"BasePart"` pasuje do Part), `:ApplyImpulse(Vector3)` (Part, impuls w kg·m/s).
+
+### Fizyka i gracz
+
+Szczegóły: [PHYSICS.md](PHYSICS.md). Przykład – przycisk reagujący na gracza:
+
+```lua
+local button = script.Parent
+button.Touched:Connect(function(other)
+    -- gracz dotyka częścią ciała "Tulow", której rodzicem jest "Gracz"
+    if other.Parent and other.Parent.Name == "Gracz" then
+        button.Color = Color3.fromRGB(60, 200, 80)
+        local ball = Instance.new("Part")      -- Anchored = false: spadnie
+        ball.Shape = "Sphere"
+        ball.Position = button.Position + Vector3.new(0, 10, 0)
+        ball:ApplyImpulse(Vector3.new(0, 0, 50))
+    end
+end)
+```
+
+Bez fizyki (np. w testach bez `ScriptEngine::setPhysics`) `Velocity` zwraca zero, a zapis i `ApplyImpulse`
+nic nie robią.
 
 ### Typy
 
@@ -67,7 +92,8 @@ Metody: `:Destroy()`, `:Clone()` (kopia z tym samym rodzicem), `:FindFirstChild(
 - Każdy skrypt ma własne zmienne globalne (osobne `_ENV`); odczyt nieznanych nazw trafia do wspólnych globalnych.
 - Błąd w skrypcie trafia do Konsoli (`Nazwa.Skryptu:linia: komunikat`) i **nie zatrzymuje gry** – inne skrypty działają dalej.
 - Pętla bez `task.wait()` jest przerywana po ~1 s z komunikatem błędu (edytor się nie zawiesi).
-- Każde wywołanie Heartbeat działa w osobnym wątku, więc może użyć `task.wait`.
+- Każde wywołanie Heartbeat i Touched działa w osobnym wątku, więc może użyć `task.wait`.
+- Kolejność w klatce: fizyka → `Touched` → wznowienie `task.wait` → `Heartbeat`.
 - Obiekty w skrypcie to „uchwyty” przez UUID: po `Destroy()` dostęp do pól zgłasza błąd.
 
 ### Różnice względem Roblox
@@ -79,6 +105,8 @@ Metody: `:Destroy()`, `:Clone()` (kopia z tym samym rodzicem), `:FindFirstChild(
 | `part.Parent = nil` usuwa ze świata | przenosi do workspace (użyj `:Destroy()`) |
 | `:Clone()` bez rodzica | kopia trafia do tego samego rodzica |
 | `wait()` | `task.wait()` |
+| `hit` w Touched to część postaci, `hit.Parent` = model | `other` = `Gracz.Tulow`, `other.Parent` = Folder `Gracz` |
+| `Touched` także dla `CanCollide = false` (`CanTouch`) | tylko obiekty z kolizją (zob. PHYSICS.md) |
 
 ## Implementacja
 

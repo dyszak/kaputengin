@@ -175,23 +175,120 @@ void EditorContext::focusSelection() {
 
 // --- tryb Graj ---------------------------------------------------------------
 
-void EditorContext::startPlay() {
+void EditorContext::startPlay(PlayMode mode) {
     if (playing) return;
     playSnapshot = scene::SceneSerializer::toJson(scene);
     playing = true;
-    log::info("=== Graj ===");
+    playMode = mode;
+    editorCamera = camera;
+    playerMove = glm::dvec3(0.0);
+    playerJump = false;
+    log::info("{}", mode == PlayMode::Play ? "=== Graj ===" : "=== Uruchom (bez gracza) ===");
+
+    physics = std::make_unique<physics::PhysicsWorld>(scene);
     scripts = std::make_unique<scripting::ScriptEngine>(scene);
+    scripts->setPhysics(physics.get());
+    if (mode == PlayMode::Play) spawnPlayer(); // przed skryptami - moga od razu znalezc workspace.Gracz
     scripts->start();
 }
 
 void EditorContext::stopPlay() {
     if (!playing) return;
-    scripts.reset(); // najpierw konczymy skrypty, potem przywracamy scene
+    scripts.reset(); // najpierw konczymy skrypty i fizyke, potem przywracamy scene
+    physics.reset();
     std::string error;
     if (!scene::SceneSerializer::fromJson(scene, playSnapshot, &error)) log::error("Nie mozna przywrocic sceny: {}", error);
     playSnapshot.clear();
     playing = false;
+    playerId = UUID(0);
+    playerBodyId = UUID(0);
+    camera = editorCamera;
     log::info("=== Stop (scena przywrocona) ===");
+}
+
+world::WorldPos EditorContext::findPlayerSpawn() {
+    for (auto [handle, part] : scene.registry().view<scene::PartComponent>().each()) {
+        const Entity e = scene.wrap(handle);
+        if (e.name() != "SpawnLocation") continue;
+        const glm::dmat4 world = scene.worldMatrix(e);
+        const double halfHeight = 0.5 * glm::length(glm::dvec3(world[1]));
+        return glm::dvec3(world[3]) + glm::dvec3(0.0, halfHeight + 0.1, 0.0);
+    }
+    // Bez SpawnLocation: tam, gdzie patrzy kamera (obiekt albo teren przed nia).
+    const glm::dvec3 forward(camera.forward());
+    if (auto hit = scene.raycast(Ray{camera.position, forward}); hit && hit->distance < 300.0)
+        return camera.position + forward * hit->distance + glm::dvec3(0.0, 0.5, 0.0);
+    glm::dvec3 flat(forward.x, 0.0, forward.z);
+    flat = glm::length(flat) > 1e-6 ? glm::normalize(flat) : glm::dvec3(0.0, 0.0, -1.0);
+    world::WorldPos p = camera.position + flat * 10.0;
+    if (sceneRenderer) {
+        if (auto ground = sceneRenderer->terrainHeight(p.x, p.z)) p.y = *ground + 0.5;
+    }
+    return p;
+}
+
+void EditorContext::spawnPlayer() {
+    playerSpawn = findPlayerSpawn();
+    // Wyglad postaci: czesci bez kolizji (zderza sie kapsula fizyki, nie one).
+    Entity player = scene.createEntity("Gracz");
+    player.transform().position = playerSpawn;
+    auto bodyPart = [&](const char* name, PrimitiveShape shape, glm::dvec3 pos, glm::dvec3 size, glm::vec3 color) {
+        Entity e = scene.createPart(name, shape, player);
+        e.transform().position = pos;
+        e.transform().scale = size;
+        auto& part = e.get<scene::PartComponent>();
+        part.color = color;
+        part.anchored = true;
+        part.canCollide = false;
+        return e;
+    };
+    Entity body = bodyPart("Tulow", PrimitiveShape::Cylinder, {0.0, 0.62, 0.0}, {0.8, 1.24, 0.8}, {0.20f, 0.45f, 0.85f});
+    bodyPart("Glowa", PrimitiveShape::Sphere, {0.0, 1.52, 0.0}, glm::dvec3(0.56), {0.96f, 0.80f, 0.62f});
+    bodyPart("Oko", PrimitiveShape::Block, {0.0, 1.58, 0.26}, {0.3, 0.08, 0.06}, {0.1f, 0.1f, 0.12f});
+    playerId = player.id();
+    playerBodyId = body.id();
+    physics->spawnCharacter(playerSpawn, playerBodyId);
+
+    playerCamera.yawDeg = camera.yawDeg;
+    playerCamera.pitchDeg = -20.0f;
+    playerCamera.distance = 12.0;
+    playerFacing = std::atan2(std::cos(glm::radians(static_cast<double>(camera.yawDeg))),
+                              std::sin(glm::radians(static_cast<double>(camera.yawDeg))));
+}
+
+void EditorContext::updatePlay(double dt) {
+    if (!playing) return;
+    if (hasPlayer()) physics->setCharacterInput(playerMove, playerJump);
+    physics->update(dt);
+    scripts->fireTouched(physics->takeContacts());
+    scripts->update(dt);
+    if (!hasPlayer()) return;
+
+    auto state = physics->character();
+    if (!state) return;
+    if (state->position.y < physics->settings().fallenPartsDestroyHeight) {
+        log::info("Gracz spadl - odrodzenie");
+        physics->spawnCharacter(playerSpawn, playerBodyId);
+        state = physics->character();
+    }
+
+    // Postac obraca sie w strone ruchu.
+    if (glm::length(playerMove) > 0.1) playerFacing = std::atan2(playerMove.x, playerMove.z);
+    if (Entity player = scene.findById(playerId)) {
+        const glm::dmat4 world = glm::translate(glm::dmat4(1.0), state->position) *
+                                 glm::mat4_cast(glm::angleAxis(playerFacing, glm::dvec3(0.0, 1.0, 0.0)));
+        scene.setWorldMatrix(player, world);
+    }
+
+    // Kamera za graczem (nie wchodzi pod teren).
+    camera.yawDeg = playerCamera.yawDeg;
+    camera.pitchDeg = playerCamera.pitchDeg;
+    const glm::dvec3 target = state->position + glm::dvec3(0.0, 1.5, 0.0);
+    camera.position = target - glm::dvec3(camera.forward()) * playerCamera.distance;
+    if (sceneRenderer) {
+        if (auto ground = sceneRenderer->terrainHeight(camera.position.x, camera.position.z))
+            camera.position.y = std::max(camera.position.y, *ground + 0.5);
+    }
 }
 
 // --- pliki -------------------------------------------------------------------
@@ -269,6 +366,42 @@ void EditorContext::loadDemoScene() {
     Entity pillar = addPart("Walec", PrimitiveShape::Cylinder, props, {7.0, 3.0, 0.0}, {3.0, 6.0, 3.0}, {0.30f, 0.80f, 0.35f});
     addPart("Klin", PrimitiveShape::Wedge, props, {14.0, 1.5, 0.0}, {4.0, 3.0, 4.0}, {0.95f, 0.75f, 0.20f});
     addPart("Plyta", PrimitiveShape::Plane, props, {7.0, 0.1, 8.0}, {20.0, 1.0, 8.0}, {0.35f, 0.35f, 0.38f});
+
+    // Fizyka: tu pojawia sie gracz (Graj, F5), obok stos skrzyn (Anchored = false) i przycisk z Touched.
+    addPart("SpawnLocation", PrimitiveShape::Block, {}, base + glm::dvec3(0.0, 0.5, 16.0), {6.0, 1.0, 6.0},
+            {0.25f, 0.30f, 0.38f});
+    Entity crates = scene.createEntity("Skrzynie");
+    crates.transform().position = base + glm::dvec3(-18.0, 0.0, 14.0);
+    for (int row = 0; row < 3; ++row) {
+        for (int i = 0; i < 3 - row; ++i) {
+            Entity crate = addPart("Skrzynia", PrimitiveShape::Block, crates,
+                                   {(i - (2 - row) * 0.5) * 2.1, 1.05 + row * 2.05, 0.0}, glm::dvec3(2.0),
+                                   {0.62f, 0.42f, 0.22f});
+            crate.get<scene::PartComponent>().anchored = false;
+        }
+    }
+    Entity button = addPart("Przycisk", PrimitiveShape::Cylinder, {}, base + glm::dvec3(-9.0, 0.15, 18.0),
+                            {3.0, 0.3, 3.0}, {0.85f, 0.15f, 0.15f});
+    scene.createScript("Pilki", R"(-- Nadepnij przycisk, a z nieba spadnie piłka (Touched + Anchored = false).
+local button = script.Parent
+local ready = true
+button.Touched:Connect(function(other)
+    -- Gracz dotyka częścią ciała, której rodzicem jest "Gracz" (jak postać w Roblox).
+    if not ready or other.Parent == nil or other.Parent.Name ~= "Gracz" then return end
+    ready = false
+    button.Color = Color3.fromRGB(60, 200, 80)
+    local ball = Instance.new("Part")
+    ball.Name = "Pilka"
+    ball.Shape = "Sphere"
+    ball.Size = Vector3.new(1.5, 1.5, 1.5)
+    ball.Color = Color3.fromRGB(255, 220, 40)
+    ball.Position = button.Position + Vector3.new(0, 12, 0)
+    print("Pilka!")
+    task.wait(1)
+    button.Color = Color3.fromRGB(215, 40, 40)
+    ready = true
+end)
+)", button);
 
     camera.position = base + glm::dvec3(10.0, 18.0, 40.0);
     camera.yawDeg = -100.0f;

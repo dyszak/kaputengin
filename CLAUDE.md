@@ -18,7 +18,7 @@ Uruchamianie: `build\mingw-release\editor\kaputstudio.exe` (edytor), `build\ming
 
 ## Struktura
 - `engine/` silnik, `editor/` Kaput Studio (panele w `editor/src/panels/`, jeden plik = jeden panel), `samples/` przykładowe gry, `tests/` testy, `docs/` dokumentacja.
-- Szczegóły: `docs/ARCHITECTURE.md`, `docs/EDITOR.md`, `docs/SCENE_FORMAT.md`, `docs/CONTRIBUTING.md` (jak dodać komponent/shader/panel), `docs/ROADMAP.md`. Aktualizuj je razem z kodem.
+- Szczegóły: `docs/ARCHITECTURE.md`, `docs/EDITOR.md`, `docs/SCENE_FORMAT.md`, `docs/SCRIPTING.md`, `docs/PHYSICS.md`, `docs/SHADERS.md`, `docs/CONTRIBUTING.md` (jak dodać komponent/shader/panel), `docs/ROADMAP.md`. Aktualizuj je razem z kodem.
 
 ## Architektura
 - `kaput_core` (engine/src/core, math, geometry, world, scene): bez Vulkan/GLFW/ImGui, w pełni testowalne w `tests/`.
@@ -29,6 +29,7 @@ Uruchamianie: `build\mingw-release\editor\kaputstudio.exe` (edytor), `build\ming
 - **Własne shadery użytkownika są celem projektu** (w odróżnieniu od Roblox) – zob. `docs/SHADERS.md`. Nie zamykaj tej drogi: set 0 = `FrameUniforms` (pola tylko dopisywane na końcu, `static_assert`), set 1 zarezerwowany dla materiałów, dane obiektu w push constants ≤ 128 B, scena nie zna pipeline'ów.
 - Pozycje świata to `double` (`world::WorldPos`); na GPU idą tylko pozycje względem `FloatingOrigin`.
 - Generowanie chunków działa w wątkach `JobSystem`; wywołania Vulkan tylko w wątku głównym.
+- Fizyka: Jolt (double precision) w `engine/src/physics/PhysicsWorld.cpp`, schowany za pimpl – nie dołączaj Jolt w nagłówkach `kaput/`. Scena jest źródłem prawdy (fizyka synchronizuje się z Partami co klatkę), opis w `docs/PHYSICS.md`. Kolejność klatki gry: fizyka → `fireTouched` → skrypty. Na MinGW Jolt ma wyłączone AVX/AVX2 (błąd wyrównania stosu).
 - Grafika: Vulkan 1.3 (dynamic rendering + synchronization2), funkcje przez volk, pamięć przez VMA. Bez Vulkan SDK na tej maszynie: glslang budowany ze źródeł.
 - Konwencje renderera: viewport z ujemną wysokością (Y w górę), reverse-Z (głębia czyszczona do 0, `GREATER_OR_EQUAL`), `GLM_FORCE_DEPTH_ZERO_TO_ONE`.
 - Zasoby GPU zwalniaj przez `Renderer::destroyBuffer` / `deferDestroy` (GPU może ich jeszcze używać), nie bezpośrednio.

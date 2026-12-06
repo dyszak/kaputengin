@@ -4,6 +4,7 @@
 #include <kaput/math/Ray.h>
 
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
@@ -73,6 +74,34 @@ void pick(EditorContext& ctx) {
     else ctx.clearSelection();
 }
 
+// Gra z postacia: WASD - ruch wzgledem kamery, Spacja - skok, PPM - obrot kamery, kolko - przyblizenie.
+void controlPlayer(EditorContext& ctx, const Input& input, const ViewportState& state, bool keyboardFree) {
+    PlayerCamera& cam = ctx.playerCamera;
+    if (state.looking) {
+        const glm::dvec2 d = input.mouseDelta();
+        cam.yawDeg = std::fmod(cam.yawDeg + static_cast<float>(d.x) * ctx.camera.sensitivity, 360.0f);
+        cam.pitchDeg = std::clamp(cam.pitchDeg - static_cast<float>(d.y) * ctx.camera.sensitivity, -80.0f, 60.0f);
+    }
+    if ((state.hovered || state.looking) && input.scroll() != 0.0)
+        cam.distance = std::clamp(cam.distance * std::pow(0.85, input.scroll()), 2.0, 80.0);
+
+    glm::dvec3 move(0.0);
+    bool jump = false;
+    if (keyboardFree) {
+        const double yaw = glm::radians(static_cast<double>(cam.yawDeg));
+        const glm::dvec3 forward(std::cos(yaw), 0.0, std::sin(yaw));
+        const glm::dvec3 right(-forward.z, 0.0, forward.x);
+        if (input.down(Key::W) || input.down(Key::Up)) move += forward;
+        if (input.down(Key::S) || input.down(Key::Down)) move -= forward;
+        if (input.down(Key::D) || input.down(Key::Right)) move += right;
+        if (input.down(Key::A) || input.down(Key::Left)) move -= right;
+        if (glm::length(move) > 1e-6) move = glm::normalize(move);
+        jump = input.down(Key::Space);
+    }
+    ctx.playerMove = move;
+    ctx.playerJump = jump;
+}
+
 void drawStats(EditorContext& ctx, const ViewportRect& rect) {
     const auto& s = ctx.sceneRenderer->stats();
     ImGui::SetNextWindowPos(ImVec2(rect.x + 10.0f, rect.y + 10.0f));
@@ -89,6 +118,14 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
         ImGui::Text("Chunki: %zu/%zu (rysowane %zu)", s.streaming.residentChunks, s.streaming.desiredChunks,
                     s.terrain.drawnChunks);
         ImGui::Text("Party: %zu/%zu", s.meshes.drawnParts, s.meshes.parts);
+        if (ctx.physics) {
+            const auto& ps = ctx.physics->stats();
+            ImGui::Text("Fizyka: %zu ciał (%zu ruchome, %zu aktywne), teren %zu, %.2f ms", ps.bodies,
+                        ps.dynamicBodies, ps.activeBodies, ps.terrainChunks, ps.stepMs);
+            if (auto ch = ctx.physics->character())
+                ImGui::Text("Gracz: %.1f, %.1f, %.1f %s", ch->position.x, ch->position.y, ch->position.z,
+                            ch->onGround ? "(na ziemi)" : "(w powietrzu)");
+        }
     }
     ImGui::End();
 }
@@ -132,7 +169,9 @@ void drawViewport(EditorContext& ctx, const ViewportRect& rect, ViewportState& s
         engine.window().setCursorCaptured(false);
     }
     const bool keyboardFree = !io.WantTextInput && !io.KeyCtrl;
-    if ((state.hovered || state.looking) && keyboardFree) {
+    if (ctx.hasPlayer()) {
+        controlPlayer(ctx, input, state, keyboardFree);
+    } else if ((state.hovered || state.looking) && keyboardFree) {
         ctx.camera.update(input, engine.deltaTime(), state.looking);
     }
 

@@ -10,16 +10,17 @@
 - [x] Edytor Kaput Studio: Eksplorator, Właściwości, Wstaw, Konsola, gizmo, przyciąganie, cofanie/ponawianie
 - [x] Skrypty Lua 5.4 z API w stylu Roblox (piaskownica, task.wait, Heartbeat), tryb Graj/Stop, edytor kodu
 - [x] Przygotowanie pod własne shadery: stabilny blok FrameUniforms z czasem, zarezerwowany set 1 (zob. SHADERS.md)
+- [x] Fizyka Jolt (double precision): `Anchored`/`CanCollide`, kolizje terenu per chunk, `Touched`, `Velocity`,
+      `ApplyImpulse`; postać gracza (WASD, skok, kamera z trzeciej osoby) w trybie Graj, tryb Uruchom bez postaci
 
 ## Następne kroki (w kolejności)
 
-1. **Fizyka (Jolt Physics)** – `Anchored`/`CanCollide` na Partach, kolizje z terenem (heightfield per chunk),
-   postać gracza (character controller), zdarzenie `Touched` w Lua.
-2. **Gracz w trybie Graj** – postać sterowana WASD + kamera z trzeciej osoby, `UserInputService` w Lua.
-3. **Własne shadery i materiały** – kompilacja GLSL w locie, shadery „surface”, materiały `*.kmat`,
+1. **Własne shadery i materiały** – kompilacja GLSL w locie, shadery „surface”, materiały `*.kmat`,
    hot reload, parametry w Właściwościach i z Lua (projekt: [SHADERS.md](SHADERS.md)).
-4. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
-5. **Grafika** – MSAA, cienie (CSM), tekstury terenu (splatting), woda, niebo/atmosfera, PBR.
-6. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
-7. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.
-8. Audio, sieć (multiplayer) – później.
+2. **Gracz i wejście w Lua** – `UserInputService`, `Players.LocalPlayer`/`Character`, `Humanoid` (WalkSpeed,
+   JumpPower, Health), odrodzenie; fizyka: Weld/Hinge, materiały fizyczne, `CanTouch`/czujniki, raycast w Lua.
+3. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
+4. **Grafika** – MSAA, cienie (CSM), tekstury terenu (splatting), woda, niebo/atmosfera, PBR.
+5. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
+6. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.
+7. Audio, sieć (multiplayer) – później.

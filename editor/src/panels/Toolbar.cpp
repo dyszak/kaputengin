@@ -82,14 +82,21 @@ float drawToolbar(EditorContext& ctx) {
     ImGui::PushStyleColor(ImGuiCol_Button, playColor);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(playColor.x + 0.1f, playColor.y + 0.1f, playColor.z + 0.1f, 1.0f));
     if (toolButton(ctx.playing ? "  Stop  " : "  Graj  ", false,
-                   ctx.playing ? "Zatrzymaj grę i przywróć scenę (Shift+F5)" : "Uruchom skrypty (F5)"))
-        ctx.togglePlay();
+                   ctx.playing ? "Zatrzymaj grę i przywróć scenę (Shift+F5)"
+                               : "Graj postacią: fizyka + skrypty (F5)\nWASD - ruch, Spacja - skok, PPM - kamera"))
+        ctx.togglePlay(PlayMode::Play);
+    if (!ctx.playing) {
+        ImGui::SameLine();
+        if (toolButton("Uruchom", false, "Fizyka i skrypty bez postaci, wolna kamera (F8)"))
+            ctx.startPlay(PlayMode::Run);
+    }
     ImGui::PopStyleColor(2);
     if (ctx.playing && ctx.scripts) {
         const auto& st = ctx.scripts->stats();
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%.1f s | skrypty: %zu | błędy: %zu", ctx.scripts->time(), st.scriptsStarted, st.errors);
+        ImGui::TextDisabled("%.1f s | skrypty: %zu | błędy: %zu | ciała: %zu", ctx.scripts->time(), st.scriptsStarted,
+                            st.errors, ctx.physics ? ctx.physics->stats().bodies : 0u);
     }
 
     ImGui::End();

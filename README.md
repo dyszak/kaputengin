@@ -2,7 +2,7 @@
 
 Silnik gier 3D w C++20 nastawiony na **otwarty świat**, z edytorem **Kaput Studio** w stylu Roblox Studio.
 Grafika: **Vulkan 1.3** (dynamic rendering, synchronization2), UI: Dear ImGui (docking) + ImGuizmo, sceny: EnTT + JSON,
-skrypty: **Lua 5.4** z API w stylu Roblox. W przeciwieństwie do Robloxa planujemy też **własne shadery** użytkownika
+skrypty: **Lua 5.4** z API w stylu Roblox, fizyka: **Jolt Physics** (postać gracza, `Anchored`, `Touched`). W przeciwieństwie do Robloxa planujemy też **własne shadery** użytkownika
 ([docs/SHADERS.md](docs/SHADERS.md)).
 
 Do uruchomienia wystarczy sterownik GPU z Vulkan 1.3. **Vulkan SDK nie jest wymagany**: nagłówki, volk, VMA i kompilator
@@ -61,6 +61,7 @@ Moduły silnika (`engine/include/kaput/…`):
 | `world/` | `kaput_core` | teren proceduralny, chunki z LOD, `WorldStreamer`, `FloatingOrigin` |
 | `scene/` | `kaput_core` | scena (EnTT): komponenty, hierarchia, raycast, zapis `.kscene` |
 | `scripting/` | `kaput_core` | skrypty Lua 5.4 (API w stylu Roblox, piaskownica) |
+| `physics/` | `kaput_core` | fizyka Jolt: Party, kolizje terenu, postać gracza, kontakty (`Touched`) |
 | `platform/` | `kaput` | okno i wejście (GLFW) |
 | `render/` | `kaput` | `Renderer` (Vulkan), `vk/` (kontekst, swapchain, pipeline), renderery terenu/siatek, `SceneRenderer` |
 | `camera/` | `kaput` | `FlyCamera` |
@@ -76,6 +77,7 @@ Moduły silnika (`engine/include/kaput/…`):
 | [docs/EDITOR.md](docs/EDITOR.md) | Kaput Studio: panele, sterowanie, skróty |
 | [docs/SCENE_FORMAT.md](docs/SCENE_FORMAT.md) | format plików `.kscene` |
 | [docs/SCRIPTING.md](docs/SCRIPTING.md) | skrypty Lua: API, różnice względem Roblox |
+| [docs/PHYSICS.md](docs/PHYSICS.md) | fizyka Jolt: Anchored/CanCollide, teren, postać gracza, Touched |
 | [docs/SHADERS.md](docs/SHADERS.md) | własne shadery użytkownika: projekt i zasady zgodności |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | jak dodać komponent, shader, panel, test; zasady kodu |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | co jest zrobione i co dalej |

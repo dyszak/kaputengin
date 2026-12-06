@@ -40,15 +40,23 @@ narzędzie, przyciąganie, cofanie, ścieżka pliku.
 | Ctrl+D, Delete | duplikuj, usuń |
 | Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S | nowa, otwórz, zapisz, zapisz jako |
 | F1 | siatka (wireframe) |
-| F5 / Shift+F5 | Graj / Stop |
+| F5 / F8 / Shift+F5 | Graj (z postacią) / Uruchom (bez postaci) / Stop |
+| W grze: W A S D (strzałki), Spacja | ruch postaci względem kamery, skok |
+| W grze: PPM + mysz, kółko | obrót kamery wokół postaci, przybliżenie |
 
 ## Skrypty i tryb Graj
 
 - **Wstaw → Skrypt** (albo PPM w Eksploratorze → Wstaw do środka → Skrypt) dodaje skrypt do zaznaczonego obiektu
   i otwiera edytor kodu. Podwójne kliknięcie skryptu w Eksploratorze też go otwiera.
-- **Graj** (F5) zapisuje kopię sceny w pamięci i uruchamia skrypty. W trakcie gry można się rozglądać,
-  zaznaczać i nawet przesuwać obiekty, ale wszystko wraca do stanu sprzed gry po **Stop** (pomarańczowa ramka
-  przypomina o tym). Zapis sceny i cofanie są w trakcie gry wyłączone.
+- **Graj** (F5) zapisuje kopię sceny w pamięci, włącza fizykę ([PHYSICS.md](PHYSICS.md)), tworzy postać
+  gracza (Folder `Gracz`) nad Partem o nazwie **SpawnLocation** (bez niego – tam, gdzie patrzy kamera)
+  i uruchamia skrypty. Kamera podąża za postacią.
+- **Uruchom** (F8) – to samo bez postaci: fizyka i skrypty, wolna kamera edytora.
+- W trakcie gry można zaznaczać i nawet przesuwać obiekty (gizmo „rzuca” zakotwiczonymi Partami, które popychają
+  inne), ale wszystko wraca do stanu sprzed gry po **Stop** (pomarańczowa ramka przypomina o tym); wraca też
+  kamera edytora. Zapis sceny i cofanie są w trakcie gry wyłączone.
+- We Właściwościach sekcja **Fizyka**: `Anchored`, `CanCollide`, a w trakcie gry – prędkość obiektu.
+  Nakładka widoku pokazuje liczbę ciał, aktywne ciała, chunki kolizji terenu i pozycję gracza.
 - Szybki test z linii poleceń: `kaputstudio.exe scena.kscene --play`.
 - API skryptów: [SCRIPTING.md](SCRIPTING.md).
 
@@ -61,5 +69,5 @@ Limit: 100 kroków. Przy bardzo dużych scenach można przejść na komendy (Com
 
 ## Co dalej w edytorze
 
-Zob. [ROADMAP.md](ROADMAP.md): fizyka i postać gracza w trybie Graj, edytor materiałów i shaderów
+Zob. [ROADMAP.md](ROADMAP.md): edytor materiałów i shaderów
 ([SHADERS.md](SHADERS.md)), zaznaczanie wielu obiektów, kopiuj/wklej, natywne okna plików, podświetlanie składni.

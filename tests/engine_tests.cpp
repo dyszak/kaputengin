@@ -4,6 +4,7 @@
 #include <kaput/geometry/Primitives.h>
 #include <kaput/math/Frustum.h>
 #include <kaput/math/Ray.h>
+#include <kaput/physics/PhysicsWorld.h>
 #include <kaput/scene/Scene.h>
 #include <kaput/scene/SceneSerializer.h>
 #include <kaput/scripting/ScriptEngine.h>
@@ -352,6 +353,152 @@ void luaScripts() {
     CHECK(engine.run("local ok = pcall(function() return workspace.Nieznane end) assert(not ok)"));
 }
 
+void simulate(physics::PhysicsWorld& world, double seconds) {
+    for (double t = 0.0; t < seconds; t += 1.0 / 60.0) world.update(1.0 / 60.0);
+}
+
+void physicsBodies() {
+    scene::Scene s;
+    s.settings().terrain.enabled = false;
+    auto floor = s.createPart("Podloga", geometry::PrimitiveShape::Block);
+    floor.transform().scale = {20.0, 1.0, 20.0}; // zakotwiczona (domyslnie)
+    auto box = s.createPart("Skrzynka", geometry::PrimitiveShape::Block);
+    box.get<scene::PartComponent>().anchored = false;
+    box.transform().position = {0.0, 5.0, 0.0};
+    box.transform().scale = {2.0, 2.0, 2.0};
+    auto ghost = s.createPart("Duch", geometry::PrimitiveShape::Sphere);
+    ghost.get<scene::PartComponent>().anchored = false;
+    ghost.get<scene::PartComponent>().canCollide = false;
+    ghost.transform().position = {3.0, 5.0, 0.0};
+    const UUID boxId = box.id(), ghostId = ghost.id(), floorId = floor.id();
+
+    physics::PhysicsSettings ps;
+    ps.fallenPartsDestroyHeight = -50.0;
+    physics::PhysicsWorld world(s, ps);
+    simulate(world, 2.0);
+    CHECK(world.stats().bodies == 3);
+
+    // Skrzynka spadla na podloge (gora podlogi y = 0.5, polowa skrzynki = 1).
+    const double boxY = s.findById(boxId).transform().position.y;
+    CHECK(std::abs(boxY - 1.5) < 0.05);
+    CHECK(floor.transform().position == WorldPos(0.0)); // zakotwiczona stoi
+
+    bool touchedFloor = false;
+    for (const auto& c : world.takeContacts()) touchedFloor |= c.part == boxId && c.other == floorId;
+    CHECK(touchedFloor);
+
+    // CanCollide = false: przelatuje przez podloge i znika ponizej FallenPartsDestroyHeight.
+    simulate(world, 4.0);
+    CHECK(!s.findById(ghostId));
+
+    // Predkosc / impuls i przesuniecie skryptem.
+    world.setLinearVelocity(boxId, {0.0, 10.0, 0.0});
+    world.update(1.0 / 60.0);
+    CHECK(s.findById(boxId).transform().position.y > boxY);
+    s.findById(boxId).transform().position = {0.0, 20.0, 0.0};
+    world.update(1.0 / 60.0);
+    CHECK(s.findById(boxId).transform().position.y > 19.0);
+
+    // Zmiana Anchored w trakcie gry: skrzynka zawisa w powietrzu.
+    s.findById(boxId).get<scene::PartComponent>().anchored = true;
+    simulate(world, 1.0);
+    CHECK(std::abs(s.findById(boxId).transform().position.y - 20.0) < 0.5);
+}
+
+void physicsTerrainAndCharacter() {
+    scene::Scene s; // teren wlaczony
+    const TerrainGenerator terrain(TerrainSettings{.seed = s.settings().terrain.seed});
+    const double ground = terrain.heightAt(10.0, 10.0);
+
+    auto ball = s.createPart("Pilka", geometry::PrimitiveShape::Sphere);
+    ball.get<scene::PartComponent>().anchored = false;
+    ball.transform().position = {10.0, ground + 5.0, 10.0};
+    const UUID ballId = ball.id();
+
+    auto pad = s.createPart("Platforma", geometry::PrimitiveShape::Block);
+    pad.transform().scale = {6.0, 1.0, 6.0};
+    pad.transform().position = {40.0, terrain.heightAt(40.0, 40.0) + 30.0, 40.0};
+    const UUID padId = pad.id();
+    auto avatar = s.createEntity("Gracz");
+    const UUID avatarId = avatar.id();
+
+    physics::PhysicsWorld world(s);
+    simulate(world, 3.0);
+    CHECK(world.stats().terrainChunks > 0);
+    const double ballY = s.findById(ballId).transform().position.y;
+    CHECK(ballY > ground - 1.0 && ballY < ground + 2.0); // lezy na terenie (moze sie toczyc)
+
+    // Gracz laduje na platformie, chodzi i skacze.
+    const WorldPos padTop = pad.transform().position + glm::dvec3(0.0, 0.5, 0.0);
+    world.spawnCharacter(padTop + glm::dvec3(0.0, 2.0, 0.0), avatarId);
+    simulate(world, 1.5);
+    auto st = world.character();
+    CHECK(st && st->onGround);
+    CHECK(st && std::abs(st->position.y - padTop.y) < 0.1);
+    bool touchedPad = false;
+    for (const auto& c : world.takeContacts()) touchedPad |= c.part == avatarId && c.other == padId;
+    CHECK(touchedPad);
+
+    world.setCharacterInput({1.0, 0.0, 0.0}, false);
+    simulate(world, 0.25);
+    st = world.character();
+    CHECK(st && st->position.x > padTop.x + 1.0);
+    world.setCharacterInput({0.0, 0.0, 0.0}, true);
+    simulate(world, 0.2);
+    st = world.character();
+    CHECK(st && !st->onGround && st->position.y > padTop.y + 0.5);
+    world.setCharacterInput({0.0, 0.0, 0.0}, false);
+    simulate(world, 1.5);
+    st = world.character();
+    CHECK(st && st->onGround);
+}
+
+void luaPhysics() {
+    scene::Scene s;
+    s.settings().terrain.enabled = false;
+    auto floor = s.createPart("Podloga", geometry::PrimitiveShape::Block);
+    floor.transform().scale = {30.0, 1.0, 30.0};
+    s.createScript("Pulapka", R"(
+        local floor = script.Parent
+        assert(floor.Anchored == true and floor.CanCollide == true)
+        hits = 0
+        floor.Touched:Connect(function(other)
+            hits = hits + 1
+            lastHit = other.Name
+            other.Color = Color3.new(1, 0, 0)
+        end)
+        local ball = Instance.new("Part")
+        assert(ball.Anchored == false)
+        ball.Name = "Kula"
+        ball.Shape = "Sphere"
+        ball.Position = Vector3.new(0, 6, 0)
+        task.wait(2)
+        assert(hits >= 1 and lastHit == "Kula", "Touched: " .. tostring(hits))
+        assert(ball.Position.Y < 2.5, "kula nie spadla: " .. tostring(ball.Position.Y))
+        ball.Velocity = Vector3.new(0, 20, 0)
+        task.wait(0.1)
+        assert(ball.Velocity.Y > 5 and ball.Position.Y > 2)
+        ball.Anchored = true
+        local y = ball.Position.Y
+        task.wait(0.5)
+        assert(math.abs(ball.Position.Y - y) < 1e-6)
+        _G.done = true
+    )", floor);
+
+    physics::PhysicsWorld world(s);
+    scripting::ScriptEngine engine(s);
+    engine.setPhysics(&world);
+    engine.start();
+    for (int i = 0; i < 4 * 60; ++i) {
+        world.update(1.0 / 60.0);
+        engine.fireTouched(world.takeContacts());
+        engine.update(1.0 / 60.0);
+    }
+    CHECK(engine.stats().errors == 0);
+    CHECK(engine.stats().touchedConnections == 1);
+    CHECK(engine.run("assert(done == true)"));
+}
+
 } // namespace
 int main() {
     log::setMinLevel(log::Level::Warn);
@@ -362,7 +509,8 @@ int main() {
         {"frustum", frustum},               {"streaming", streaming},
         {"sceneHierarchy", sceneHierarchy}, {"sceneSerialization", sceneSerialization},
         {"picking", picking},               {"primitives", primitives},
-        {"luaScripts", luaScripts},
+        {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
+        {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},
     };
 
     for (const auto& t : tests) {

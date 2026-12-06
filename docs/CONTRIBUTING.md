@@ -58,7 +58,8 @@ Wszystko w `engine/src/scripting/ScriptEngine.cpp`:
 2. Nowa metoda obiektu: funkcja `int instX(lua_State*)` + wpis w tablicy metod na początku `instIndex`.
 3. Nowa globalna/serwis: rejestracja w konstruktorze `ScriptEngine` (i w `game:GetService`, jeśli to serwis).
 4. Błędy zgłaszaj przez `luaL_error` – Lua jest kompilowana jako C++, więc to wyjątek i destruktory się wykonają.
-5. Test w `tests/engine_tests.cpp` (`luaScripts`) i opis w `docs/SCRIPTING.md`.
+5. Test w `tests/engine_tests.cpp` (`luaScripts`, `luaPhysics`) i opis w `docs/SCRIPTING.md`.
+6. Dostęp do fizyki: `impl(L).physics` (może być `nullptr` – wtedy pole ma działać bez fizyki).
 
 Trzymaj nazwy jak w Roblox (`PascalCase` pól, `:Metody()`), żeby skrypty dało się łatwo przenosić.
 

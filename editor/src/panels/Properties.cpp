@@ -117,6 +117,25 @@ void entityProperties(EditorContext& ctx, Entity e) {
         trackEdit(ctx);
         ImGui::EndTable();
     }
+
+    if (e.has<scene::PartComponent>() && ImGui::CollapsingHeader("Fizyka", ImGuiTreeNodeFlags_DefaultOpen) &&
+        beginTable("##physics")) {
+        auto& part = e.get<scene::PartComponent>();
+        row("Anchored");
+        if (ImGui::Checkbox("##anchored", &part.anchored)) ctx.dirty = true;
+        trackEdit(ctx);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zakotwiczony: stoi w miejscu. Wyłącz, żeby spadał w grze.");
+        row("CanCollide");
+        if (ImGui::Checkbox("##cancollide", &part.canCollide)) ctx.dirty = true;
+        trackEdit(ctx);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zderza się z innymi obiektami i graczem.");
+        if (ctx.physics) {
+            const glm::dvec3 v = ctx.physics->linearVelocity(e.id());
+            row("Prędkość");
+            ImGui::TextDisabled("%.2f m/s", glm::length(v));
+        }
+        ImGui::EndTable();
+    }
 }
 
 void lightingProperties(EditorContext& ctx) {

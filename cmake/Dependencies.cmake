@@ -81,7 +81,40 @@ FetchContent_Declare(lua
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR  _no_cmake)
 
-FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo lua)
+# --- Fizyka: Jolt Physics ----------------------------------------------------
+# DOUBLE_PRECISION: pozycje cial w double - tak jak world::WorldPos, wiec fizyka dziala
+# tysiace km od srodka swiata bez floating origin po stronie fizyki.
+set(DOUBLE_PRECISION                    ON  CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS                  OFF CACHE BOOL "" FORCE) # nie nadpisuj naszych flag
+set(ENABLE_ALL_WARNINGS                 OFF CACHE BOOL "" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION        OFF CACHE BOOL "" FORCE)
+set(CPP_EXCEPTIONS_ENABLED              ON  CACHE BOOL "" FORCE) # Lua (jako C++) uzywa wyjatkow
+set(CPP_RTTI_ENABLED                    ON  CACHE BOOL "" FORCE)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY     OFF CACHE BOOL "" FORCE)
+set(GENERATE_DEBUG_SYMBOLS              OFF CACHE BOOL "" FORCE)
+set(FLOATING_POINT_EXCEPTIONS_ENABLED   OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE       OFF CACHE BOOL "" FORCE)
+set(ENABLE_INSTALL                      OFF CACHE BOOL "" FORCE)
+if(MINGW)
+    # GCC/MinGW nie wyrownuje stosu do 32 B dla AVX (znany blad) -> awarie. Zostajemy przy SSE4.2.
+    foreach(opt USE_AVX USE_AVX2 USE_AVX512 USE_FMADD USE_F16C)
+        set(${opt} OFF CACHE BOOL "" FORCE)
+    endforeach()
+endif()
+
+FetchContent_Declare(jolt
+    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
+    GIT_TAG        v5.3.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  Build
+    SYSTEM)
+
+FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo lua jolt)
+if(TARGET Jolt)
+    set_target_properties(Jolt PROPERTIES FOLDER "ThirdParty")
+    target_compile_options(Jolt PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
+endif()
 
 # Lua jako biblioteka statyczna (bez interpretera lua.c i kompilatora luac.c).
 # Kompilujemy ja jako C++: bledy Lua sa wtedy wyjatkami C++, a nie longjmp, wiec

@@ -15,13 +15,20 @@
 // przerywaja gry. Petla bez task.wait() jest przerywana po ~1 s (ochrona przed zawieszeniem).
 //
 // Uzycie: utworz ScriptEngine dla sceny w chwili startu gry, wywolaj start(), potem
-// update(dt) w kazdej klatce. Zniszczenie obiektu konczy wszystkie skrypty.
+// w kazdej klatce: physics.update(dt), fireTouched(physics.takeContacts()), update(dt).
+// Zniszczenie obiektu konczy wszystkie skrypty.
 
 #include "kaput/scene/Scene.h"
 
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
+
+namespace kaput::physics {
+class PhysicsWorld;
+struct Contact;
+} // namespace kaput::physics
 
 namespace kaput::scripting {
 
@@ -29,6 +36,7 @@ struct ScriptStats {
     std::size_t scriptsStarted = 0;
     std::size_t waitingThreads = 0;       // watki czekajace w task.wait()
     std::size_t heartbeatConnections = 0; // podlaczone RunService.Heartbeat
+    std::size_t touchedConnections = 0;   // podlaczone part.Touched
     std::size_t errors = 0;               // bledy wykonania od startu
 };
 
@@ -44,6 +52,11 @@ public:
     void start();
     // Czas gry: wznawia task.wait(), wywoluje RunService.Heartbeat(dt).
     void update(double dt);
+
+    // Fizyka gry (opcjonalna): pola Velocity / ApplyImpulse. Bez niej zwracaja zero / nic nie robia.
+    void setPhysics(physics::PhysicsWorld* physics);
+    // Wywoluje part.Touched dla nowych kontaktow z fizyki (PhysicsWorld::takeContacts()).
+    void fireTouched(const std::vector<physics::Contact>& contacts);
 
     // Wykonuje kod Lua (np. w testach lub konsoli). script = obiekt widoczny jako `script`.
     // Zwraca false przy bledzie kompilacji lub wykonania (komunikat w logu i w lastError()).

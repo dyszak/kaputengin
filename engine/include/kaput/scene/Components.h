@@ -44,6 +44,10 @@ struct HierarchyComponent {
 struct PartComponent {
     geometry::PrimitiveShape shape = geometry::PrimitiveShape::Block;
     glm::vec3 color{0.64f, 0.64f, 0.66f};
+    // Fizyka (jak w Roblox). Zakotwiczony Part stoi w miejscu (ale moze go przesuwac skrypt/gizmo),
+    // niezakotwiczony spada i zderza sie z innymi. W edytorze domyslnie true, w Instance.new - false.
+    bool anchored = true;
+    bool canCollide = true;
     // Miejsce na przyszly material (wlasny shader uzytkownika) - zob. docs/SHADERS.md.
 };
 

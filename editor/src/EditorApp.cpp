@@ -34,8 +34,8 @@ void EditorApp::onGui(Engine& engine) {
     drawFileDialogs(m_ctx);
     handleShortcuts(m_ctx);
 
-    // Czas gry: skrypty (task.wait, RunService.Heartbeat).
-    if (m_ctx.playing && m_ctx.scripts) m_ctx.scripts->update(engine.deltaTime());
+    // Czas gry: fizyka, Touched, skrypty (task.wait, Heartbeat), postac i kamera gracza.
+    m_ctx.updatePlay(engine.deltaTime());
 
     // Streaming terenu i floating origin dla aktualnej pozycji kamery (po ruchu w tej klatce).
     m_ctx.sceneRenderer->update(m_ctx.scene, m_ctx.camera.position);
