@@ -100,14 +100,25 @@ vec4 fragment(Surface s) {     // Hologram (materiał Przezroczysty)
 | `uv` | vec2 | współrzędne tekstury 0..1 na każdej ścianie (tekstura rozciąga się z rozmiarem Partu) |
 | `tiledUv` | vec2 | UV w metrach (rzut na ścianę × rozmiar Partu) – tekstura się powtarza |
 | `size` | vec3 | rozmiar Partu w metrach |
+| `roughness` | float | chropowatość: 0 = lustro, 1 = mat (domyślnie 0.8) |
+| `metallic` | float | 0 = dielektryk (drewno, plastik), 1 = metal (odbicie w kolorze `albedo`) |
 | `viewDir` | vec3 | kierunek od powierzchni do kamery |
 
 **Vertex**: `position` (przestrzeń obiektu, −0.5..0.5), `normal`, `uv`.
 
+**Oświetlenie (PBR)**: po `surface()` silnik liczy `shade(albedo, normal, position, roughness, metallic)`: słońce
+(GGX) z cieniem, światło nieba (od góry w kolorze nieba, od dołu ciepłe odbite), odbicie nieba zależne od
+chropowatości, potem mgła. Obliczenia w przestrzeni liniowej, kolory wejścia/wyjścia jak na ekranie (gamma).
+Przykład – złoto: `s.albedo = vec3(1.0, 0.78, 0.34); s.metallic = 1.0; s.roughness = 0.25;` (materiał `Metal`
+w bibliotece). W `fragment()` te same klocki są pod ręką: `shade(...)`, `shadowFactor(position, normal)` (1 = słońce,
+0 = cień), `skyColor(kierunek)` (np. własne odbicia), `sunColor()`, `toLinear`/`toGamma`.
+
 **Biblioteka**: `time`, `deltaTime`, `hash(vec3)`, `noise(vec2|vec3)`, `fbm(vec3)`, `remap(v, a, b, c, d)`,
-`texture(tex, uv)`, `triplanar(tex, p, n)`,
-`hsv(h, s, v)`, `applyLighting(albedo, normal)`, `applyFog(color, renderPos)`, struktura `frame`
-(`frame.cameraPos`, `frame.sunDir`, `frame.skyFog`, `frame.time`, `frame.origin`) i cały wbudowany GLSL
+`texture(tex, uv)`, `triplanar(tex, p, n)`, `shade(...)`, `shadowFactor(p, n)`, `skyColor(dir)`, `sunColor()`,
+`hsv(h, s, v)`, `applyLighting(albedo, normal[, renderPos])` (2 argumenty: stare oświetlenie bez cieni, dla
+zgodności), `applyFog(color, renderPos)`, struktura `frame` (`frame.cameraPos`, `frame.sunDir`, `frame.skyFog`,
+`frame.time`, `frame.origin`, `frame.shadowMatrices`, `frame.cascadeSplits`, `frame.cascadeTexel`,
+`frame.shadowParams`) i cały wbudowany GLSL
 (`mix`, `smoothstep`, `sin`, `discard`...). Pełny opis: panel Dokumentacja w Kaput Studio (sekcje Shader).
 
 ## Biblioteka materiałów (`.kmat`)
@@ -141,7 +152,8 @@ zob. [SCENE_FORMAT.md](SCENE_FORMAT.md)). Ścieżki tekstur zapisują się tak, 
 
 | Zasób | Gdzie | Zawartość |
 |---|---|---|
-| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin` |
+| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams` |
+| set 0, binding 1 | `kaputShadowMap` | mapa cieni słońca (`sampler2DArrayShadow`, warstwa = kaskada) – używaj przez `shadowFactor` |
 | set 1, binding 0 | generowany z `uniform`-ów materiału | parametry (UBO **dynamiczny**, std140: wspólny bufor klatki, blok na materiał + blok na Part z własnymi wartościami) |
 | set 1, binding 1–8 | `uniform sampler2D` (kolejno) | tekstury materiału (`COMBINED_IMAGE_SAMPLER`, nieużyte = biała 1×1) |
 | push constants | ≤ 128 B | `mat4 model` + `vec4 color` (80 B) |
@@ -178,8 +190,8 @@ Partu z własnymi wartościami – osobny blok, wybierany dynamicznym offsetem).
   projektów traktuj jak niezaufany kod.
 - Tekstury są wspólne dla materiału (wartości liczbowe mogą być per Part). Brak tangentów (normal mapy: później),
   tekstury w przestrzeni gamma (swapchain UNORM).
-- `vertex()` zmienia tylko wygląd – kolizje (Jolt) liczą się z niezdeformowanego kształtu.
-- Brak cieni (silnik ich jeszcze nie ma) – gdy będą, shader „surface” dostanie je automatycznie.
+- `vertex()` zmienia tylko wygląd – kolizje (Jolt) i cień liczą się z niezdeformowanego kształtu.
+- Materiały przezroczyste nie rzucają cienia (ale go dostają).
 
 ## Czego pilnujemy (żeby nie zamknąć sobie drogi)
 

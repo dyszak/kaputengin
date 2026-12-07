@@ -15,7 +15,7 @@ VkShaderModule createShaderModule(VkDevice device, std::span<const std::uint32_t
 
 VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineDesc& d) {
     const VkShaderModule vs = createShaderModule(device, d.vertexSpirv);
-    const VkShaderModule fs = createShaderModule(device, d.fragmentSpirv);
+    const VkShaderModule fs = d.fragmentSpirv.empty() ? VK_NULL_HANDLE : createShaderModule(device, d.fragmentSpirv);
 
     const VkPipelineShaderStageCreateInfo stages[] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -46,14 +46,18 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineDesc& d
     };
     const VkPipelineRasterizationStateCreateInfo raster{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .depthClampEnable = d.depthClamp ? VK_TRUE : VK_FALSE,
         .polygonMode = d.polygonMode,
         .cullMode = d.cullMode,
         .frontFace = d.frontFace,
+        .depthBiasEnable = (d.depthBiasConstant != 0.0f || d.depthBiasSlope != 0.0f) ? VK_TRUE : VK_FALSE,
+        .depthBiasConstantFactor = d.depthBiasConstant,
+        .depthBiasSlopeFactor = d.depthBiasSlope,
         .lineWidth = 1.0f,
     };
     const VkPipelineMultisampleStateCreateInfo multisample{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+        .rasterizationSamples = d.samples,
     };
     const VkPipelineDepthStencilStateCreateInfo depth{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -72,9 +76,10 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineDesc& d
         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
                           VK_COLOR_COMPONENT_A_BIT,
     };
+    const bool hasColor = d.colorFormat != VK_FORMAT_UNDEFINED;
     const VkPipelineColorBlendStateCreateInfo blend{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = 1,
+        .attachmentCount = hasColor ? 1u : 0u,
         .pAttachments = &blendAttachment,
     };
     const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -85,15 +90,15 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineDesc& d
     };
     const VkPipelineRenderingCreateInfo rendering{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-        .colorAttachmentCount = 1,
-        .pColorAttachmentFormats = &d.colorFormat,
+        .colorAttachmentCount = hasColor ? 1u : 0u,
+        .pColorAttachmentFormats = hasColor ? &d.colorFormat : nullptr,
         .depthAttachmentFormat = d.depthFormat,
     };
 
     const VkGraphicsPipelineCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext = &rendering,
-        .stageCount = 2,
+        .stageCount = fs ? 2u : 1u,
         .pStages = stages,
         .pVertexInputState = &vertexInput,
         .pInputAssemblyState = &inputAssembly,
@@ -109,7 +114,7 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineDesc& d
     VkPipeline pipeline = VK_NULL_HANDLE;
     const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
     vkDestroyShaderModule(device, vs, nullptr);
-    vkDestroyShaderModule(device, fs, nullptr);
+    if (fs) vkDestroyShaderModule(device, fs, nullptr);
     KAPUT_VK_CHECK(result);
     return pipeline;
 }

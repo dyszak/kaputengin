@@ -92,6 +92,15 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
         ImGui::Separator();
         ImGui::MenuItem("Statystyki", nullptr, &ctx.showStats);
         ImGui::MenuItem("Siatka (wireframe)", "F1", &ctx.wireframe);
+        if (ImGui::BeginMenu("Antyaliasing (MSAA)")) {
+            Renderer& r = ctx.engine->renderer();
+            for (int samples : {1, 2, 4, 8}) {
+                const std::string label = samples == 1 ? std::string("Wyłączony") : std::to_string(samples) + "x";
+                if (ImGui::MenuItem(label.c_str(), nullptr, r.msaa() == samples, samples <= r.maxMsaa()))
+                    ctx.engine->setMsaa(samples);
+            }
+            ImGui::EndMenu();
+        }
         ImGui::EndMenu();
     }
 

@@ -14,6 +14,7 @@
 
 #include "shaders/mesh.frag.h"
 #include "shaders/mesh.vert.h"
+#include "shaders/shadow_mesh.vert.h"
 
 namespace kaput {
 namespace {
@@ -53,8 +54,8 @@ std::size_t sourceHash(const std::string& source) { return std::hash<std::string
 
 } // namespace
 
-MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs)
-    : m_renderer(renderer), m_jobs(jobs), m_textures(std::make_unique<TextureCache>(renderer, jobs)) {
+MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs, TextureCache& textures)
+    : m_renderer(renderer), m_jobs(jobs), m_textures(&textures) {
     VkDevice dev = renderer.device();
 
     for (std::size_t i = 0; i < m_meshes.size(); ++i) {
@@ -97,39 +98,72 @@ MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs)
         .pPushConstantRanges = &pushRange,
     };
     KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &layoutInfo, nullptr, &m_layout));
+    createPipelines();
+}
 
+void MeshRenderer::createPipelines() {
+    VkDevice dev = m_renderer.device();
+    m_samples = m_renderer.sampleCount();
     vk::GraphicsPipelineDesc desc;
     desc.vertexSpirv = kSpv_mesh_vert;
     desc.fragmentSpirv = kSpv_mesh_frag;
     desc.layout = m_layout;
     desc.bindings = kBindings;
     desc.attributes = kAttributes;
-    desc.colorFormat = renderer.colorFormat();
-    desc.depthFormat = renderer.depthFormat();
+    desc.colorFormat = m_renderer.colorFormat();
+    desc.depthFormat = m_renderer.depthFormat();
+    desc.samples = m_samples;
     m_pipeline = vk::createGraphicsPipeline(dev, desc);
 
-    if (renderer.context().wireframeSupported()) {
+    if (m_renderer.context().wireframeSupported()) {
         desc.polygonMode = VK_POLYGON_MODE_LINE;
         desc.cullMode = VK_CULL_MODE_NONE;
         desc.depthWrite = false;
         m_outlinePipeline = vk::createGraphicsPipeline(dev, desc);
     }
+
+    vk::GraphicsPipelineDesc shadow;
+    shadow.vertexSpirv = kSpv_shadow_mesh_vert;
+    shadow.layout = m_layout;
+    shadow.bindings = kBindings;
+    shadow.attributes = std::span(kAttributes).first(1);
+    shadow.depthFormat = m_renderer.shadowFormat();
+    shadow.cullMode = VK_CULL_MODE_NONE; // takze Plyty i otwarte ksztalty
+    shadow.depthBiasConstant = -1.0f;    // reverse-Z: odsuwamy od slonca
+    shadow.depthBiasSlope = -2.0f;
+    shadow.depthClamp = m_renderer.context().depthClampSupported();
+    m_shadowPipeline = vk::createGraphicsPipeline(dev, shadow);
+
+    for (auto& [id, m] : m_materials)
+        if (m.pipeline) buildPipeline(m); // stary pipeline zwalniany z opoznieniem
+}
+
+void MeshRenderer::destroyPipelines() {
+    VkDevice dev = m_renderer.device();
+    for (VkPipeline* p : {&m_pipeline, &m_outlinePipeline, &m_shadowPipeline}) {
+        if (!*p) continue;
+        VkPipeline old = *p;
+        m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
+        *p = VK_NULL_HANDLE;
+    }
 }
 
 MeshRenderer::~MeshRenderer() {
     m_renderer.waitIdle();
-    for (auto& [id, m] : m_materials) releaseMaterial(m);
+    // Descriptor sety znikna razem z pula (nizej) - nie zwalniamy ich osobno (odroczone zwolnienie po
+    // zniszczeniu puli = blad).
+    for (auto& [id, m] : m_materials) {
+        m.sets = {};
+        releaseMaterial(m);
+    }
     m_materials.clear();
     for (auto& m : m_meshes) {
         m_renderer.destroyBuffer(m.vertices);
         m_renderer.destroyBuffer(m.indices);
     }
     for (GpuBuffer& b : m_params) m_renderer.destroyBuffer(b);
-    m_textures.reset();
-    m_renderer.waitIdle(); // zasoby materialow niszczone sa z opoznieniem - wypuszczamy je teraz
+    destroyPipelines();
     VkDevice dev = m_renderer.device();
-    if (m_outlinePipeline) vkDestroyPipeline(dev, m_outlinePipeline, nullptr);
-    vkDestroyPipeline(dev, m_pipeline, nullptr);
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
     vkDestroyDescriptorPool(dev, m_materialPool, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_materialSetLayout, nullptr);
@@ -179,6 +213,7 @@ void MeshRenderer::buildPipeline(GpuMaterial& m) {
     desc.attributes = kAttributes;
     desc.colorFormat = m_renderer.colorFormat();
     desc.depthFormat = m_renderer.depthFormat();
+    desc.samples = m_renderer.sampleCount();
     desc.cullMode = m.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
     desc.alphaBlend = m.transparent;
     desc.depthWrite = !m.transparent;
@@ -348,24 +383,23 @@ void MeshRenderer::draw(VkCommandBuffer cmd, const GpuMesh& mesh, const glm::mat
     vkCmdDrawIndexed(cmd, mesh.indexCount, 1, 0, 0, 0);
 }
 
-void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const Frustum& frustum,
-                          const world::WorldPos& floatingOrigin, entt::entity selected, bool wireframe) {
+void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const world::WorldPos& floatingOrigin,
+                           entt::entity selected, bool wireframe) {
+    if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA - nowe pipeline'y (takze materialow)
+        destroyPipelines();
+        createPipelines();
+    }
     m_stats = {};
-    m_textures->update();
     updateMaterials(scene);
 
-    VkCommandBuffer cmd = frame.cmd;
-    const bool wire = wireframe && m_outlinePipeline;
-    const VkDescriptorSet set = m_renderer.frameSet();
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
-
+    m_wire = wireframe && m_outlinePipeline;
     // Przesuniecie do przestrzeni renderowania: liczone w double, potem float.
     const glm::dmat4 toRender = glm::translate(glm::dmat4(1.0), -floatingOrigin);
-    glm::mat4 selectedModel{1.0f};
-    const GpuMesh* selectedMesh = nullptr;
+    m_selectedMesh = nullptr;
     const std::uint32_t frameIndex = m_renderer.frameIndex();
 
     m_draws.clear();
+    m_casters.clear();
     for (auto [handle, part] : scene.registry().view<scene::PartComponent>().each()) {
         ++m_stats.parts;
         const glm::mat4 model(toRender * scene.worldMatrix({handle, &scene}));
@@ -378,15 +412,17 @@ void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const 
             mn = glm::min(mn, p);
             mx = glm::max(mx, p);
         }
-        if (!frustum.intersectsAabb(mn, mx)) continue;
-
         const GpuMesh& mesh = m_meshes[static_cast<std::size_t>(part.shape)];
         GpuMaterial* material = nullptr;
-        if (part.material.valid() && !wire) {
+        if (part.material.valid() && !m_wire) {
             const auto it = m_materials.find(part.material.value());
             if (it != m_materials.end() && it->second.pipeline && it->second.sets[frameIndex])
                 material = &it->second;
         }
+        // Cien rzucaja tez Party poza kamera; przezroczyste nie.
+        if (!(material && material->transparent)) m_casters.push_back({&mesh, model, mn, mx});
+        if (!frustum.intersectsAabb(mn, mx)) continue;
+
         const float distance = glm::length(glm::vec3(model[3])); // kamera ~ w poczatku przestrzeni renderowania
         const auto* overrides = material && !part.materialParams.empty() && material->info.uniformSize > 0
                                     ? &part.materialParams
@@ -395,8 +431,8 @@ void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const 
         ++m_stats.drawnParts;
 
         if (handle == selected) {
-            selectedModel = model;
-            selectedMesh = &mesh;
+            m_selectedModel = model;
+            m_selectedMesh = &mesh;
         }
     }
 
@@ -432,10 +468,18 @@ void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const 
         if (ta) return a.distance > b.distance;
         return std::less<const GpuMaterial*>{}(a.material, b.material);
     });
+    m_firstTransparent = static_cast<std::size_t>(
+        std::find_if(m_draws.begin(), m_draws.end(), transparent) - m_draws.begin());
+}
 
+void MeshRenderer::drawRange(VkCommandBuffer cmd, std::size_t begin, std::size_t end) {
+    const VkDescriptorSet set = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
+    const std::uint32_t frameIndex = m_renderer.frameIndex();
     VkPipeline bound = VK_NULL_HANDLE;
-    for (const DrawItem& d : m_draws) {
-        VkPipeline pipeline = wire ? m_outlinePipeline : d.material ? d.material->pipeline : m_pipeline;
+    for (std::size_t i = begin; i < end; ++i) {
+        const DrawItem& d = m_draws[i];
+        VkPipeline pipeline = m_wire ? m_outlinePipeline : d.material ? d.material->pipeline : m_pipeline;
         if (pipeline != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
@@ -446,12 +490,27 @@ void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const 
         }
         draw(cmd, *d.mesh, d.model, d.color);
     }
+}
 
+void MeshRenderer::renderOpaque(VkCommandBuffer cmd) { drawRange(cmd, 0, m_firstTransparent); }
+
+void MeshRenderer::renderTransparent(VkCommandBuffer cmd) {
+    drawRange(cmd, m_firstTransparent, m_draws.size());
     // Obrys zaznaczenia: siatka w kolorze akcentu, lekko powiekszona.
-    if (selectedMesh && m_outlinePipeline) {
+    if (m_selectedMesh && m_outlinePipeline) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_outlinePipeline);
-        draw(cmd, *selectedMesh, selectedModel * glm::scale(glm::mat4(1.0f), glm::vec3(1.002f)), kSelectionColor);
+        draw(cmd, *m_selectedMesh, m_selectedModel * glm::scale(glm::mat4(1.0f), glm::vec3(1.002f)), kSelectionColor);
     }
+}
+
+void MeshRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum) {
+    if (m_casters.empty() || !m_shadowPipeline) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
+    const VkDescriptorSet set = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
+    const glm::vec4 cascadeIndex(static_cast<float>(cascade), 0.0f, 0.0f, 0.0f);
+    for (const Caster& c : m_casters)
+        if (casterFrustum.intersectsAabb(c.min, c.max)) draw(cmd, *c.mesh, c.model, cascadeIndex);
 }
 
 } // namespace kaput

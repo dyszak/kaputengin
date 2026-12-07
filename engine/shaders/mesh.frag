@@ -17,5 +17,5 @@ void main() {
         outColor = vec4(pc.color.rgb, 1.0);
         return;
     }
-    outColor = vec4(applyFog(applyLighting(pc.color.rgb, vNormal), vPos), 1.0);
+    outColor = vec4(applyFog(shade(pc.color.rgb, vNormal, vPos, 0.8, 0.0), vPos), 1.0);
 }

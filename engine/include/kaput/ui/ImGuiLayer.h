@@ -4,6 +4,8 @@
 
 #include <string>
 
+struct GLFWwindow;
+
 struct ImFont;
 
 namespace kaput {
@@ -50,6 +52,7 @@ private:
     Renderer* m_renderer;
     std::string m_iniFile;
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
+    GLFWwindow* m_glfwWindow = nullptr;
     VkFormat m_colorFormat = VK_FORMAT_UNDEFINED;
 };
 

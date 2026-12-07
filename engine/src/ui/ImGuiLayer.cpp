@@ -62,7 +62,8 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, const ImGuiLayerDesc&
     applyStyle();
     loadFonts(desc.fontSize);
 
-    ImGui_ImplGlfw_InitForVulkan(window.handle(), true);
+    m_glfwWindow = window.handle();
+    ImGui_ImplGlfw_InitForVulkan(m_glfwWindow, true);
     initVulkan();
 }
 
@@ -96,8 +97,8 @@ void ImGuiLayer::initVulkan() {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
         .colorAttachmentCount = 1,
         .pColorAttachmentFormats = &m_colorFormat,
-        // Musi pasowac do zalacznika glebi uzywanego w klatce (UI rysujemy w tym samym przebiegu).
-        .depthAttachmentFormat = renderer.depthFormat(),
+        // UI rysujemy w osobnym przebiegu (Renderer::beginOverlayPass): bez glebi i bez MSAA.
+        .depthAttachmentFormat = VK_FORMAT_UNDEFINED,
     };
     info.CheckVkResultFn = checkVk;
     ImGui_ImplVulkan_Init(&info);
@@ -106,13 +107,17 @@ void ImGuiLayer::initVulkan() {
 void ImGuiLayer::releaseGpu() {
     // Klatka UI mogla zostac przerwana w polowie (wyjatek z renderera) - domykamy ja.
     if (ImGui::GetCurrentContext()->WithinFrameScope) ImGui::EndFrame();
+    // Zamkniecie backendu Vulkan niszczy tez okna platformy ImGui (takze dane glownego okna backendu GLFW),
+    // wiec backend GLFW zamykamy i uruchamiamy ponownie razem z nim.
     ImGui_ImplVulkan_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
     vkDestroyDescriptorPool(m_renderer->device(), m_pool, nullptr);
     m_pool = VK_NULL_HANDLE;
 }
 
 void ImGuiLayer::restoreGpu(Renderer& renderer) {
     m_renderer = &renderer;
+    ImGui_ImplGlfw_InitForVulkan(m_glfwWindow, true);
     initVulkan();
 }
 

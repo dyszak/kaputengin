@@ -94,6 +94,15 @@ Podpowiedzi i dokumentacja korzystają z bazy `engine/src/scripting/ApiDocs.cpp`
 z przypisań, np. `local p = scene.find(...)` → obiekt, oraz z nazw parametrów `other`, `contact`, `hit`).
 
 Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładkę skryptu (albo materiału) o tej nazwie.
+`--test-tdr` po chwili symuluje utratę GPU (to samo co menu Test → Symuluj utratę GPU) – test odtwarzania renderera.
+
+## Grafika
+
+- **Lighting** (Eksplorator): kierunek słońca, kolor nieba (= horyzont i mgła), otoczenie, mgła, **Cienie**
+  i **Zasięg cieni**. Niebo, słońce i wieczorne barwy liczą się z tych ustawień.
+- **Terrain**: **Woda** (morze na wysokości 0), **Kolor wody**, **Krycie wody**. Tekstury terenu:
+  `assets/textures/terrain/{grass,rock,sand,snow}.png` (podmień pliki – hot reload; brak pliku = kolor jednolity).
+- **Widok → Antyaliasing (MSAA)**: wyłączony / 2x / 4x (domyślnie) / 8x – zmiana od razu.
 
 ## Materiały (własne shadery)
 

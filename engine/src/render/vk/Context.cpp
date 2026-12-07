@@ -192,6 +192,8 @@ void Context::pickPhysicalDevice() {
             m_wireframeSupported = f2.features.fillModeNonSolid == VK_TRUE;
             m_maxAnisotropy = f2.features.samplerAnisotropy ? props.limits.maxSamplerAnisotropy : 0.0f;
             m_uniformAlignment = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 16);
+            m_depthClampSupported = f2.features.depthClamp == VK_TRUE;
+            m_msaaCounts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
         }
     }
 
@@ -220,6 +222,7 @@ void Context::createDevice() {
     VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f13};
     features.features.fillModeNonSolid = m_wireframeSupported ? VK_TRUE : VK_FALSE;
     features.features.samplerAnisotropy = m_maxAnisotropy > 0.0f ? VK_TRUE : VK_FALSE;
+    features.features.depthClamp = m_depthClampSupported ? VK_TRUE : VK_FALSE;
 
     const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     const VkDeviceCreateInfo createInfo{

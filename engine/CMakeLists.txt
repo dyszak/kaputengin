@@ -16,6 +16,7 @@ add_library(kaput_core STATIC
     src/core/Image.cpp
     src/core/StbImageImpl.cpp
     src/math/Frustum.cpp
+    src/math/ShadowCascades.cpp
     src/math/Ray.cpp
     src/geometry/Primitives.cpp
     src/world/FloatingOrigin.cpp
@@ -65,6 +66,7 @@ add_library(kaput STATIC
     src/render/TerrainRenderer.cpp
     src/render/MeshRenderer.cpp
     src/render/TextureCache.cpp
+    src/render/EnvironmentRenderer.cpp
     src/render/SceneRenderer.cpp
     src/camera/FlyCamera.cpp
     src/ui/ImGuiLayer.cpp
@@ -80,6 +82,12 @@ kaput_compile_shaders(kaput
     shaders/terrain.frag
     shaders/mesh.vert
     shaders/mesh.frag
+    shaders/shadow_mesh.vert
+    shaders/shadow_terrain.vert
+    shaders/sky.vert
+    shaders/sky.frag
+    shaders/water.vert
+    shaders/water.frag
 )
 
 # Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.

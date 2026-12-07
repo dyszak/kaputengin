@@ -507,6 +507,14 @@ void lightingProperties(EditorContext& ctx) {
     row("Gęstość mgły");
     ImGui::DragFloat("##fog", &l.fogDensity, 0.00001f, 0.0f, 0.05f, "%.5f");
     trackEdit(ctx);
+    row("Cienie");
+    if (ImGui::Checkbox("##shadows", &l.shadows)) ctx.dirty = true;
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cienie słońca (kaskadowe) - Party i teren.");
+    row("Zasięg cieni (m)");
+    ImGui::SliderFloat("##shadowDistance", &l.shadowDistance, 20.0f, 2000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dalej - więcej cieni, ale mniej ostre z bliska.");
     ImGui::EndTable();
 }
 
@@ -522,6 +530,16 @@ void terrainProperties(EditorContext& ctx) {
     trackEdit(ctx);
     row("Zasięg (chunki)");
     ImGui::SliderInt("##view", &t.viewDistance, 2, 32);
+    trackEdit(ctx);
+    row("Woda");
+    if (ImGui::Checkbox("##water", &t.water)) ctx.dirty = true;
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Morze na wysokości 0 (fale, odbicie nieba).");
+    row("Kolor wody");
+    ImGui::ColorEdit3("##waterColor", &t.waterColor.x);
+    trackEdit(ctx);
+    row("Krycie wody");
+    ImGui::SliderFloat("##waterOpacity", &t.waterOpacity, 0.2f, 1.0f, "%.2f");
     trackEdit(ctx);
     ImGui::EndTable();
     ImGui::TextDisabled("Teren jest generowany proceduralnie i nieskończony.");

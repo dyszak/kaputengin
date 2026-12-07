@@ -35,17 +35,21 @@ struct MeshRenderStats {
 // z wlasnymi wartosciami), binding 1..kMaxTextures = tekstury (sampler2D).
 class MeshRenderer {
 public:
-    MeshRenderer(Renderer& renderer, JobSystem& jobs);
+    MeshRenderer(Renderer& renderer, JobSystem& jobs, TextureCache& textures);
     ~MeshRenderer();
 
     MeshRenderer(const MeshRenderer&) = delete;
     MeshRenderer& operator=(const MeshRenderer&) = delete;
 
-    void render(const FrameContext& frame, scene::Scene& scene, const Frustum& frustum,
-                const world::WorldPos& floatingOrigin, entt::entity selected, bool wireframe);
+    // Klatka: prepare (materialy, lista rysowania, parametry - przed przebiegami), potem w przebiegach:
+    // renderShadow (dla kazdej kaskady), renderOpaque, [niebo, woda], renderTransparent (+ obrys zaznaczenia).
+    void prepare(scene::Scene& scene, const Frustum& frustum, const world::WorldPos& floatingOrigin,
+                 entt::entity selected, bool wireframe);
+    void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum);
+    void renderOpaque(VkCommandBuffer cmd);
+    void renderTransparent(VkCommandBuffer cmd);
 
     [[nodiscard]] const MeshRenderStats& stats() const { return m_stats; }
-    [[nodiscard]] TextureCache& textures() { return *m_textures; }
 
     // Po utracie GPU (TDR): materialy z ostatnio zbudowanym shaderem (albo wszystkie, gdy takich nie ma)
     // trafiaja na liste zablokowanych - nie beda kompilowane, dopoki ich kod sie nie zmieni. Lista przezywa
@@ -80,6 +84,11 @@ private:
         std::uint32_t offset = 0; // blok parametrow materialu w buforze klatki
         bool seen = false;
     };
+    struct Caster {
+        const GpuMesh* mesh;
+        glm::mat4 model;
+        glm::vec3 min, max;
+    };
     struct DrawItem {
         const GpuMesh* mesh;
         glm::mat4 model;
@@ -98,22 +107,32 @@ private:
     std::uint32_t writeParams(std::uint32_t frame, const std::vector<std::byte>& data);
     void writeDescriptors(GpuMaterial& m, std::uint32_t frame);
     void draw(VkCommandBuffer cmd, const GpuMesh& mesh, const glm::mat4& model, const glm::vec4& color);
+    void drawRange(VkCommandBuffer cmd, std::size_t begin, std::size_t end);
+    void createPipelines();
+    void destroyPipelines();
 
     Renderer& m_renderer;
     JobSystem& m_jobs;
-    std::unique_ptr<TextureCache> m_textures;
+    TextureCache* m_textures;
     std::array<GpuMesh, static_cast<std::size_t>(geometry::PrimitiveShape::Count)> m_meshes{};
     VkDescriptorSetLayout m_materialSetLayout = VK_NULL_HANDLE; // set 1: parametry + tekstury
     VkDescriptorPool m_materialPool = VK_NULL_HANDLE;
     VkPipelineLayout m_layout = VK_NULL_HANDLE; // set 0 frame + set 1 material + push constants
     VkPipeline m_pipeline = VK_NULL_HANDLE;
     VkPipeline m_outlinePipeline = VK_NULL_HANDLE; // linie (jesli GPU wspiera fillModeNonSolid)
+    VkPipeline m_shadowPipeline = VK_NULL_HANDLE;  // tylko glebia, do mapy cieni
+    VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT; // MSAA, z jakim zbudowano pipeline'y
     std::unordered_map<std::uint64_t, GpuMaterial> m_materials; // klucz: UUID obiektu materialu
     // Bufor parametrow (UBO dynamiczny) - jeden na klatke w locie, rosnie w razie potrzeby.
     std::array<GpuBuffer, Renderer::kFramesInFlight> m_params{};
     std::array<void*, Renderer::kFramesInFlight> m_paramsMapped{};
     VkDeviceSize m_paramsUsed = 0;
     std::vector<DrawItem> m_draws;
+    std::size_t m_firstTransparent = 0;
+    std::vector<Caster> m_casters;
+    bool m_wire = false;
+    glm::mat4 m_selectedModel{1.0f};
+    const GpuMesh* m_selectedMesh = nullptr;
     MeshRenderStats m_stats;
 };
 

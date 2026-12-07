@@ -38,6 +38,24 @@ VkImageMemoryBarrier2 imageBarrier(VkImage image, VkImageAspectFlags aspect, VkI
     };
 }
 
+VkFormat pickShadowFormat(VkPhysicalDevice pd) {
+    for (VkFormat f : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
+        VkFormatProperties props;
+        vkGetPhysicalDeviceFormatProperties(pd, f, &props);
+        const VkFormatFeatureFlags need =
+            VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if ((props.optimalTilingFeatures & need) == need) return f;
+    }
+    throw std::runtime_error("No depth format usable for shadow maps");
+}
+
+VkSampleCountFlagBits pickSamples(VkSampleCountFlags supported, int requested) {
+    for (int n : {8, 4, 2}) {
+        if (requested >= n && (supported & static_cast<VkSampleCountFlags>(n))) return static_cast<VkSampleCountFlagBits>(n);
+    }
+    return VK_SAMPLE_COUNT_1_BIT;
+}
+
 } // namespace
 
 Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) {
@@ -45,8 +63,11 @@ Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) 
         window.handle(), vk::ContextDesc{.appName = "kaputengin", .enableValidation = desc.enableValidation});
     m_swapchain = std::make_unique<vk::Swapchain>(*m_context, window.framebufferSize(), desc.vsync);
     m_depthFormat = pickDepthFormat(m_context->physicalDevice());
+    m_requestedMsaa = desc.msaa;
+    m_samples = pickSamples(m_context->msaaCounts(), desc.msaa);
     createFrames();
     createSwapchainResources();
+    createShadowMap(std::max<std::uint32_t>(desc.shadowMapSize, 256));
 
     const float anisotropy = std::min(m_context->maxAnisotropy(), 8.0f);
     const VkSamplerCreateInfo samplerInfo{
@@ -74,6 +95,10 @@ Renderer::~Renderer() {
     m_pendingImages.clear();
     flushDeletions(true);
     vkDestroySampler(dev, m_sampler, nullptr);
+    vkDestroySampler(dev, m_shadowSampler, nullptr);
+    for (VkImageView v : m_shadowLayerViews) vkDestroyImageView(dev, v, nullptr);
+    vkDestroyImageView(dev, m_shadowArrayView, nullptr);
+    vmaDestroyImage(m_context->allocator(), m_shadowImage, m_shadowAllocation);
 
     destroySwapchainResources();
     for (auto& f : m_frames) {
@@ -92,25 +117,31 @@ void Renderer::createFrames() {
     VkDevice dev = m_context->device();
 
     // Uklad descriptor setu klatki: jeden uniform buffer widoczny w vertex i fragment shaderze.
-    const VkDescriptorSetLayoutBinding binding{
-        .binding = 0,
-        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-        .descriptorCount = 1,
-        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    // Binding 1: mapa cieni (sampler2DArrayShadow), zapisywana w createShadowMap.
+    const VkDescriptorSetLayoutBinding bindings[] = {
+        {.binding = 0,
+         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+         .descriptorCount = 1,
+         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT},
+        {.binding = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .descriptorCount = 1,
+         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
     };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 1,
-        .pBindings = &binding,
+        .bindingCount = 2,
+        .pBindings = bindings,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &layoutInfo, nullptr, &m_frameSetLayout));
 
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight};
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight}};
     const VkDescriptorPoolCreateInfo descPoolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = kFramesInFlight,
-        .poolSizeCount = 1,
-        .pPoolSizes = &poolSize,
+        .poolSizeCount = 2,
+        .pPoolSizes = poolSizes,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorPool(dev, &descPoolInfo, nullptr, &m_descriptorPool));
 
@@ -182,7 +213,7 @@ void Renderer::createSwapchainResources() {
         .extent = {extent.width, extent.height, 1},
         .mipLevels = 1,
         .arrayLayers = 1,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .samples = m_samples,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -202,6 +233,19 @@ void Renderer::createSwapchainResources() {
     };
     KAPUT_VK_CHECK(vkCreateImageView(dev, &viewInfo, nullptr, &m_depthView));
 
+    if (m_samples != VK_SAMPLE_COUNT_1_BIT) {
+        VkImageCreateInfo colorInfo = imageInfo;
+        colorInfo.format = m_swapchain->format();
+        colorInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        KAPUT_VK_CHECK(vmaCreateImage(m_context->allocator(), &colorInfo, &allocInfo, &m_msaaImage,
+                                      &m_msaaAllocation, nullptr));
+        VkImageViewCreateInfo colorView = viewInfo;
+        colorView.image = m_msaaImage;
+        colorView.format = colorInfo.format;
+        colorView.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        KAPUT_VK_CHECK(vkCreateImageView(dev, &colorView, nullptr, &m_msaaView));
+    }
+
     m_renderFinished.resize(m_swapchain->imageCount());
     const VkSemaphoreCreateInfo semInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (auto& s : m_renderFinished) KAPUT_VK_CHECK(vkCreateSemaphore(dev, &semInfo, nullptr, &s));
@@ -216,6 +260,81 @@ void Renderer::destroySwapchainResources() {
     m_depthView = VK_NULL_HANDLE;
     m_depthImage = VK_NULL_HANDLE;
     m_depthAllocation = nullptr;
+    if (m_msaaView) vkDestroyImageView(dev, m_msaaView, nullptr);
+    if (m_msaaImage) vmaDestroyImage(m_context->allocator(), m_msaaImage, m_msaaAllocation);
+    m_msaaView = VK_NULL_HANDLE;
+    m_msaaImage = VK_NULL_HANDLE;
+    m_msaaAllocation = nullptr;
+}
+
+int Renderer::maxMsaa() const { return static_cast<int>(pickSamples(m_context->msaaCounts(), 8)); }
+
+void Renderer::createShadowMap(std::uint32_t size) {
+    VkDevice dev = m_context->device();
+    m_shadowFormat = pickShadowFormat(m_context->physicalDevice());
+    m_shadowSize = size;
+    const VkImageCreateInfo imageInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = m_shadowFormat,
+        .extent = {size, size, 1},
+        .mipLevels = 1,
+        .arrayLayers = kShadowCascades,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    VmaAllocationCreateInfo allocInfo{};
+    allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    KAPUT_VK_CHECK(
+        vmaCreateImage(m_context->allocator(), &imageInfo, &allocInfo, &m_shadowImage, &m_shadowAllocation, nullptr));
+    VkImageViewCreateInfo viewInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = m_shadowImage,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+        .format = m_shadowFormat,
+        .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kShadowCascades},
+    };
+    KAPUT_VK_CHECK(vkCreateImageView(dev, &viewInfo, nullptr, &m_shadowArrayView));
+    for (std::uint32_t i = 0; i < kShadowCascades; ++i) {
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1};
+        KAPUT_VK_CHECK(vkCreateImageView(dev, &viewInfo, nullptr, &m_shadowLayerViews[i]));
+    }
+
+    // Porownanie sprzetowe + PCF z filtrowaniem liniowym. Reverse-Z: oswietlone, gdy glebia >= zapisanej;
+    // poza mapa "zapisane" 0 (nieskonczenie daleko) = oswietlone.
+    const VkSamplerCreateInfo samplerInfo{
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_LINEAR,
+        .minFilter = VK_FILTER_LINEAR,
+        .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+        .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+        .compareEnable = VK_TRUE,
+        .compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
+        .maxLod = 0.0f,
+        .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
+    };
+    KAPUT_VK_CHECK(vkCreateSampler(dev, &samplerInfo, nullptr, &m_shadowSampler));
+
+    for (auto& f : m_frames) {
+        const VkDescriptorImageInfo imageDesc{m_shadowSampler, m_shadowArrayView,
+                                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkWriteDescriptorSet write{
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = f.frameSet,
+            .dstBinding = 1,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &imageDesc,
+        };
+        vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
+    }
+    m_shadowInitialized = false;
 }
 
 bool Renderer::recreateSwapchain() {
@@ -239,6 +358,14 @@ FrameContext* Renderer::beginFrame() {
 
     const glm::ivec2 size = m_window.framebufferSize();
     if (size.x <= 0 || size.y <= 0) return nullptr;
+    const VkSampleCountFlagBits wantSamples = pickSamples(m_context->msaaCounts(), m_requestedMsaa);
+    if (wantSamples != m_samples) {
+        vkDeviceWaitIdle(m_context->device());
+        destroySwapchainResources();
+        m_samples = wantSamples;
+        createSwapchainResources();
+        log::info("MSAA: {}x", static_cast<int>(m_samples));
+    }
     const VkExtent2D extent = m_swapchain->extent();
     if (m_swapchainDirty || static_cast<std::uint32_t>(size.x) != extent.width ||
         static_cast<std::uint32_t>(size.y) != extent.height) {
@@ -278,7 +405,7 @@ FrameContext* Renderer::beginFrame() {
                                               : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     const VkPipelineStageFlags2 depthStages =
         VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-    const VkImageMemoryBarrier2 barriers[] = {
+    VkImageMemoryBarrier2 barriers[4] = {
         imageBarrier(m_swapchain->image(m_imageIndex), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT),
@@ -287,10 +414,100 @@ FrameContext* Renderer::beginFrame() {
                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthStages,
                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
     };
+    std::uint32_t barrierCount = 2;
+    if (m_msaaImage) {
+        barriers[barrierCount++] =
+            imageBarrier(m_msaaImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    }
+    if (!m_shadowInitialized) { // mapa cieni zawsze w SHADER_READ_ONLY poza przebiegiem cieni
+        VkImageMemoryBarrier2 b = imageBarrier(m_shadowImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        b.subresourceRange.layerCount = kShadowCascades;
+        barriers[barrierCount++] = b;
+        m_shadowInitialized = true;
+    }
     const VkDependencyInfo dependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-                                      .imageMemoryBarrierCount = 2,
+                                      .imageMemoryBarrierCount = barrierCount,
                                       .pImageMemoryBarriers = barriers};
     vkCmdPipelineBarrier2(frame.cmd, &dependency);
+
+    m_current = {frame.cmd, m_swapchain->extent(), m_frameNumber};
+    m_pass = Pass::None;
+    m_mainDone = false;
+    m_shadowWritten = false;
+    m_inFrame = true;
+    return &m_current;
+}
+
+void Renderer::beginShadowPass(std::uint32_t cascade) {
+    if (!m_inFrame || m_mainDone || m_pass != Pass::None || cascade >= kShadowCascades)
+        throw std::logic_error("Renderer::beginShadowPass: zla kolejnosc przebiegow");
+    VkCommandBuffer cmd = m_current.cmd;
+    const VkPipelineStageFlags2 depthStages =
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    if (!m_shadowWritten) {
+        VkImageMemoryBarrier2 b = imageBarrier(
+            m_shadowImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, depthStages,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+        b.subresourceRange.layerCount = kShadowCascades;
+        const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                                   .imageMemoryBarrierCount = 1,
+                                   .pImageMemoryBarriers = &b};
+        vkCmdPipelineBarrier2(cmd, &dep);
+        m_shadowWritten = true;
+    }
+    VkRenderingAttachmentInfo depth{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = m_shadowLayerViews[cascade],
+        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    depth.clearValue.depthStencil = {0.0f, 0}; // reverse-Z
+    const VkRenderingInfo info{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = {{0, 0}, {m_shadowSize, m_shadowSize}},
+        .layerCount = 1,
+        .pDepthAttachment = &depth,
+    };
+    vkCmdBeginRendering(cmd, &info);
+    const auto size = static_cast<float>(m_shadowSize);
+    const VkViewport viewport{0.0f, 0.0f, size, size, 0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, {m_shadowSize, m_shadowSize}};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    m_pass = Pass::Shadow;
+}
+
+void Renderer::endShadowPass() {
+    if (m_pass != Pass::Shadow) return;
+    vkCmdEndRendering(m_current.cmd);
+    m_pass = Pass::None;
+}
+
+void Renderer::beginMainPass() {
+    if (!m_inFrame || m_mainDone) return;
+    endShadowPass();
+    VkCommandBuffer cmd = m_current.cmd;
+    if (m_shadowWritten) {
+        VkImageMemoryBarrier2 b = imageBarrier(
+            m_shadowImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        b.subresourceRange.layerCount = kShadowCascades;
+        const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                                   .imageMemoryBarrierCount = 1,
+                                   .pImageMemoryBarriers = &b};
+        vkCmdPipelineBarrier2(cmd, &dep);
+    }
 
     const VkExtent2D ext = m_swapchain->extent();
     VkRenderingAttachmentInfo color{
@@ -300,6 +517,13 @@ FrameContext* Renderer::beginFrame() {
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
     };
+    if (m_msaaView) { // MSAA: rysujemy do obrazu wieloprobkowego, usrednienie trafia do swapchaina
+        color.imageView = m_msaaView;
+        color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        color.resolveImageView = m_swapchain->view(m_imageIndex);
+        color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    }
     color.clearValue.color = {{m_clearColor.r, m_clearColor.g, m_clearColor.b, 1.0f}};
     VkRenderingAttachmentInfo depth{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
@@ -318,25 +542,64 @@ FrameContext* Renderer::beginFrame() {
         .pColorAttachments = &color,
         .pDepthAttachment = &depth,
     };
-    vkCmdBeginRendering(frame.cmd, &renderingInfo);
+    vkCmdBeginRendering(cmd, &renderingInfo);
 
     // Ujemna wysokosc viewportu: Y w gore, jak w OpenGL (core w Vulkan 1.1).
     const VkViewport viewport{0.0f, static_cast<float>(ext.height), static_cast<float>(ext.width),
                               -static_cast<float>(ext.height), 0.0f, 1.0f};
     const VkRect2D scissor{{0, 0}, ext};
-    vkCmdSetViewport(frame.cmd, 0, 1, &viewport);
-    vkCmdSetScissor(frame.cmd, 0, 1, &scissor);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    m_pass = Pass::Main;
+    m_mainDone = true;
+}
 
-    m_current = {frame.cmd, ext, m_frameNumber};
-    m_inFrame = true;
-    return &m_current;
+void Renderer::beginOverlayPass() {
+    if (!m_inFrame || m_pass == Pass::Overlay) return;
+    beginMainPass();
+    if (m_pass == Pass::Main) vkCmdEndRendering(m_current.cmd);
+    VkCommandBuffer cmd = m_current.cmd;
+    const VkExtent2D ext = m_swapchain->extent();
+    // Wynik sceny (zapisany albo rozwiazany z MSAA) musi byc widoczny przed dalszym rysowaniem UI.
+    const VkMemoryBarrier2 mem{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+    };
+    const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mem};
+    vkCmdPipelineBarrier2(cmd, &dep);
+    const VkRenderingAttachmentInfo color{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = m_swapchain->view(m_imageIndex),
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    const VkRenderingInfo renderingInfo{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = {{0, 0}, ext},
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &color,
+    };
+    vkCmdBeginRendering(cmd, &renderingInfo);
+    const VkViewport viewport{0.0f, 0.0f, static_cast<float>(ext.width), static_cast<float>(ext.height), 0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, ext};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    m_pass = Pass::Overlay;
 }
 
 void Renderer::endFrame() {
     if (!m_inFrame) return;
     Frame& frame = m_frames[m_frameNumber % kFramesInFlight];
 
-    vkCmdEndRendering(frame.cmd);
+    beginMainPass(); // nic nie narysowano - przynajmniej wyczysc ekran
+    endShadowPass();
+    if (m_pass == Pass::Main || m_pass == Pass::Overlay) vkCmdEndRendering(frame.cmd);
+    m_pass = Pass::None;
 
     const VkImageMemoryBarrier2 toPresent = imageBarrier(
         m_swapchain->image(m_imageIndex), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

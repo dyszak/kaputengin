@@ -189,6 +189,8 @@ struct Surface {
     vec2 tiledUv;  // UV w metrach: rzut na sciane Partu z jego rozmiarem - tekstura sie powtarza, nie rozciaga
     vec3 size;     // rozmiar Partu w metrach
     vec3 localNormal; // normalna w przestrzeni obiektu
+    float roughness; // chropowatosc 0 (lustro) - 1 (mat), domyslnie 0.8
+    float metallic;  // 0 = dielektryk (plastik, drewno), 1 = metal (kolor odbicia = albedo)
 };
 struct Vertex {
     vec3 position; // przestrzen obiektu (-0.5..0.5)
@@ -512,6 +514,8 @@ std::string generateSurfaceShader(std::string_view source, const SurfaceInfo& in
                "    s.uv = vUv;\n"
                "    s.size = vec3(length(pc.model[0].xyz), length(pc.model[1].xyz), length(pc.model[2].xyz));\n"
                "    s.localNormal = normalize(vLocalNormal);\n"
+               "    s.roughness = 0.8;\n"
+               "    s.metallic = 0.0;\n"
                "    {\n"
                "        vec3 p = vLocal * s.size;\n"
                "        vec3 n = abs(s.localNormal);\n"
@@ -522,7 +526,7 @@ std::string generateSurfaceShader(std::string_view source, const SurfaceInfo& in
             out += "    vec4 result = fragment(s);\n"
                    "    outColor = vec4(result.rgb, clamp(result.a, 0.0, 1.0));\n";
         } else {
-            out += "    vec3 c = applyLighting(s.albedo, s.normal) + s.emissive;\n"
+            out += "    vec3 c = shade(s.albedo, s.normal, vPos, s.roughness, s.metallic) + s.emissive;\n"
                    "    outColor = vec4(applyFog(c, vPos), clamp(s.alpha, 0.0, 1.0));\n";
         }
         out += "}\n";

@@ -10,7 +10,8 @@ namespace kaput {
 Engine::Engine(const EngineConfig& config) {
     log::info("kaputengin starting (Vulkan)");
     m_window = std::make_unique<Window>(config.window);
-    m_rendererDesc = RendererDesc{.vsync = config.window.vsync, .enableValidation = config.enableValidation};
+    m_rendererDesc =
+        RendererDesc{.vsync = config.window.vsync, .enableValidation = config.enableValidation, .msaa = config.msaa};
     m_renderer = std::make_unique<Renderer>(*m_window, m_rendererDesc);
     if (config.enableImGui) m_imgui = std::make_unique<ImGuiLayer>(*m_window, *m_renderer, config.imgui);
     m_jobs = std::make_unique<JobSystem>(config.workerThreads);
@@ -49,6 +50,7 @@ int Engine::run(Application& app) {
             FrameContext* frame = (fb.x > 0 && fb.y > 0) ? m_renderer->beginFrame() : nullptr;
             if (frame) {
                 app.onRender(*this, *frame);
+                m_renderer->beginOverlayPass(); // UI bez MSAA i glebi, na wyniku sceny
                 if (m_imgui) m_imgui->render(frame->cmd);
                 m_renderer->endFrame();
             } else {

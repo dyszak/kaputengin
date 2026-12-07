@@ -36,6 +36,9 @@ public:
     [[nodiscard]] bool wireframeSupported() const { return m_wireframeSupported; }
     [[nodiscard]] float maxAnisotropy() const { return m_maxAnisotropy; } // 0 = anizotropia niedostepna
     [[nodiscard]] VkDeviceSize uniformAlignment() const { return m_uniformAlignment; }
+    [[nodiscard]] bool depthClampSupported() const { return m_depthClampSupported; }
+    // Obslugiwane liczby probek MSAA (kolor i glebia), maska VkSampleCountFlags.
+    [[nodiscard]] VkSampleCountFlags msaaCounts() const { return m_msaaCounts; }
     [[nodiscard]] bool validationEnabled() const { return m_validation; }
 
 private:
@@ -57,6 +60,8 @@ private:
     bool m_wireframeSupported = false;
     float m_maxAnisotropy = 0.0f;
     VkDeviceSize m_uniformAlignment = 256;
+    bool m_depthClampSupported = false;
+    VkSampleCountFlags m_msaaCounts = VK_SAMPLE_COUNT_1_BIT;
     bool m_validation = false;
 };
 

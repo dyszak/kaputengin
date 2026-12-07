@@ -3,10 +3,12 @@
 #include "kaput/render/vk/Pipeline.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
 // SPIR-V wygenerowany z engine/shaders przy budowaniu (kaput_compile_shaders).
+#include "shaders/shadow_terrain.vert.h"
 #include "shaders/terrain.frag.h"
 #include "shaders/terrain.vert.h"
 
@@ -14,59 +16,118 @@ namespace kaput {
 namespace {
 
 struct TerrainPush {
-    glm::vec4 chunkOffset;
+    glm::vec4 chunkOffset; // w = kaskada (cienie)
+    glm::vec4 tile;        // xy = naroznik chunka w swiecie modulo kTilePeriod, z = woda
+    glm::vec4 layers;      // 1 = tekstura warstwy wczytana
 };
+static_assert(sizeof(TerrainPush) <= 128);
+
+// Okres powtarzania wspolrzednych tekstur: wielokrotnosc skal z terrain.frag (6, 8, 9, 41 m) -
+// liczymy go w double, wiec tekstury sa dokladne takze tysiace km od poczatku swiata.
+constexpr double kTilePeriod = 2952.0;
+constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+
+const std::array<VkVertexInputBindingDescription, 1> kBindings{{
+    {0, sizeof(world::TerrainVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+}};
+const std::array<VkVertexInputAttributeDescription, 2> kAttributes{{
+    {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(world::TerrainVertex, position))},
+    {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(world::TerrainVertex, normal))},
+}};
 
 } // namespace
 
-TerrainRenderer::TerrainRenderer(Renderer& renderer, double chunkSize)
-    : m_renderer(renderer), m_chunkSize(chunkSize) {
+TerrainRenderer::TerrainRenderer(Renderer& renderer, TextureCache& textures, double chunkSize)
+    : m_renderer(renderer), m_textures(textures), m_chunkSize(chunkSize) {
     VkDevice dev = renderer.device();
 
-    const VkDescriptorSetLayout setLayout = renderer.frameSetLayout();
-    const VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(TerrainPush)};
+    std::array<VkDescriptorSetLayoutBinding, kLayerTextures.size()> bindings{};
+    for (std::uint32_t i = 0; i < bindings.size(); ++i)
+        bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                                                  .bindingCount = static_cast<std::uint32_t>(bindings.size()),
+                                                  .pBindings = bindings.data()};
+    KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &setInfo, nullptr, &m_setLayout));
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                        static_cast<std::uint32_t>(kLayerTextures.size()) * Renderer::kFramesInFlight};
+    const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                                              .maxSets = Renderer::kFramesInFlight,
+                                              .poolSizeCount = 1,
+                                              .pPoolSizes = &poolSize};
+    KAPUT_VK_CHECK(vkCreateDescriptorPool(dev, &poolInfo, nullptr, &m_pool));
+    for (VkDescriptorSet& set : m_sets) {
+        const VkDescriptorSetAllocateInfo alloc{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                                .descriptorPool = m_pool,
+                                                .descriptorSetCount = 1,
+                                                .pSetLayouts = &m_setLayout};
+        KAPUT_VK_CHECK(vkAllocateDescriptorSets(dev, &alloc, &set));
+    }
+
+    const std::array<VkDescriptorSetLayout, 2> setLayouts{renderer.frameSetLayout(), m_setLayout};
+    const VkPushConstantRange pushRange{kPushStages, 0, sizeof(TerrainPush)};
     const VkPipelineLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 1,
-        .pSetLayouts = &setLayout,
+        .setLayoutCount = static_cast<std::uint32_t>(setLayouts.size()),
+        .pSetLayouts = setLayouts.data(),
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &pushRange,
     };
     KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &layoutInfo, nullptr, &m_layout));
-
-    const std::array<VkVertexInputBindingDescription, 1> bindings{{
-        {0, sizeof(world::TerrainVertex), VK_VERTEX_INPUT_RATE_VERTEX},
-    }};
-    const std::array<VkVertexInputAttributeDescription, 2> attributes{{
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(world::TerrainVertex, position))},
-        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(world::TerrainVertex, normal))},
-    }};
-
-    vk::GraphicsPipelineDesc desc;
-    desc.vertexSpirv = kSpv_terrain_vert;
-    desc.fragmentSpirv = kSpv_terrain_frag;
-    desc.layout = m_layout;
-    desc.bindings = bindings;
-    desc.attributes = attributes;
-    desc.colorFormat = renderer.colorFormat();
-    desc.depthFormat = renderer.depthFormat();
-    m_pipeline = vk::createGraphicsPipeline(dev, desc);
-
-    if (renderer.context().wireframeSupported()) {
-        desc.polygonMode = VK_POLYGON_MODE_LINE;
-        desc.cullMode = VK_CULL_MODE_NONE;
-        m_wireframePipeline = vk::createGraphicsPipeline(dev, desc);
-    }
+    createPipelines();
 }
 
 TerrainRenderer::~TerrainRenderer() {
     m_renderer.waitIdle();
     clear();
-
+    destroyPipelines();
     VkDevice dev = m_renderer.device();
-    if (m_wireframePipeline) vkDestroyPipeline(dev, m_wireframePipeline, nullptr);
-    vkDestroyPipeline(dev, m_pipeline, nullptr);
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
+    vkDestroyDescriptorPool(dev, m_pool, nullptr);
+    vkDestroyDescriptorSetLayout(dev, m_setLayout, nullptr);
+}
+
+void TerrainRenderer::createPipelines() {
+    VkDevice dev = m_renderer.device();
+    m_samples = m_renderer.sampleCount();
+    vk::GraphicsPipelineDesc desc;
+    desc.vertexSpirv = kSpv_terrain_vert;
+    desc.fragmentSpirv = kSpv_terrain_frag;
+    desc.layout = m_layout;
+    desc.bindings = kBindings;
+    desc.attributes = kAttributes;
+    desc.colorFormat = m_renderer.colorFormat();
+    desc.depthFormat = m_renderer.depthFormat();
+    desc.samples = m_samples;
+    m_pipeline = vk::createGraphicsPipeline(dev, desc);
+
+    if (m_renderer.context().wireframeSupported()) {
+        vk::GraphicsPipelineDesc wire = desc;
+        wire.polygonMode = VK_POLYGON_MODE_LINE;
+        wire.cullMode = VK_CULL_MODE_NONE;
+        m_wireframePipeline = vk::createGraphicsPipeline(dev, wire);
+    }
+
+    vk::GraphicsPipelineDesc shadow;
+    shadow.vertexSpirv = kSpv_shadow_terrain_vert;
+    shadow.layout = m_layout;
+    shadow.bindings = kBindings;
+    shadow.attributes = std::span(kAttributes).first(1);
+    shadow.depthFormat = m_renderer.shadowFormat();
+    shadow.cullMode = VK_CULL_MODE_NONE;
+    shadow.depthBiasConstant = -1.0f; // reverse-Z: odsuwamy od slonca (mniejsza glebia)
+    shadow.depthBiasSlope = -2.0f;
+    shadow.depthClamp = m_renderer.context().depthClampSupported();
+    m_shadowPipeline = vk::createGraphicsPipeline(dev, shadow);
+}
+
+void TerrainRenderer::destroyPipelines() {
+    VkDevice dev = m_renderer.device();
+    for (VkPipeline* p : {&m_pipeline, &m_wireframePipeline, &m_shadowPipeline}) {
+        if (!*p) continue;
+        VkPipeline old = *p;
+        m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
+        *p = VK_NULL_HANDLE;
+    }
 }
 
 void TerrainRenderer::release(Entry& e) {
@@ -101,28 +162,53 @@ void TerrainRenderer::onChunkUnloaded(world::ChunkCoord coord) {
     m_chunks.erase(it);
 }
 
+bool TerrainRenderer::chunkVisible(const Entry& e, const Frustum& frustum, const world::WorldPos& origin) const {
+    const glm::vec3 offset(e.origin - origin); // roznica w double, wynik (maly) do float
+    const auto cs = static_cast<float>(m_chunkSize);
+    return frustum.intersectsAabb(offset + glm::vec3(0.0f, e.minY, 0.0f), offset + glm::vec3(cs, e.maxY, cs));
+}
+
 void TerrainRenderer::render(const FrameContext& frame, const Frustum& frustum, const world::WorldPos& floatingOrigin,
-                             bool wireframe) {
+                             bool wireframe, bool water) {
+    if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA
+        destroyPipelines();
+        createPipelines();
+    }
     m_stats = {};
     m_stats.chunks = m_chunks.size();
     if (m_chunks.empty()) return;
 
+    // Tekstury warstw (widok moze sie zmienic po wczytaniu / hot reload) - set biezacej klatki.
+    const std::uint32_t frameIndex = m_renderer.frameIndex();
+    std::array<VkDescriptorImageInfo, kLayerTextures.size()> images{};
+    glm::vec4 layers(0.0f);
+    for (std::size_t i = 0; i < kLayerTextures.size(); ++i) {
+        const VkImageView view = m_textures.view(kLayerTextures[i]);
+        images[i] = {m_renderer.sampler(), view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        layers[static_cast<int>(i)] = view != m_textures.white() ? 1.0f : 0.0f;
+    }
+    const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                                     .dstSet = m_sets[frameIndex],
+                                     .dstBinding = 0,
+                                     .descriptorCount = static_cast<std::uint32_t>(images.size()),
+                                     .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                     .pImageInfo = images.data()};
+    vkUpdateDescriptorSets(m_renderer.device(), 1, &write, 0, nullptr);
+
     VkCommandBuffer cmd = frame.cmd;
     const bool wire = wireframe && m_wireframePipeline;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wire ? m_wireframePipeline : m_pipeline);
-    const VkDescriptorSet set = m_renderer.frameSet();
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
+    const std::array<VkDescriptorSet, 2> sets{m_renderer.frameSet(), m_sets[frameIndex]};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 2, sets.data(), 0, nullptr);
 
-    const auto cs = static_cast<float>(m_chunkSize);
     for (auto& [coord, e] : m_chunks) {
-        // Roznica liczona w double, dopiero wynik (maly) trafia do float.
-        const glm::vec3 offset(e.origin - floatingOrigin);
-        const glm::vec3 min = offset + glm::vec3(0.0f, e.minY, 0.0f);
-        const glm::vec3 max = offset + glm::vec3(cs, e.maxY, cs);
-        if (!frustum.intersectsAabb(min, max)) continue;
-
-        const TerrainPush push{glm::vec4(offset, 0.0f)};
-        vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(push), &push);
+        if (!chunkVisible(e, frustum, floatingOrigin)) continue;
+        const TerrainPush push{
+            glm::vec4(glm::vec3(e.origin - floatingOrigin), 0.0f),
+            glm::vec4(static_cast<float>(std::fmod(e.origin.x, kTilePeriod)),
+                      static_cast<float>(std::fmod(e.origin.z, kTilePeriod)), water ? 1.0f : 0.0f, 0.0f),
+            layers};
+        vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
         const VkDeviceSize zero = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &e.vertices.buffer, &zero);
         vkCmdBindIndexBuffer(cmd, e.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -130,6 +216,24 @@ void TerrainRenderer::render(const FrameContext& frame, const Frustum& frustum, 
 
         ++m_stats.drawnChunks;
         m_stats.triangles += e.indexCount / 3;
+    }
+}
+
+void TerrainRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum,
+                                   const world::WorldPos& floatingOrigin) {
+    if (m_chunks.empty() || !m_shadowPipeline) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
+    const VkDescriptorSet set = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
+    for (auto& [coord, e] : m_chunks) {
+        if (!chunkVisible(e, casterFrustum, floatingOrigin)) continue;
+        const TerrainPush push{glm::vec4(glm::vec3(e.origin - floatingOrigin), static_cast<float>(cascade)),
+                               glm::vec4(0.0f), glm::vec4(0.0f)};
+        vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
+        const VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &e.vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, e.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, e.indexCount, 1, 0, 0, 0);
     }
 }
 

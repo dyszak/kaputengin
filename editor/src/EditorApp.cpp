@@ -27,7 +27,9 @@ void EditorApp::onInit(Engine& engine) {
     log::info("Kaput Studio gotowe. PPM - rozgladanie, WASD - ruch, LPM - zaznaczanie");
 }
 
-void EditorApp::onUpdate(Engine&, double) {}
+void EditorApp::onUpdate(Engine& engine, double) {
+    if (testDeviceLost && engine.frameIndex() == 120) engine.renderer().simulateDeviceLost();
+}
 
 void EditorApp::onGui(Engine& engine) {
     drawMenuBar(m_ctx, m_panels);

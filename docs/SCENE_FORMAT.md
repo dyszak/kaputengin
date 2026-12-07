@@ -39,6 +39,11 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `version` | int | wersja formatu; plik z nowszą wersją niż obsługiwana jest odrzucany |
 | `lighting.sunDirection` | vec3 | kierunek **do** słońca (normalizowany w shaderze) |
 | `lighting.fogDensity` | float | gęstość mgły wykładniczej (1/m) |
+| `lighting.shadows` | bool | cienie słońca (domyślnie `true`) |
+| `lighting.shadowDistance` | float | zasięg cieni od kamery w metrach (domyślnie 350) |
+| `terrain.water` | bool | morze na wysokości 0 (domyślnie `true`) |
+| `terrain.waterColor` | vec3 | kolor głębokiej wody |
+| `terrain.waterOpacity` | float | krycie wody patrzącej z góry (0.2–1, przy krawędziach rośnie samo) |
 | `terrain.seed` | uint32 | ziarno generatora – ten sam seed = ten sam świat |
 | `terrain.viewDistance` | int | zasięg streamingu w chunkach (256 m) |
 | `camera` | – | ostatni widok kamery edytora |

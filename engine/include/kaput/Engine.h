@@ -37,6 +37,7 @@ struct EngineConfig {
     WindowDesc window;
     unsigned workerThreads = 0; // 0 = automatycznie
     bool enableImGui = false;
+    int msaa = 4; // antyaliasing sceny (1 = wylaczony), zmiana w trakcie: Engine::setMsaa
     ImGuiLayerDesc imgui;
 #ifdef NDEBUG
     bool enableValidation = false;
@@ -62,6 +63,11 @@ public:
     [[nodiscard]] JobSystem& jobs() { return *m_jobs; }
     [[nodiscard]] Renderer& renderer() { return *m_renderer; }
     [[nodiscard]] ImGuiLayer* imgui() { return m_imgui.get(); } // nullptr, gdy UI wylaczone
+    // Antyaliasing MSAA sceny (1, 2, 4, 8) - od nastepnej klatki, zostaje tez po odtworzeniu renderera.
+    void setMsaa(int samples) {
+        m_rendererDesc.msaa = samples;
+        m_renderer->setMsaa(samples);
+    }
 
     [[nodiscard]] double time() const { return m_time; }
     [[nodiscard]] double deltaTime() const { return m_deltaTime; }

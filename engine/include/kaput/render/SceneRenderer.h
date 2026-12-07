@@ -2,6 +2,7 @@
 
 #include "kaput/camera/FlyCamera.h"
 #include "kaput/core/JobSystem.h"
+#include "kaput/render/EnvironmentRenderer.h"
 #include "kaput/render/MeshRenderer.h"
 #include "kaput/render/Renderer.h"
 #include "kaput/render/TerrainRenderer.h"
@@ -53,8 +54,9 @@ public:
     [[nodiscard]] std::optional<double> terrainHeight(double x, double z) const;
     [[nodiscard]] const SceneRenderStats& stats() const { return m_stats; }
     [[nodiscard]] MeshRenderer& meshes() { return *m_meshRenderer; }
+    [[nodiscard]] TextureCache& textures() { return *m_textures; }
     // Folder, wzgledem ktorego szukamy tekstur materialow (zwykle folder pliku sceny).
-    void setAssetRoot(const std::filesystem::path& root) { m_meshRenderer->textures().setAssetRoot(root); }
+    void setAssetRoot(const std::filesystem::path& root) { m_textures->setAssetRoot(root); }
 
 private:
     void rebuildTerrain(const scene::TerrainSettings& settings);
@@ -65,8 +67,10 @@ private:
 
     std::shared_ptr<world::TerrainGenerator> m_terrain;
     std::unique_ptr<world::WorldStreamer> m_streamer;
+    std::unique_ptr<TextureCache> m_textures;
     std::unique_ptr<TerrainRenderer> m_terrainRenderer;
     std::unique_ptr<MeshRenderer> m_meshRenderer;
+    std::unique_ptr<EnvironmentRenderer> m_environment;
     std::optional<scene::TerrainSettings> m_appliedTerrain;
 
     SceneRenderStats m_stats;

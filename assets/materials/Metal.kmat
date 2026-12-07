@@ -1,0 +1,8 @@
+{
+  "kmat": 1,
+  "name": "Metal",
+  "source": "// Metal PBR: kolor odbicia, chropowatość, delikatne rysy.\nuniform color Kolor = color(0.95, 0.80, 0.45);   // kolor metalu (złoto, miedź, stal...)\nuniform float Chropowatosc = 0.3;               // 0 = lustro, 1 = matowy\nuniform float Rysy = 0.15;                      // siła drobnych rys\n\nvoid surface(inout Surface s) {\n    float r = noise(vec3(s.tiledUv * vec2(40.0, 2.0), 0.0));\n    s.albedo = Kolor;\n    s.metallic = 1.0;\n    s.roughness = clamp(Chropowatosc + (r - 0.5) * Rysy, 0.05, 1.0);\n}\n",
+  "params": {},
+  "transparent": false,
+  "doubleSided": false
+}

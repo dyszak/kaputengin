@@ -49,14 +49,21 @@ struct FrameUniforms {
     glm::vec4 skyFog{0.62f, 0.75f, 0.90f, 1.0f / 2600.0f}; // rgb = niebo, a = gestosc mgly
     glm::vec4 time{0.0f}; // x = sekundy od startu, y = czas klatki (dt), zw = zarezerwowane
     glm::vec4 origin{0.0f}; // xyz = floating origin (float - do efektow w shaderach, nie do pozycji)
+    // Cienie kaskadowe (CSM): macierze swiatla w przestrzeni renderowania (uv = xy * 0.5 + 0.5, glebia reverse-Z).
+    glm::mat4 shadowMatrices[4]{glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
+    glm::vec4 cascadeSplits{0.0f}; // dalekie granice kaskad (odleglosc od kamery, m)
+    glm::vec4 cascadeTexel{0.0f};  // rozmiar teksela mapy cieni w metrach (na kaskade)
+    glm::vec4 shadowParams{0.0f};  // x = cienie wlaczone (0/1), y = 1 / rozmiar mapy, z = zasieg cieni (m), w = sila
     // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
     // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
-static_assert(sizeof(FrameUniforms) == 144, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+static_assert(sizeof(FrameUniforms) == 448, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
 
 struct RendererDesc {
     bool vsync = true;
     bool enableValidation = false;
+    int msaa = 4;                       // probki MSAA sceny (1 = wylaczone); UI rysowane bez MSAA
+    std::uint32_t shadowMapSize = 2048; // rozdzielczosc jednej kaskady cieni
 };
 
 // Renderer Vulkan: zarzadza swapchainem, klatkami w locie (frames in flight),
@@ -65,9 +72,14 @@ struct RendererDesc {
 //
 // Konwencje: viewport z ujemna wysokoscia (oś Y w gore jak w OpenGL),
 // glebia reverse-Z: czyszczona do 0, test GREATER_OR_EQUAL.
+//
+// Przebiegi klatki (dynamic rendering): [beginShadowPass(k)/endShadowPass x kaskady] -> beginMainPass (scena,
+// MSAA rozwiazywane do swapchaina) -> beginOverlayPass (UI na swapchainie, bez glebi i MSAA) -> endFrame.
+// Kazdy krok jest opcjonalny: endFrame/beginOverlayPass same rozpoczna glowny przebieg (czyszczenie ekranu).
 class Renderer {
 public:
     static constexpr std::uint32_t kFramesInFlight = 2;
+    static constexpr std::uint32_t kShadowCascades = 4;
 
     Renderer(Window& window, const RendererDesc& desc);
     ~Renderer();
@@ -80,6 +92,21 @@ public:
     void endFrame();
 
     void setClearColor(const glm::vec3& color) { m_clearColor = color; }
+
+    // Przebiegi (zob. opis klasy). beginShadowPass ustawia viewport na cala mape cieni (Y bez odwracania).
+    void beginShadowPass(std::uint32_t cascade);
+    void endShadowPass();
+    void beginMainPass();
+    void beginOverlayPass();
+
+    // MSAA: 1, 2, 4, 8 (zaokraglane w dol do tego, co obsluguje GPU); zmiana od nastepnej klatki.
+    // Pipeline'y sceny musza miec desc.samples = sampleCount() - sprawdzaj samplesVersion().
+    void setMsaa(int samples) { m_requestedMsaa = samples; }
+    [[nodiscard]] int msaa() const { return static_cast<int>(m_samples); }
+    [[nodiscard]] VkSampleCountFlagBits sampleCount() const { return m_samples; }
+    [[nodiscard]] int maxMsaa() const;
+    [[nodiscard]] std::uint32_t shadowMapSize() const { return m_shadowSize; }
+    [[nodiscard]] VkFormat shadowFormat() const { return m_shadowFormat; }
 
     // Ustawia dane klatki (wywolywac miedzy beginFrame i endFrame, przed rysowaniem).
     void setFrameUniforms(const FrameUniforms& uniforms);
@@ -139,6 +166,7 @@ private:
     };
 
     void createFrames();
+    void createShadowMap(std::uint32_t size);
     void createSwapchainResources();
     void destroySwapchainResources();
     bool recreateSwapchain();
@@ -158,6 +186,26 @@ private:
     VkImage m_depthImage = VK_NULL_HANDLE;
     VmaAllocation m_depthAllocation = nullptr;
     VkImageView m_depthView = VK_NULL_HANDLE;
+    VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
+    int m_requestedMsaa = 1;
+    VkImage m_msaaImage = VK_NULL_HANDLE; // kolor MSAA (gdy m_samples > 1), rozwiazywany do swapchaina
+    VmaAllocation m_msaaAllocation = nullptr;
+    VkImageView m_msaaView = VK_NULL_HANDLE;
+
+    // Mapa cieni: tablica glebi (warstwa = kaskada), miedzy klatkami w SHADER_READ_ONLY_OPTIMAL.
+    VkFormat m_shadowFormat = VK_FORMAT_UNDEFINED;
+    std::uint32_t m_shadowSize = 0;
+    VkImage m_shadowImage = VK_NULL_HANDLE;
+    VmaAllocation m_shadowAllocation = nullptr;
+    VkImageView m_shadowArrayView = VK_NULL_HANDLE;
+    std::array<VkImageView, kShadowCascades> m_shadowLayerViews{};
+    VkSampler m_shadowSampler = VK_NULL_HANDLE;
+    bool m_shadowInitialized = false; // pierwsze przejscie z UNDEFINED
+    bool m_shadowWritten = false;     // w tej klatce rysowano do mapy cieni
+
+    enum class Pass { None, Shadow, Main, Overlay };
+    Pass m_pass = Pass::None;
+    bool m_mainDone = false;
 
     std::vector<PendingUpload> m_pendingUploads;
     std::vector<PendingImageUpload> m_pendingImages;

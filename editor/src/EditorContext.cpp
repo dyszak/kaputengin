@@ -694,6 +694,11 @@ void surface(inout Surface s) {
                               {0.2f, 0.9f, 1.0f});
         holo.get<scene::PartComponent>().material = hologram.id();
     }
+    if (Entity metal = libraryMaterial("Metal")) { // PBR: metal odbija niebo i slonce
+        Entity gold = addPart("Zlota kula", PrimitiveShape::Sphere, props, {-7.0, 1.75, 6.0}, glm::dvec3(2.5),
+                              {0.95f, 0.8f, 0.45f});
+        gold.get<scene::PartComponent>().material = metal.id();
+    }
 
     // Fizyka: tu pojawia sie gracz (Graj, F5), obok stos skrzyn (anchored = false) i przycisk z touch.
     addPart("SpawnLocation", PrimitiveShape::Block, {}, base + glm::dvec3(0.0, 0.5, 16.0), {6.0, 1.0, 6.0},

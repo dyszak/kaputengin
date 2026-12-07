@@ -4,6 +4,7 @@
 #include <kaput/core/Log.h>
 #include <kaput/geometry/Primitives.h>
 #include <kaput/math/Frustum.h>
+#include <kaput/math/ShadowCascades.h>
 #include <kaput/math/Ray.h>
 #include <kaput/physics/PhysicsWorld.h>
 #include <kaput/scene/Scene.h>
@@ -1098,6 +1099,93 @@ void materialData() {
     }
 }
 
+// Grafika: kaskady cieni (stabilne, obejmuja bryle kamery), ustawienia Lighting/Terrain, PBR w shaderach.
+void graphics() {
+    ShadowCascadeDesc desc;
+    desc.view = glm::lookAt(glm::vec3(3.0f, 2.0f, 5.0f), glm::vec3(10.0f, 0.0f, -20.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    desc.fovYRadians = glm::radians(70.0f);
+    desc.aspect = 16.0f / 9.0f;
+    desc.nearPlane = 0.5f;
+    desc.distance = 300.0f;
+    desc.sunDirection = glm::normalize(glm::vec3(0.4f, 0.8f, 0.3f));
+    desc.mapSize = 2048;
+    const ShadowCascades c = computeShadowCascades(desc);
+    CHECK(c.splits[0] > desc.nearPlane && c.splits[0] < c.splits[1] && c.splits[1] < c.splits[2] &&
+          c.splits[2] < c.splits[3]);
+    CHECK(std::abs(c.splits[3] - desc.distance) < 0.01f);
+
+    // Punkty bryly kamery z zakresu kaskady trafiaja w mape cieni (xy w [-1,1], glebia w [0,1]).
+    const glm::mat4 invView = glm::inverse(desc.view);
+    const float tanY = std::tan(desc.fovYRadians * 0.5f), tanX = tanY * desc.aspect;
+    float previous = desc.nearPlane;
+    for (int i = 0; i < ShadowCascades::kCount; ++i) {
+        CHECK(c.texel[i] > 0.0f && (i == 0 || c.texel[i] > c.texel[i - 1]));
+        for (float d : {previous, c.splits[i]})
+            for (float sx : {-1.0f, 1.0f})
+                for (float sy : {-1.0f, 1.0f}) {
+                    const glm::vec3 p(invView * glm::vec4(sx * d * tanX, sy * d * tanY, -d, 1.0f));
+                    const glm::vec4 q = c.viewProj[i] * glm::vec4(p, 1.0f);
+                    CHECK(std::abs(q.x) <= 1.001f && std::abs(q.y) <= 1.001f && q.z >= -0.001f && q.z <= 1.001f);
+                    CHECK(c.casterFrustum[i].intersectsAabb(p - glm::vec3(0.01f), p + glm::vec3(0.01f)));
+                }
+        previous = c.splits[i];
+    }
+    // Reverse-Z: punkt blizej slonca ma wieksza glebie.
+    {
+        const glm::vec3 center(invView * glm::vec4(0.0f, 0.0f, -c.splits[0] * 0.5f, 1.0f));
+        const float d0 = (c.viewProj[0] * glm::vec4(center, 1.0f)).z;
+        const float d1 = (c.viewProj[0] * glm::vec4(center + desc.sunDirection * 2.0f, 1.0f)).z;
+        CHECK(d1 > d0);
+    }
+    // Stabilnosc: przesuniecie kamery o ulamek teksela zmienia macierz tylko o cale teksele (brak migotania).
+    {
+        ShadowCascadeDesc moved = desc;
+        moved.view = glm::translate(desc.view, glm::vec3(-0.013f, 0.0f, 0.007f));
+        const ShadowCascades m = computeShadowCascades(moved);
+        const glm::vec4 a = c.viewProj[0] * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        const glm::vec4 b = m.viewProj[0] * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        const float texels = (b.x - a.x) * desc.mapSize * 0.5f;
+        CHECK(std::abs(texels - std::round(texels)) < 0.01f);
+        // obrot kamery nie zmienia rozmiaru kaskad
+        ShadowCascadeDesc turned = desc;
+        turned.view = glm::rotate(desc.view, 0.7f, glm::vec3(0.0f, 1.0f, 0.0f));
+        const ShadowCascades t = computeShadowCascades(turned);
+        for (int i = 0; i < ShadowCascades::kCount; ++i) CHECK(std::abs(t.texel[i] - c.texel[i]) < 1e-6f);
+    }
+
+    // Ustawienia sceny: cienie i woda.
+    scene::Scene s;
+    s.settings().lighting.shadows = false;
+    s.settings().lighting.shadowDistance = 123.0f;
+    s.settings().terrain.water = false;
+    s.settings().terrain.waterColor = {0.1f, 0.2f, 0.3f};
+    s.settings().terrain.waterOpacity = 0.5f;
+    scene::Scene loaded;
+    CHECK(scene::SceneSerializer::fromJson(loaded, scene::SceneSerializer::toJson(s)));
+    CHECK(!loaded.settings().lighting.shadows && loaded.settings().lighting.shadowDistance == 123.0f);
+    CHECK(!loaded.settings().terrain.water && loaded.settings().terrain.waterOpacity == 0.5f);
+    CHECK(loaded.settings().terrain.waterColor == glm::vec3(0.1f, 0.2f, 0.3f));
+    scene::Scene defaults; // stary plik bez nowych pol = wartosci domyslne
+    CHECK(scene::SceneSerializer::fromJson(defaults, R"({"format":"kaputengin.scene","version":1,"lighting":{},"terrain":{}})"));
+    CHECK(defaults.settings().lighting.shadows && defaults.settings().terrain.water);
+
+    // PBR i funkcje oswietlenia w shaderach uzytkownika.
+    const shader::CompiledSurface pbr = shader::compileSurfaceShader(
+        "void surface(inout Surface s) {\n"
+        "    s.metallic = 1.0;\n"
+        "    s.roughness = 0.25 + 0.1 * shadowFactor(s.position, s.normal);\n"
+        "    s.emissive = skyColor(reflect(-s.viewDir, s.normal)) * 0.01 * sunColor();\n"
+        "}\n"
+        "vec4 helper(Surface s) { return vec4(toGamma(toLinear(shade(s.albedo, s.normal, s.position, 0.5, 0.0))), 1.0); }\n");
+    if (!pbr.ok())
+        for (const auto& e : pbr.errors) std::printf("    %d: %s\n", e.line, e.message.c_str());
+    CHECK(pbr.ok());
+    const shader::CompiledSurface legacy =
+        shader::compileSurfaceShader("vec4 fragment(Surface s) {\n"
+                                     "    return vec4(applyFog(applyLighting(s.albedo, s.normal), s.position), 1.0);\n}\n");
+    CHECK(legacy.ok());
+}
+
 int main() {
     log::setMinLevel(log::Level::Warn);
 
@@ -1114,7 +1202,7 @@ int main() {
         {"apiCompletion", apiCompletion},       {"asyncLog", asyncLog},
         {"surfaceShader", surfaceShader},     {"materials", materials},
         {"shaderCompletion", shaderCompletion}, {"shaderFeatures", shaderFeatures},
-        {"materialData", materialData},
+        {"materialData", materialData},     {"graphics", graphics},
     };
 
     for (const auto& t : tests) {

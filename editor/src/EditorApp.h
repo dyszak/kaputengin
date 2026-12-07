@@ -46,6 +46,9 @@ private:
     std::filesystem::path m_startupScene;
     std::string m_startupScript;
     bool m_autoPlay = false;
+public:
+    bool testDeviceLost = false; // --test-tdr: symulowana utrata GPU po starcie (test odtwarzania)
+private:
     std::string m_title;
     std::filesystem::path m_assetRoot; // folder tekstur materialow (folder sceny albo katalog roboczy)
     int m_logSink = -1;

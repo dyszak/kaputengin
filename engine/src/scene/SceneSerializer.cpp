@@ -133,11 +133,16 @@ std::string SceneSerializer::toJson(const Scene& scene) {
         {"skyColor", vec3ToJson(s.lighting.skyColor)},
         {"fogDensity", s.lighting.fogDensity},
         {"ambient", s.lighting.ambient},
+        {"shadows", s.lighting.shadows},
+        {"shadowDistance", s.lighting.shadowDistance},
     };
     root["terrain"] = {
         {"enabled", s.terrain.enabled},
         {"seed", s.terrain.seed},
         {"viewDistance", s.terrain.viewDistance},
+        {"water", s.terrain.water},
+        {"waterColor", vec3ToJson(s.terrain.waterColor)},
+        {"waterOpacity", s.terrain.waterOpacity},
     };
     root["physics"] = {
         {"gravity", vec3ToJson(s.physics.gravity)},
@@ -175,11 +180,16 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
             s.lighting.skyColor = vec3FromJson(it->value("skyColor", json()), s.lighting.skyColor);
             s.lighting.fogDensity = it->value("fogDensity", s.lighting.fogDensity);
             s.lighting.ambient = it->value("ambient", s.lighting.ambient);
+            s.lighting.shadows = it->value("shadows", s.lighting.shadows);
+            s.lighting.shadowDistance = it->value("shadowDistance", s.lighting.shadowDistance);
         }
         if (const auto it = root.find("terrain"); it != root.end()) {
             s.terrain.enabled = it->value("enabled", s.terrain.enabled);
             s.terrain.seed = it->value("seed", s.terrain.seed);
             s.terrain.viewDistance = it->value("viewDistance", s.terrain.viewDistance);
+            s.terrain.water = it->value("water", s.terrain.water);
+            s.terrain.waterColor = vec3FromJson(it->value("waterColor", json()), s.terrain.waterColor);
+            s.terrain.waterOpacity = it->value("waterOpacity", s.terrain.waterOpacity);
         }
         if (const auto it = root.find("physics"); it != root.end()) {
             s.physics.gravity = vec3FromJson(it->value("gravity", json()), s.physics.gravity);

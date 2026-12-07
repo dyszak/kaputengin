@@ -142,6 +142,12 @@ const ApiEntry kShaderEntries[] = {
      "s.albedo = texture(Cegly, s.tiledUv / 2.0).rgb; // jedna kopia tekstury na 2 m"},
     {"Surface", "size", K::Field, "vec3", "", "s.size: vec3", "Rozmiar Partu w metrach.", ""},
     {"Surface", "localNormal", K::Field, "vec3", "", "s.localNormal: vec3", "Normalna w przestrzeni obiektu.", ""},
+    {"Surface", "roughness", K::Field, "float", "", "s.roughness: float",
+     "Chropowatość 0 (gładkie lustro) - 1 (mat). Domyślnie 0.8. Wpływa na odblask słońca i odbicie nieba (PBR).",
+     "s.roughness = 0.2;  // polerowany plastik / lakier"},
+    {"Surface", "metallic", K::Field, "float", "", "s.metallic: float",
+     "0 = dielektryk (drewno, plastik, kamień), 1 = metal: odbija światło w kolorze albedo, nie ma koloru rozproszonego.",
+     "s.albedo = vec3(1.0, 0.78, 0.34); // złoto\ns.metallic = 1.0;\ns.roughness = 0.25;"},
     {"Surface", "viewDir", K::Field, "vec3", "", "s.viewDir: vec3", "Kierunek od powierzchni do kamery (efekty krawędzi, fresnel).",
      "float rim = 1.0 - max(dot(s.normal, s.viewDir), 0.0);\ns.emissive += vec3(0.3, 0.6, 1.0) * pow(rim, 3.0);"},
 
@@ -157,9 +163,28 @@ const ApiEntry kShaderEntries[] = {
     {"frame", "skyFog", K::Field, "vec4", "", "frame.skyFog: vec4", "rgb = kolor nieba, a = gęstość mgły.", ""},
     {"frame", "time", K::Field, "vec4", "", "frame.time: vec4", "x = sekundy od startu, y = czas klatki.", ""},
     {"frame", "origin", K::Field, "vec4", "", "frame.origin: vec4", "Floating origin: pozycja w świecie = pozycja + origin.", ""},
-    {"frame", "applyLighting", K::Function, "", "vec3", "vec3 applyLighting(vec3 albedo, vec3 normal)",
-     "Oświetlenie słońcem i otoczeniem (silnik woła je po surface()).", ""},
-    {"frame", "applyFog", K::Function, "", "vec3", "vec3 applyFog(vec3 color, vec3 position)", "Mgła zależna od odległości.", ""},
+    {"frame", "shadowMatrices", K::Field, "mat4[4]", "", "frame.shadowMatrices: mat4[4]",
+     "Macierze kaskad cieni (przestrzeń renderowania -> mapa cieni). Zwykle wystarczy shadowFactor().", ""},
+    {"frame", "cascadeSplits", K::Field, "vec4", "", "frame.cascadeSplits: vec4", "Dalekie granice kaskad cieni (m od kamery).", ""},
+    {"frame", "cascadeTexel", K::Field, "vec4", "", "frame.cascadeTexel: vec4", "Rozmiar teksela mapy cieni w metrach (na kaskadę).", ""},
+    {"frame", "shadowParams", K::Field, "vec4", "", "frame.shadowParams: vec4",
+     "x = cienie włączone, y = 1 / rozmiar mapy, z = zasięg cieni (m), w = siła.", ""},
+    {"frame", "shade", K::Function, "", "vec3", "vec3 shade(vec3 albedo, vec3 normal, vec3 position, float roughness, float metallic)",
+     "Pełne oświetlenie silnika (PBR): słońce z cieniem, światło nieba, odbicie nieba. Tego używa silnik po surface().",
+     "Przydatne w fragment(): własny efekt + normalne oświetlenie.\n\n"
+     "vec4 fragment(Surface s) {\n    vec3 c = shade(s.albedo, s.normal, s.position, 0.3, 0.0);\n"
+     "    return vec4(applyFog(c, s.position), 1.0);\n}"},
+    {"frame", "shadowFactor", K::Function, "", "float", "float shadowFactor(vec3 position, vec3 normal)",
+     "1 = w pełnym słońcu, 0 = w cieniu (cienie kaskadowe, miękkie krawędzie).", "s.emissive += vec3(0.1) * (1.0 - shadowFactor(s.position, s.normal));"},
+    {"frame", "skyColor", K::Function, "", "vec3", "vec3 skyColor(vec3 direction)",
+     "Kolor nieba w danym kierunku (gradient, słońce) - np. do własnych odbić.", "vec3 r = skyColor(reflect(-s.viewDir, s.normal));"},
+    {"frame", "sunColor", K::Function, "", "vec3", "vec3 sunColor()", "Kolor i siła słońca (ciepły nisko nad horyzontem, 0 w nocy).", ""},
+    {"frame", "toLinear", K::Function, "", "vec3", "vec3 toLinear(vec3 c) / toGamma(vec3 c)",
+     "Zamiana koloru ekranowego (gamma) na liniowy i z powrotem - do własnych obliczeń światła.", ""},
+    {"frame", "applyLighting", K::Function, "", "vec3", "vec3 applyLighting(vec3 albedo, vec3 normal[, vec3 position])",
+     "Proste oświetlenie (2 argumenty, bez cieni - dla zgodności) albo z cieniami (3 argumenty = shade(..., 0.8, 0.0)).", ""},
+    {"frame", "applyFog", K::Function, "", "vec3", "vec3 applyFog(vec3 color, vec3 position)",
+     "Mgła zależna od odległości, w kolorze nieba w tym kierunku.", ""},
 };
 
 const ApiType kShaderTypes[] = {
@@ -232,7 +257,8 @@ const ApiEntry* resolveWord(std::string_view text, std::size_t begin, std::size_
         const std::string_view type = variableType(text, receiver);
         return type.empty() ? nullptr : findShaderMember(type, word);
     }
-    if (word == "applyLighting" || word == "applyFog") return findShaderMember("frame", word);
+    for (std::string_view f : {"applyLighting", "applyFog", "shade", "shadowFactor", "skyColor", "sunColor", "toLinear", "toGamma"})
+        if (word == f) return findShaderMember("frame", word == "toGamma" ? std::string_view("toLinear") : word);
     return findShaderMember("glsl", word);
 }
 
