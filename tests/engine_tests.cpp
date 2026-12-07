@@ -739,6 +739,24 @@ void apiCompletion() {
     CHECK(scripting::expressionType("", "scene.find('a'):child('b').position.normalized", 0) == "vec3");
 }
 
+void asyncLog() {
+    // Odbiorniki dostaja wiadomosc synchronicznie, konsola w osobnym watku (log nie blokuje gry).
+    std::vector<std::string> received;
+    std::thread::id sinkThread;
+    const int sink = log::addSink([&](log::Level, double, std::string_view message) {
+        received.emplace_back(message);
+        sinkThread = std::this_thread::get_id();
+    });
+    for (int i = 0; i < 5; ++i) log::warn("asyncLog {}", i);
+    CHECK(received.size() == 5 && received.front() == "asyncLog 0" && received.back() == "asyncLog 4");
+    CHECK(sinkThread == std::this_thread::get_id());
+    log::flush(); // po flush wszystko jest juz wypisane (nie moze sie zawiesic)
+    log::removeSink(sink);
+    log::warn("po usunieciu odbiornika");
+    CHECK(received.size() == 5);
+    log::flush();
+}
+
 int main() {
     log::setMinLevel(log::Level::Warn);
 
@@ -752,7 +770,7 @@ int main() {
         {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},
         {"deleteDuringPlay", deleteDuringPlay},     {"sceneSettingsSerialization", sceneSettingsSerialization},
         {"luaLexer", luaLexer},             {"apiDocs", apiDocs},
-        {"apiCompletion", apiCompletion},
+        {"apiCompletion", apiCompletion},       {"asyncLog", asyncLog},
     };
 
     for (const auto& t : tests) {

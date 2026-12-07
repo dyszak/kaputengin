@@ -10,7 +10,11 @@ namespace kaput::log {
 enum class Level { Trace, Info, Warn, Error };
 
 void setMinLevel(Level level);
+// Odbiorniki (addSink) dostaja wiadomosc od razu; na konsole linia trafia w osobnym
+// watku, bo zapis do okna konsoli potrafi trwac kilka ms i przycinal gre.
 void write(Level level, std::string_view message);
+// Czeka, az wszystkie dotad zalogowane linie trafia na stdout/stderr.
+void flush();
 
 // Dodatkowe odbiorniki logow (np. panel "Konsola" w edytorze).
 // Moga byc wywolywane z dowolnego watku; nie wolno w nich logowac.

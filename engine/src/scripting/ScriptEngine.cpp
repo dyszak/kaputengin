@@ -1420,6 +1420,7 @@ bool ScriptEngine::run(const std::string& code, const std::string& chunkName, En
 }
 
 void ScriptEngine::fireContacts(const std::vector<physics::Contact>& contacts) {
+    if (contacts.empty()) return;
     Impl& s = *m_impl;
     lua_State* L = s.L;
     const std::vector<Connection> connections = s.connections;

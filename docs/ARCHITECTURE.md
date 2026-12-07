@@ -113,5 +113,9 @@ push constants ≤ 128 B na dane obiektu.
 | główny | okno, wejście, logika, UI, **wszystkie wywołania Vulkan** |
 | robotnicy `JobSystem` | generowanie wysokości i siatek chunków (czyste dane CPU) |
 | wątki Jolt | kroki fizyki – tylko w trakcie `PhysicsWorld::update()` (wywołanie blokuje do końca) |
+| wątek logu | wypisywanie linii logu na stdout/stderr |
 
-Logger jest bezpieczny wątkowo; odbiorniki (`log::addSink`) mogą być wywołane z dowolnego wątku.
+Logger jest bezpieczny wątkowo; odbiorniki (`log::addSink`) są wołane synchronicznie w wątku, który loguje.
+Na konsolę linie trafiają przez kolejkę w osobnym wątku: zapis do okna konsoli Windows trwa 1–10 ms
+i przycinał grę, gdy skrypt logował w zdarzeniu (np. `touch`). `log::error` czeka na wypisanie
+(błąd ma być widoczny nawet przed awarią), `log::flush()` czeka na wszystkie linie.
