@@ -103,7 +103,17 @@ Wątki Jolt (`JobSystemThreadPool`, 1–3 wątki) działają tylko wewnątrz `up
 
 Shadery silnika w `engine/shaders/` są kompilowane przy budowaniu. Shadery użytkownika (materiały, obiekty sceny)
 kompiluje w locie `kaput/shader` (glslang jako biblioteka w `kaput_core`, bez GPU – testowane); `MeshRenderer`
-robi to w wątkach `JobSystem` i podmienia pipeline w wątku głównym (hot reload). Opis: [SHADERS.md](SHADERS.md).
+robi to w wątkach `JobSystem` i podmienia pipeline w wątku głównym (hot reload). Tekstury materiałów:
+`core/Image` (dekodowanie stb_image, bez GPU) + `render/TextureCache` (wczytywanie w tle, wysyłanie i mipmapy
+w wątku głównym, hot reload). Opis: [SHADERS.md](SHADERS.md).
+
+## Utrata urządzenia (TDR)
+
+`VK_ERROR_DEVICE_LOST` z dowolnego wywołania (przez `vk::check`/`vk::fail`) rzuca `vk::DeviceLostError`.
+`Engine::run` łapie go w pętli klatki i wywołuje `recoverDevice`: `Application::onDeviceLost` (aplikacja zwalnia
+swoje zasoby GPU i zwraca, czy próbować dalej) → `ImGuiLayer::releaseGpu` → nowy `Renderer` →
+`ImGuiLayer::restoreGpu` → `Application::onDeviceRestored` (odtworzenie rendererów). Dane CPU (scena, świat,
+fizyka) nie są ruszane. Kto trzyma zasoby GPU, musi umieć je odtworzyć z danych CPU.
 Kontrakt, którego pilnujemy: set 0 = `FrameUniforms` (tylko dopisywanie pól na końcu), set 1 = materiał,
 push constants ≤ 128 B na dane obiektu.
 

@@ -17,17 +17,18 @@
 - [x] Własne shadery i materiały: GLSL kompilowany w locie (glslang), shadery „surface” + `vertex`, parametry
       `uniform` we Właściwościach i z Lua (`mat:setParam`), hot reload, przezroczystość, edytor kodu GLSL
       z podpowiedziami i błędami w liniach (zob. SHADERS.md)
+- [x] Shadery, ciąg dalszy: tekstury (`sampler2D`, hot reload obrazów) i UV prymitywów (`s.uv`, `s.tiledUv`,
+      `triplanar`), pełny `fragment()`, parametry per Part (Właściwości i `part:setParam`), strażnik pętli,
+      przetrwanie TDR (odtworzenie renderera, blokada podejrzanych materiałów), biblioteka `.kmat` (import/eksport)
 - [x] Fizyka Jolt (double precision): `Anchored`/`CanCollide`, kolizje terenu per chunk, kontakty, prędkość,
       impulsy, raycast; postać gracza (WASD, skok, kamera z trzeciej osoby) w trybie Graj, tryb Uruchom bez postaci
 
 ## Następne kroki (w kolejności)
 
-1. **Shadery, ciąg dalszy** – tekstury i UV, parametry per Part, przetrwanie TDR (odtworzenie urządzenia),
-   pełne shadery (własny fragment), biblioteka materiałów (import/eksport).
-2. **Grafika** – MSAA, cienie (CSM), tekstury terenu (splatting), woda, niebo/atmosfera, PBR.
-3. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
-4. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
-5. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
+1. **Grafika** – MSAA, cienie (CSM), tekstury terenu (splatting), woda, niebo/atmosfera, PBR, normal mapy.
+2. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
+3. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
+4. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
    materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.
-6. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.
-7. Audio, sieć (multiplayer) – później.
+5. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.
+6. Audio, sieć (multiplayer) – później.

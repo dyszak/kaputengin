@@ -200,13 +200,15 @@ function Object:lookAt(target, up) end
 function Object:applyImpulse(impulse) end
 ---@param impulse vec3
 function Object:applyAngularImpulse(impulse) end
---- Material: wartosc parametru `uniform` (number, boolean, color, vec3, {x,y} / {x,y,z,w}).
+--- Material albo Part z materialem: wartosc parametru `uniform` (number, boolean, color, vec3,
+--- {x,y} / {x,y,z,w}, string = sciezka obrazu dla sampler2D - tylko na materiale).
+--- Na Parcie: tylko dla tego Partu; nil = jak w materiale (na materiale: jak w kodzie).
 ---@param name string
----@param value number|boolean|color|vec3|number[]
+---@param value number|boolean|color|vec3|number[]|string|nil
 function Object:setParam(name, value) end
---- Material: aktualna wartosc parametru (domyslna z kodu, jesli nie ustawiono).
+--- Material albo Part z materialem: aktualna wartosc parametru (Part > material > domyslna z kodu).
 ---@param name string
----@return number|boolean|color|vec3|number[]
+---@return number|boolean|color|vec3|number[]|string
 function Object:param(name) end
 
 ---@class RayHit

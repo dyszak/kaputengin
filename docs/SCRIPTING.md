@@ -121,8 +121,12 @@ Materiał (klasa `Material`) to obiekt z kodem GLSL – zob. [SHADERS.md](SHADER
 |---|---|
 | `source` | kod shadera (string, zapisywalny – nowy kod kompiluje się w tle) |
 | `transparent`, `doubleSided` | boolean: mieszanie wg `s.alpha`; rysowanie tylnych ścian |
-| `:setParam(nazwa, wartość)` | wartość parametru `uniform`: number (`float`/`int`), boolean, `color`, `vec3`, tabela `{x, y}` / `{x, y, z, w}` (`vec2`/`vec4`); nieznana nazwa albo zły typ = błąd |
-| `:param(nazwa)` | aktualna wartość parametru (domyślna z kodu, jeśli nie ustawiono) |
+| `:setParam(nazwa, wartość)` | wartość parametru `uniform`: number (`float`/`int`), boolean, `color`, `vec3`, tabela `{x, y}` / `{x, y, z, w}` (`vec2`/`vec4`), string (`sampler2D` – ścieżka obrazu); `nil` = wartość z kodu; nieznana nazwa albo zły typ = błąd |
+| `:param(nazwa)` | aktualna wartość parametru (domyślna z kodu, jeśli nie ustawiono); tekstura = ścieżka |
+
+Na **Parcie z materiałem** `part:setParam(nazwa, wartość)` ustawia wartość tylko dla tego Partu
+(`nil` = jak w materiale), a `part:param(nazwa)` zwraca wartość Partu > materiału > z kodu. Tekstur nie da się
+ustawić per Part (błąd); Part bez materiału = błąd.
 
 ```lua
 local lawa = scene.find("Materialy/Lawa")
@@ -132,7 +136,11 @@ scene.on("update", function(dt)
 end)
 ```
 
-Parametry są wspólne dla wszystkich Partów z tym materiałem; inny wygląd jednego Partu = `material:clone()`.
+```lua
+for _, sciana in ipairs(scene.find("Domek"):children()) do
+    sciana:setParam("Odcien", color(math.random(), 1, 1))   -- każda ściana inna, jeden materiał
+end
+```
 
 ### Metody
 

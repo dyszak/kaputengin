@@ -3,9 +3,9 @@
 W Roblox nie da się pisać własnych shaderów. W kaputengin **da się**: materiał to obiekt sceny z kodem GLSL,
 który silnik kompiluje w locie (glslang → SPIR-V) i od razu pokazuje w widoku 3D.
 
-Status: **zaimplementowane** – shadery „surface” (+ opcjonalny `vertex`), parametry, hot reload, przezroczystość.
-Jeszcze nie ma: tekstur, parametrów per Part, pełnych shaderów (własny cały fragment), odporności na TDR
-(zob. [Ograniczenia](#ograniczenia)).
+Status: **zaimplementowane** – shadery „surface” (+ opcjonalny `vertex`), pełny `fragment()`, parametry
+(także osobno dla jednego Partu), tekstury z plików, hot reload kodu i obrazów, przezroczystość, biblioteka
+materiałów `.kmat`, strażnik pętli i przetrwanie resetu sterownika (TDR). Zob. też [Ograniczenia](#ograniczenia).
 
 ## Jak tego używać
 
@@ -19,11 +19,13 @@ Jeszcze nie ma: tekstur, parametrów per Part, pełnych shaderów (własny cały
 3. Właściwości materiału: wartości parametrów (linie `uniform`), **Przezroczysty**, **Dwustronny**.
    PPM na polu parametru → „Przywróć wartość z kodu”.
 4. Właściwości Partu → **Materiał**: wybór materiału (jeden materiał może mieć wiele Partów).
-5. Z Lua: `part.material = scene.find("Materialy/Lawa")`, `mat:setParam("Speed", 3)` – zob. [SCRIPTING.md](SCRIPTING.md).
+5. Właściwości Partu → **Parametry materiału (ten Part)**: wartości tylko dla tego Partu (niebieskie, z `*`);
+   PPM → „Jak w materiale”. Ten sam materiał może więc wyglądać inaczej na różnych Partach.
+6. Z Lua: `part.material = scene.find("Materialy/Lawa")`, `mat:setParam("Speed", 3)`,
+   `part:setParam("Tint", color(1, 0, 0))` (tylko ten Part) – zob. [SCRIPTING.md](SCRIPTING.md).
 
-Dlaczego materiał jest obiektem sceny, a nie plikiem `.kmat`, jak planowaliśmy? Tak samo jak skrypty: zapisuje się
-razem ze sceną, działa cofanie (Ctrl+Z), duplikowanie i `scene.find` z Lua, a gra nie potrzebuje osobnych plików.
-Pliki/biblioteki materiałów można dodać później jako import/eksport.
+Materiał jest obiektem sceny (jak skrypt): zapisuje się razem ze sceną, działa cofanie (Ctrl+Z), duplikowanie
+i `scene.find` z Lua. Do przenoszenia między projektami służą pliki `.kmat` (niżej: [Biblioteka](#biblioteka-materiałów-kmat)).
 
 ## Shader „surface”
 
@@ -50,8 +52,38 @@ Użytkownik pisze tylko te funkcje; silnik dokleja wejścia wierzchołka, `frame
 Numery linii w błędach to linie Twojego kodu.
 
 **Parametry** – linia `uniform <typ> Nazwa = wartość; // opis`. Typy: `float`, `int`, `bool`, `vec2`, `vec3`,
-`vec4`, `color` (= `vec3`, w edytorze próbnik koloru). Domyślna wartość z kodu obowiązuje, dopóki nie ustawisz innej
-we Właściwościach albo z Lua. Linie `uniform` zamieniane są na blok UBO set 1 (std140).
+`vec4`, `color` (= `vec3`, w edytorze próbnik koloru) oraz `sampler2D` (tekstura). Domyślna wartość z kodu
+obowiązuje, dopóki nie ustawisz innej we Właściwościach albo z Lua. Kolejność: wartość Partu > wartość materiału >
+wartość z kodu. Linie `uniform` (bez tekstur) zamieniane są na blok UBO set 1 (std140).
+
+**Tekstury** – `uniform sampler2D Cegly = "assets/textures/cegla.png"; // opis` (ścieżka w cudzysłowie, może być
+pusta). Najwyżej 8 na materiał. Formaty: PNG, JPG, TGA, BMP. Ścieżka względna jest szukana najpierw względem folderu
+sceny (niezapisana scena: katalog roboczy), potem względem katalogu roboczego. Obraz wczytuje się w tle; do tego czasu
+(i gdy pliku brak) shader dostaje białą teksturę. Zmiana pliku na dysku odświeża teksturę (sprawdzane co 1 s).
+Inny obraz bez zmiany kodu: Właściwości materiału (pole + „...” z listą obrazów projektu) albo
+`mat:setParam("Cegly", "plik.png")`. Tekstury są wspólne dla materiału (nie per Part). Próbkowanie: liniowe,
+powtarzanie, mipmapy, anizotropia do 8×.
+
+```glsl
+uniform sampler2D Cegly = "assets/textures/cegla.png";
+uniform float Skala = 2.0;   // metry na kopię tekstury
+void surface(inout Surface s) {
+    s.albedo *= texture(Cegly, s.tiledUv / Skala).rgb;     // powtarza się zamiast rozciągać
+    // albo bez UV, na dowolnym kształcie: triplanar(Cegly, s.worldPos / Skala, s.normal).rgb
+}
+```
+
+**Pełny fragment** – zamiast (albo oprócz) `surface()` można napisać `vec4 fragment(Surface s)`: zwracany kolor
+i krycie idą prosto na ekran, bez oświetlenia i mgły silnika (można je dołożyć: `applyLighting`, `applyFog`).
+Jeśli jest też `surface()`, wykona się wcześniej i wypełni `s`.
+
+```glsl
+vec4 fragment(Surface s) {     // Hologram (materiał Przezroczysty)
+    float rim = 1.0 - abs(dot(s.normal, s.viewDir));
+    float lines = step(0.5, fract(s.worldPos.y * 8.0 - time * 2.0));
+    return vec4(vec3(0.2, 0.9, 1.0) * (rim + 0.3 * lines), rim * 0.8 + 0.1);
+}
+```
 
 **Surface** (wejście: kolor Partu i geometria, wyjście: kolor):
 
@@ -64,24 +96,56 @@ we Właściwościach albo z Lua. Linie `uniform` zamieniane są na blok UBO set 
 | `position` | vec3 | pozycja względem floating origin (dokładna) |
 | `worldPos` | vec3 | pozycja w świecie (float – daleko od 0 traci dokładność) |
 | `localPos` | vec3 | pozycja w przestrzeni obiektu (−0.5..0.5) – wzory „przyklejone” do Partu |
+| `localNormal` | vec3 | normalna w przestrzeni obiektu |
+| `uv` | vec2 | współrzędne tekstury 0..1 na każdej ścianie (tekstura rozciąga się z rozmiarem Partu) |
+| `tiledUv` | vec2 | UV w metrach (rzut na ścianę × rozmiar Partu) – tekstura się powtarza |
+| `size` | vec3 | rozmiar Partu w metrach |
 | `viewDir` | vec3 | kierunek od powierzchni do kamery |
 
-**Vertex**: `position` (przestrzeń obiektu, −0.5..0.5), `normal`.
+**Vertex**: `position` (przestrzeń obiektu, −0.5..0.5), `normal`, `uv`.
 
 **Biblioteka**: `time`, `deltaTime`, `hash(vec3)`, `noise(vec2|vec3)`, `fbm(vec3)`, `remap(v, a, b, c, d)`,
+`texture(tex, uv)`, `triplanar(tex, p, n)`,
 `hsv(h, s, v)`, `applyLighting(albedo, normal)`, `applyFog(color, renderPos)`, struktura `frame`
 (`frame.cameraPos`, `frame.sunDir`, `frame.skyFog`, `frame.time`, `frame.origin`) i cały wbudowany GLSL
 (`mix`, `smoothstep`, `sin`, `discard`...). Pełny opis: panel Dokumentacja w Kaput Studio (sekcje Shader).
+
+## Biblioteka materiałów (`.kmat`)
+
+Plik `.kmat` to JSON z jednym materiałem: `{"kmat": 1, "name": "Cegla", "source": "...", "params": {...},
+"textures": {...}, "transparent": false, "doubleSided": false}` (te same pola co `material` w scenie,
+zob. [SCENE_FORMAT.md](SCENE_FORMAT.md)). Ścieżki tekstur zapisują się tak, jak w materiale (względne).
+
+- **Eksport**: Właściwości materiału → „Zapisz w bibliotece” → `materials/<Nazwa>.kmat` obok sceny
+  (niezapisana scena: w katalogu roboczym).
+- **Import**: panel Wstaw → **Biblioteka materiałów** – pliki z `materials/` projektu oraz wbudowane
+  z `assets/materials/`. Kliknięcie dodaje kopię do folderu `Materialy` (z cofaniem) i przypisuje ją zaznaczonemu Partowi.
+- Wbudowane: `Cegla`, `Deski` (tekstury z `assets/textures/`), `Hologram` (`fragment()`), `Siatka`, `Lawa`, `Fala`.
+  Test `shaderFeatures` kompiluje każdy plik z `assets/materials/` i sprawdza, że jego tekstury istnieją.
+
+## Bezpieczeństwo GPU: pętle i TDR
+
+- **Strażnik pętli**: każda pętla `for`/`while`/`do` w kodzie użytkownika dostaje dodatkowy warunek
+  `&& kaputLoop()` – licznik przerywa pętle po 8192 obrotach na jedno wywołanie shadera (`kLoopBudget`).
+  Pętla bez końca nie zawiesza więc GPU. Komentarze i numery linii się nie zmieniają (`guardLoops`, test `shaderFeatures`).
+- **Utrata urządzenia** (reset sterownika, `VK_ERROR_DEVICE_LOST` – np. bardzo ciężki shader): `vk::fail` rzuca
+  `vk::DeviceLostError`, `Engine::run` łapie go i odtwarza renderer: `Application::onDeviceLost` → zwolnienie
+  zasobów ImGui → nowy `Renderer` (urządzenie, swapchain) → odtworzenie ImGui → `onDeviceRestored`. Scena i stan
+  edytora zostają. Po 3 utratach w ciągu 60 s silnik się poddaje.
+- Edytor przy utracie wyłącza **podejrzane materiały**: te, których pipeline zbudowano w ciągu ostatnich 15 s
+  (gdy takich nie ma – wszystkie). Rysują się zwykłym oświetleniem, a Konsola pokazuje
+  `[Shader] Nazwa: wylaczony po utracie GPU`. Zmiana kodu materiału zdejmuje blokadę.
+- Test ręczny: menu **Test → Symuluj utratę GPU (TDR)** (`Renderer::simulateDeviceLost`).
 
 ## Kontrakt shadera (stabilne API)
 
 | Zasób | Gdzie | Zawartość |
 |---|---|---|
 | set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin` |
-| set 1, binding 0 | generowany z `uniform`-ów materiału | parametry materiału (UBO, std140, osobny bufor na klatkę w locie) |
-| set 1, binding 1+ | (później) | tekstury materiału |
+| set 1, binding 0 | generowany z `uniform`-ów materiału | parametry (UBO **dynamiczny**, std140: wspólny bufor klatki, blok na materiał + blok na Part z własnymi wartościami) |
+| set 1, binding 1–8 | `uniform sampler2D` (kolejno) | tekstury materiału (`COMBINED_IMAGE_SAMPLER`, nieużyte = biała 1×1) |
 | push constants | ≤ 128 B | `mat4 model` + `vec4 color` (80 B) |
-| wejścia wierzchołka | `geometry::Vertex` | `position` (location 0), `normal` (location 1) (później: uv, tangent) |
+| wejścia wierzchołka | `geometry::Vertex` | `position` (location 0), `normal` (location 1), `uv` (location 2) (później: tangent) |
 
 Zasady zgodności: pola w `FrameUniforms` / `frame.glsl` tylko **dopisujemy na końcu** (pilnuje tego
 `static_assert` w `Renderer.h`); numery setów się nie zmieniają; nowe dane wierzchołka dostają nowe `location`.
@@ -94,21 +158,26 @@ Zasady zgodności: pola w `FrameUniforms` / `frame.glsl` tylko **dopisujemy na k
 - `kaput/shader/SurfaceShader.h` – `parseSurfaceShader` (parametry, offsety std140), `generateSurfaceShader`
   (szablon + `#line`, żeby numery linii zgadzały się z kodem użytkownika; z etapu wierzchołka usuwany jest
   `surface()`, z fragmentu `vertex()`), `compileSurfaceShader`, `packParams`. Bez Vulkan – testowane w `tests/`.
-- Scena: `MaterialComponent { source, params, transparent, doubleSided }` (klasa `Material`),
-  `PartComponent::material` (UUID, 0 = brak). Format: [SCENE_FORMAT.md](SCENE_FORMAT.md).
+- Scena: `MaterialComponent { source, params, textures, transparent, doubleSided }` (klasa `Material`),
+  `PartComponent::material` (UUID, 0 = brak) i `PartComponent::materialParams` (wartości tylko dla Partu).
+  Format: [SCENE_FORMAT.md](SCENE_FORMAT.md).
+- `TextureCache` (`render/TextureCache.cpp`, własność `MeshRenderer`): dekodowanie obrazów (`core/Image`, stb_image)
+  w wątkach `JobSystem`, wysyłanie na GPU w wątku głównym (staging + mipmapy blitem), nowa wersja używana od
+  następnej klatki; hot reload po dacie modyfikacji; tekstury nieużywane przez 600 klatek są zwalniane.
 - `MeshRenderer` (`render/MeshRenderer.cpp`): co klatkę porównuje hash kodu każdego materiału; po zmianie kompiluje
   w wątku `JobSystem`, a pipeline tworzy w wątku głównym, gdy kompilacja się skończy (stary pipeline do zwolnienia
-  przez `deferDestroy`). Parametry pakowane co klatkę do zmapowanego UBO danej klatki. Rysowanie: najpierw
+  przez `deferDestroy`). Parametry pakowane co klatkę do zmapowanego bufora danej klatki (blok materiału, a dla
+Partu z własnymi wartościami – osobny blok, wybierany dynamicznym offsetem). Rysowanie: najpierw
   nieprzezroczyste pogrupowane wg materiału, potem przezroczyste od najdalszych.
 - Edytor sprawdza kod osobno (`std::async`) tylko po to, żeby pokazać błędy w liniach; renderer kompiluje sam.
 
 ## Ograniczenia
 
-- **Bezpieczeństwo GPU**: shader nie ma piaskownicy jak Lua. Pętla bez końca może wywołać reset sterownika
-  (TDR → `VK_ERROR_DEVICE_LOST`); renderer jeszcze tego nie przeżywa. Shadery z cudzych projektów traktuj jak
-  niezaufany kod.
-- Brak tekstur i UV (geometria ma tylko pozycję i normalną) – wzory liczymy proceduralnie (`noise`, `fbm`).
-- Parametry są wspólne dla wszystkich Partów z tym materiałem (per Part: tylko kolor → `s.albedo`).
+- **Bezpieczeństwo GPU**: shader nie ma pełnej piaskownicy jak Lua. Pętle są ograniczone, a reset sterownika
+  silnik przeżywa (zob. wyżej), ale bardzo ciężki shader nadal może przyciąć system na chwilę. Shadery z cudzych
+  projektów traktuj jak niezaufany kod.
+- Tekstury są wspólne dla materiału (wartości liczbowe mogą być per Part). Brak tangentów (normal mapy: później),
+  tekstury w przestrzeni gamma (swapchain UNORM).
 - `vertex()` zmienia tylko wygląd – kolizje (Jolt) liczą się z niezdeformowanego kształtu.
 - Brak cieni (silnik ich jeszcze nie ma) – gdy będą, shader „surface” dostanie je automatycznie.
 

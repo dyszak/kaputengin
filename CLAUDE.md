@@ -33,4 +33,5 @@ Uruchamianie: `build\mingw-release\editor\kaputstudio.exe` (edytor), `build\ming
 - Grafika: Vulkan 1.3 (dynamic rendering + synchronization2), funkcje przez volk, pamięć przez VMA. Bez Vulkan SDK na tej maszynie: glslang budowany ze źródeł.
 - Konwencje renderera: viewport z ujemną wysokością (Y w górę), reverse-Z (głębia czyszczona do 0, `GREATER_OR_EQUAL`), `GLM_FORCE_DEPTH_ZERO_TO_ONE`.
 - Zasoby GPU zwalniaj przez `Renderer::destroyBuffer` / `deferDestroy` (GPU może ich jeszcze używać), nie bezpośrednio.
+- Utrata urządzenia (TDR) odtwarza `Renderer` (`Engine::recoverDevice`, docs/ARCHITECTURE.md): każdy zasób GPU musi dać się odbudować z danych CPU; nie trzymaj uchwytów Vulkan poza obiektami odtwarzanymi w `onDeviceRestored`.
 - Shadery: `engine/shaders/*.vert|frag`, dopisz w `kaput_compile_shaders(...)`; w C++ `#include "shaders/<plik>.h"` -> tablica `kSpv_<plik>`.

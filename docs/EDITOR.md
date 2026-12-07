@@ -102,7 +102,13 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
 - Kod kompiluje się w tle po chwili bez pisania; widok 3D przełącza się na nową wersję od razu (hot reload).
   Błędy: znacznik przy linii i pasek stanu; w Konsoli `[Shader] Nazwa:linia:` (klik → kod).
 - Właściwości materiału: parametry z linii `uniform` (suwaki, próbnik koloru; PPM → wartość z kodu),
-  Przezroczysty, Dwustronny, liczba Partów, które go używają. Właściwości Partu: wybór materiału + przycisk „Kod”.
+  tekstury (`sampler2D`: pole ze ścieżką + „...” z listą obrazów projektu), Przezroczysty, Dwustronny,
+  liczba Partów, które go używają, przycisk **Zapisz w bibliotece** (`materials/<Nazwa>.kmat`).
+- Właściwości Partu: wybór materiału + przycisk „Kod” oraz sekcja **Parametry materiału (ten Part)** – wartości
+  tylko dla tego Partu (niebieskie z `*`; PPM → „Jak w materiale”).
+- Panel Wstaw → **Biblioteka materiałów**: pliki `.kmat` z `materials/` projektu i wbudowane z `assets/materials/`;
+  klik = kopia w folderze `Materialy`, przypisana zaznaczonemu Partowi.
+- Menu **Test → Symuluj utratę GPU (TDR)** sprawdza odtworzenie renderera; podejrzane materiały są wtedy wyłączane.
 - Język shaderów i API: [SHADERS.md](SHADERS.md).
 
 ## Cofanie
@@ -114,5 +120,4 @@ Limit: 100 kroków. Przy bardzo dużych scenach można przejść na komendy (Com
 
 ## Co dalej w edytorze
 
-Zob. [ROADMAP.md](ROADMAP.md): edytor materiałów i shaderów
-([SHADERS.md](SHADERS.md)), zaznaczanie wielu obiektów, kopiuj/wklej, natywne okna plików, podświetlanie składni.
+Zob. [ROADMAP.md](ROADMAP.md): zaznaczanie wielu obiektów, kopiuj/wklej, natywne okna plików, ikony.

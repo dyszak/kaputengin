@@ -57,11 +57,13 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `part.anchored` | bool | zakotwiczony (domyślnie `true`); `false` = fizyka w trybie Graj ([PHYSICS.md](PHYSICS.md)) |
 | `part.canCollide` | bool | czy zderza się z innymi (domyślnie `true`) |
 | `part.material` | uint64 | UUID obiektu klasy Material; brak / `0` = zwykłe oświetlenie ([SHADERS.md](SHADERS.md)) |
+| `part.materialParams` | obiekt | wartości parametrów materiału tylko dla tego Partu: nazwa → `[x, y, z, w]` (zapisywane gdy niepuste) |
 | `attrs` | obiekt | własne dane obiektu (Lua `obj.attrs`, Właściwości → Atrybuty): liczba, bool, tekst, `{"vec3": [x,y,z]}`, `{"color": [r,g,b]}`; zapisywane tylko gdy niepuste |
 | `script.source` | string | kod Lua skryptu (zob. [SCRIPTING.md](SCRIPTING.md)) |
 | `script.enabled` | bool | czy skrypt uruchamia się w trybie Graj |
 | `material.source` | string | kod GLSL materiału (shader „surface”) |
 | `material.params` | obiekt | wartości parametrów: nazwa → `[x, y, z, w]` (tylko te zmienione względem kodu) |
+| `material.textures` | obiekt | tekstury (`sampler2D`) zmienione względem kodu: nazwa → ścieżka (względna) |
 | `material.transparent` | bool | mieszanie wg `s.alpha` |
 | `material.doubleSided` | bool | rysowanie tylnych ścian |
 
@@ -78,6 +80,17 @@ Encje są zapisywane **w głąb** (rodzic przed dziećmi, dzieci w kolejności z
 od razu podpiąć dziecko do rodzica. Brakujące pola przyjmują wartości domyślne.
 
 Zapis → odczyt → zapis daje identyczny tekst (sprawdza to test `sceneSerialization`).
+
+## Plik materiału `.kmat`
+
+Jeden materiał poza sceną (biblioteka, [SHADERS.md](SHADERS.md)): obiekt JSON z polami jak `material` powyżej
+oraz `"kmat": 1` (wersja) i `"name"`. Wymagane jest tylko `source`. Odczyt/zapis:
+`SceneSerializer::materialFromKmat` / `materialToKmat` (test `materialData`).
+
+```json
+{ "kmat": 1, "name": "Cegla", "source": "uniform sampler2D Tekstura = \"assets/textures/cegla.png\";\n...",
+  "params": {}, "textures": {}, "transparent": false, "doubleSided": false }
+```
 
 ## Zmiany formatu
 
