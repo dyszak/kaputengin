@@ -18,7 +18,7 @@ Układ paneli zapisuje się w `kaputstudio.ini` w katalogu roboczym (Widok → P
 | Pasek narzędzi | `panels/Toolbar.cpp` | Zaznacz / Przesuń / Skaluj / Obróć, układ lokalny/globalny, przyciąganie do siatki, szybkie wstawianie |
 | Eksplorator | `panels/Explorer.cpp` | drzewo Workspace (przeciągnij i upuść = zmiana rodzica), ustawienia sceny Lighting, Terrain, Physics, Player, menu kontekstowe (PPM) |
 | Właściwości | `panels/Properties.cpp` | nazwa, transformacja (pozycja, obrót w stopniach, rozmiar), kształt i kolor Partu, Atrybuty (własne dane obiektu), ustawienia oświetlenia, terenu, fizyki i gracza |
-| Wstaw | `panels/Toolbox.cpp` | Blok, Kula, Walec, Klin, Płyta, Folder – wstawiane przed kamerą, do zaznaczonego Folderu |
+| Wstaw | `panels/Toolbox.cpp` | Blok, Kula, Walec, Klin, Płyta, Folder, Lampa, Reflektor – wstawiane przed kamerą, do zaznaczonego Folderu (światła także do Partu) |
 | Konsola | `panels/Output.cpp` | logi silnika i edytora (także `print` z Lua), filtr, poziomy |
 | Zakładki | `panels/Documents.cpp` | pasek nad widokiem: **Scena**, otwarte skrypty i materiały, **Dokumentacja API**; `+` nowy skrypt, `?` dokumentacja, Ctrl+W / środkowy przycisk myszy zamyka |
 | Edytor kodu | `panels/ScriptEditor.cpp` + `widgets/CodeEditor.cpp` | zakładka skryptu (Lua) albo materiału (GLSL): kolorowanie składni, podpowiedzi, sygnatury, sprawdzanie na bieżąco (Lua: składnia, GLSL: kompilacja w tle), błędy przy linii; w trakcie gry tylko do odczytu |
@@ -102,7 +102,15 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   i **Zasięg cieni**. Niebo, słońce i wieczorne barwy liczą się z tych ustawień.
 - **Terrain**: **Woda** (morze na wysokości 0), **Kolor wody**, **Krycie wody**. Tekstury terenu:
   `assets/textures/terrain/{grass,rock,sand,snow}.png` (podmień pliki – hot reload; brak pliku = kolor jednolity).
-- **Widok → Antyaliasing (MSAA)**: wyłączony / 2x / 4x (domyślnie) / 8x – zmiana od razu.
+- **Lighting → Ekspozycja i efekty**: automatyczna ekspozycja, ekspozycja (EV), bloom (poświata jasnych miejsc),
+  kontrast, nasycenie, temperatura barwowa, winieta. Zapisywane w scenie.
+- **Światła**: w panelu Wstaw **Lampa** (punktowa) i **Reflektor** (świeci w dół, wzdłuż −Z obiektu) – trafiają
+  do zaznaczonego Partu albo Folderu. W widoku 3D mają ikony (kliknięcie zaznacza, reflektor pokazuje kierunek),
+  we Właściwościach sekcja **Światło**: włączone, rodzaj, kolor, jasność, zasięg, kąt. Setki lamp w scenie są
+  w porządku (clustered forward); materiał z `s.emissive` > 1 daje poświatę – np. klosz latarni w scenie demo.
+- **Widok → Grafika**: jakość **Niska / Średnia / Wysoka / Epicka** (MSAA, rozdzielczość renderowania, mapa cieni,
+  zasięg cieni, bloom, limit świateł) oraz osobno MSAA, rozdzielczość renderowania (50–200%), mapa cieni i bloom
+  (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
 
 ## Materiały (własne shadery)
 

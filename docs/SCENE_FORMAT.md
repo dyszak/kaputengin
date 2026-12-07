@@ -12,6 +12,7 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
   "camera":   { "position": [10.0, 18.0, 40.0], "yaw": -100.0, "pitch": -20.0 },
   "physics":  { "gravity": [0, -9.81, 0], "fallenPartsDestroyHeight": -1000 },
   "player":   { "walkSpeed": 7, "jumpSpeed": 7.5, "height": 1.8, "radius": 0.4, "maxSlope": 50 },
+  "post":     { "autoExposure": true, "exposure": 0, "bloom": 0.6, "contrast": 1, "saturation": 1, "temperature": 0, "vignette": 0.25 },
   "entities": [
     {
       "id": 1234567890123,
@@ -71,10 +72,18 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `material.textures` | obiekt | tekstury (`sampler2D`) zmienione względem kodu: nazwa → ścieżka (względna) |
 | `material.transparent` | bool | mieszanie wg `s.alpha` |
 | `material.doubleSided` | bool | rysowanie tylnych ścian |
+| `light.type` | string | `Point` (we wszystkie strony) albo `Spot` (reflektor wzdłuż −Z obiektu) |
+| `light.color` | vec3 | kolor RGB 0–1 |
+| `light.brightness` | number | jasność (1 m od lampy: 1 = pełne słońce) |
+| `light.range` | number | zasięg w metrach |
+| `light.angle` | number | pełny kąt stożka reflektora w stopniach (1–179) |
+| `light.enabled` | bool | czy świeci |
 
-Brak `physics` / `player` w starszych plikach = wartości domyślne (jak w przykładzie).
+Brak `physics` / `player` / `post` w starszych plikach = wartości domyślne (jak w przykładzie). `post` to ekspozycja
+(`exposure` w EV, przy `autoExposure` jako korekta) i efekty (bloom, kontrast, nasycenie, temperatura −1..1, winieta).
 
-Obiekt ma `part` (klasa Part), `script` (klasa Script), `material` (klasa Material) albo żadne z nich (Folder). Przykład skryptu:
+Obiekt ma `part` (klasa Part), `script` (klasa Script), `material` (klasa Material), `light` (klasa Light) albo
+żadne z nich (Folder). Przykład skryptu:
 
 ```json
 { "id": 555, "name": "Obrot", "parent": 9876543210987, "transform": { "position": [0,0,0], "rotation": [1,0,0,0], "scale": [1,1,1] },

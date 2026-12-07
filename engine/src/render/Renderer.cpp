@@ -1,9 +1,12 @@
 #include "kaput/render/Renderer.h"
 
 #include "kaput/core/Log.h"
+#include "kaput/math/LightClusters.h"
 #include "kaput/platform/Window.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 
@@ -63,11 +66,13 @@ Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) 
         window.handle(), vk::ContextDesc{.appName = "kaputengin", .enableValidation = desc.enableValidation});
     m_swapchain = std::make_unique<vk::Swapchain>(*m_context, window.framebufferSize(), desc.vsync);
     m_depthFormat = pickDepthFormat(m_context->physicalDevice());
-    m_requestedMsaa = desc.msaa;
-    m_samples = pickSamples(m_context->msaaCounts(), desc.msaa);
+    m_graphics = sanitized(desc.graphics);
+    m_requestedMsaa = m_graphics.msaa;
+    m_samples = pickSamples(m_context->msaaCounts(), m_graphics.msaa);
     createFrames();
+    m_post = std::make_unique<PostProcess>(*this, kSceneColorFormat, m_swapchain->format());
     createSwapchainResources();
-    createShadowMap(std::max<std::uint32_t>(desc.shadowMapSize, 256));
+    createShadowMap(m_graphics.shadowMapSize);
 
     const float anisotropy = std::min(m_context->maxAnisotropy(), 8.0f);
     const VkSamplerCreateInfo samplerInfo{
@@ -95,17 +100,17 @@ Renderer::~Renderer() {
     m_pendingImages.clear();
     flushDeletions(true);
     vkDestroySampler(dev, m_sampler, nullptr);
-    vkDestroySampler(dev, m_shadowSampler, nullptr);
-    for (VkImageView v : m_shadowLayerViews) vkDestroyImageView(dev, v, nullptr);
-    vkDestroyImageView(dev, m_shadowArrayView, nullptr);
-    vmaDestroyImage(m_context->allocator(), m_shadowImage, m_shadowAllocation);
+    destroyShadowMap();
 
     destroySwapchainResources();
+    m_post.reset();
     for (auto& f : m_frames) {
         vkDestroySemaphore(dev, f.imageAvailable, nullptr);
         vkDestroyFence(dev, f.fence, nullptr);
         vkDestroyCommandPool(dev, f.pool, nullptr);
         vmaDestroyBuffer(m_context->allocator(), f.uniforms.buffer, f.uniforms.allocation);
+        for (GpuBuffer* b : {&f.lights, &f.clusters, &f.lightIndices})
+            vmaDestroyBuffer(m_context->allocator(), b->buffer, b->allocation);
     }
     vkDestroyDescriptorPool(dev, m_descriptorPool, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_frameSetLayout, nullptr);
@@ -118,6 +123,7 @@ void Renderer::createFrames() {
 
     // Uklad descriptor setu klatki: jeden uniform buffer widoczny w vertex i fragment shaderze.
     // Binding 1: mapa cieni (sampler2DArrayShadow), zapisywana w createShadowMap.
+    // Binding 2-4: swiatla, klastry (offset, liczba) i listy indeksow swiatel (storage buffers).
     const VkDescriptorSetLayoutBinding bindings[] = {
         {.binding = 0,
          .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -127,20 +133,33 @@ void Renderer::createFrames() {
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
          .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+        {.binding = 2,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorCount = 1,
+         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+        {.binding = 3,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorCount = 1,
+         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+        {.binding = 4,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorCount = 1,
+         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
     };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 2,
+        .bindingCount = 5,
         .pBindings = bindings,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &layoutInfo, nullptr, &m_frameSetLayout));
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight}};
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight * 3}};
     const VkDescriptorPoolCreateInfo descPoolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = kFramesInFlight,
-        .poolSizeCount = 2,
+        .poolSizeCount = 3,
         .pPoolSizes = poolSizes,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorPool(dev, &descPoolInfo, nullptr, &m_descriptorPool));
@@ -175,6 +194,31 @@ void Renderer::createFrames() {
             .pBufferInfo = &bufferDesc,
         };
         vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
+
+        // Swiatla: stala pojemnosc (bez realokacji w trakcie gry); klastry wyzerowane = brak swiatel.
+        constexpr VkDeviceSize clusterBytes =
+            sizeof(glm::uvec2) * kClusterTilesX * kClusterTilesY * kClusterSlices;
+        f.lights = createMappedBuffer(sizeof(GpuLight) * kMaxLights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &f.lightsMapped);
+        f.clusters = createMappedBuffer(clusterBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &f.clustersMapped);
+        f.lightIndices = createMappedBuffer(sizeof(std::uint32_t) * kMaxLightIndices, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                            &f.indicesMapped);
+        std::memset(f.clustersMapped, 0, clusterBytes);
+        flushMappedBuffer(f.clusters);
+        const VkDescriptorBufferInfo storage[] = {{f.lights.buffer, 0, VK_WHOLE_SIZE},
+                                                  {f.clusters.buffer, 0, VK_WHOLE_SIZE},
+                                                  {f.lightIndices.buffer, 0, VK_WHOLE_SIZE}};
+        VkWriteDescriptorSet writes[3];
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            writes[i] = VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = f.frameSet,
+                .dstBinding = 2 + i,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &storage[i],
+            };
+        }
+        vkUpdateDescriptorSets(dev, 3, writes, 0, nullptr);
     }
 
     for (auto& f : m_frames) {
@@ -204,7 +248,11 @@ void Renderer::createFrames() {
 
 void Renderer::createSwapchainResources() {
     VkDevice dev = m_context->device();
-    const VkExtent2D extent = m_swapchain->extent();
+    const VkExtent2D window = m_swapchain->extent();
+    m_appliedScale = m_graphics.renderScale;
+    m_sceneExtent = {std::max(1u, static_cast<std::uint32_t>(std::lround(window.width * m_appliedScale))),
+                     std::max(1u, static_cast<std::uint32_t>(std::lround(window.height * m_appliedScale)))};
+    const VkExtent2D extent = m_sceneExtent;
 
     const VkImageCreateInfo imageInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -233,9 +281,22 @@ void Renderer::createSwapchainResources() {
     };
     KAPUT_VK_CHECK(vkCreateImageView(dev, &viewInfo, nullptr, &m_depthView));
 
+    // Wynik sceny w HDR (RGBA16F, jedna probka) - czytany przez postprocess.
+    VkImageCreateInfo hdrInfo = imageInfo;
+    hdrInfo.format = kSceneColorFormat;
+    hdrInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    hdrInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    KAPUT_VK_CHECK(vmaCreateImage(m_context->allocator(), &hdrInfo, &allocInfo, &m_hdrImage, &m_hdrAllocation, nullptr));
+    VkImageViewCreateInfo hdrView = viewInfo;
+    hdrView.image = m_hdrImage;
+    hdrView.format = kSceneColorFormat;
+    hdrView.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    KAPUT_VK_CHECK(vkCreateImageView(dev, &hdrView, nullptr, &m_hdrView));
+    m_post->resize(m_hdrView, m_sceneExtent);
+
     if (m_samples != VK_SAMPLE_COUNT_1_BIT) {
         VkImageCreateInfo colorInfo = imageInfo;
-        colorInfo.format = m_swapchain->format();
+        colorInfo.format = kSceneColorFormat;
         colorInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
         KAPUT_VK_CHECK(vmaCreateImage(m_context->allocator(), &colorInfo, &allocInfo, &m_msaaImage,
                                       &m_msaaAllocation, nullptr));
@@ -265,6 +326,57 @@ void Renderer::destroySwapchainResources() {
     m_msaaView = VK_NULL_HANDLE;
     m_msaaImage = VK_NULL_HANDLE;
     m_msaaAllocation = nullptr;
+    if (m_hdrView) vkDestroyImageView(dev, m_hdrView, nullptr);
+    if (m_hdrImage) vmaDestroyImage(m_context->allocator(), m_hdrImage, m_hdrAllocation);
+    m_hdrView = VK_NULL_HANDLE;
+    m_hdrImage = VK_NULL_HANDLE;
+    m_hdrAllocation = nullptr;
+}
+
+void Renderer::setMsaa(int samples) {
+    GraphicsSettings g = m_graphics;
+    g.msaa = samples;
+    g.quality = GraphicsQuality::Custom;
+    setGraphics(g);
+}
+
+void Renderer::setGraphics(const GraphicsSettings& settings) {
+    m_graphics = sanitized(settings);
+    m_requestedMsaa = m_graphics.msaa;
+}
+
+void Renderer::setLights(std::span<const GpuLight> lights, const LightClusterGrid& clusters) {
+    Frame& frame = m_frames[m_frameNumber % kFramesInFlight];
+    const std::size_t count = std::min<std::size_t>(lights.size(), kMaxLights);
+    if (count) {
+        std::memcpy(frame.lightsMapped, lights.data(), count * sizeof(GpuLight));
+        flushMappedBuffer(frame.lights);
+    }
+    const std::size_t cells = std::min<std::size_t>(clusters.cells.size(), kClusterTilesX * kClusterTilesY * kClusterSlices);
+    if (cells) {
+        std::memcpy(frame.clustersMapped, clusters.cells.data(), cells * sizeof(glm::uvec2));
+        flushMappedBuffer(frame.clusters);
+    }
+    const std::size_t indices = std::min<std::size_t>(clusters.indices.size(), kMaxLightIndices);
+    if (indices) {
+        std::memcpy(frame.indicesMapped, clusters.indices.data(), indices * sizeof(std::uint32_t));
+        flushMappedBuffer(frame.lightIndices);
+    }
+}
+
+void Renderer::destroyShadowMap() {
+    VkDevice dev = m_context->device();
+    if (m_shadowSampler) vkDestroySampler(dev, m_shadowSampler, nullptr);
+    for (VkImageView& v : m_shadowLayerViews) {
+        if (v) vkDestroyImageView(dev, v, nullptr);
+        v = VK_NULL_HANDLE;
+    }
+    if (m_shadowArrayView) vkDestroyImageView(dev, m_shadowArrayView, nullptr);
+    if (m_shadowImage) vmaDestroyImage(m_context->allocator(), m_shadowImage, m_shadowAllocation);
+    m_shadowSampler = VK_NULL_HANDLE;
+    m_shadowArrayView = VK_NULL_HANDLE;
+    m_shadowImage = VK_NULL_HANDLE;
+    m_shadowAllocation = nullptr;
 }
 
 int Renderer::maxMsaa() const { return static_cast<int>(pickSamples(m_context->msaaCounts(), 8)); }
@@ -359,12 +471,18 @@ FrameContext* Renderer::beginFrame() {
     const glm::ivec2 size = m_window.framebufferSize();
     if (size.x <= 0 || size.y <= 0) return nullptr;
     const VkSampleCountFlagBits wantSamples = pickSamples(m_context->msaaCounts(), m_requestedMsaa);
-    if (wantSamples != m_samples) {
+    if (wantSamples != m_samples || m_graphics.renderScale != m_appliedScale) {
         vkDeviceWaitIdle(m_context->device());
         destroySwapchainResources();
+        if (wantSamples != m_samples) log::info("MSAA: {}x", static_cast<int>(wantSamples));
         m_samples = wantSamples;
         createSwapchainResources();
-        log::info("MSAA: {}x", static_cast<int>(m_samples));
+    }
+    if (m_graphics.shadowMapSize != m_shadowSize) {
+        vkDeviceWaitIdle(m_context->device());
+        destroyShadowMap();
+        createShadowMap(m_graphics.shadowMapSize);
+        log::info("Mapa cieni: {} px", m_shadowSize);
     }
     const VkExtent2D extent = m_swapchain->extent();
     if (m_swapchainDirty || static_cast<std::uint32_t>(size.x) != extent.width ||
@@ -405,7 +523,7 @@ FrameContext* Renderer::beginFrame() {
                                               : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     const VkPipelineStageFlags2 depthStages =
         VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-    VkImageMemoryBarrier2 barriers[4] = {
+    VkImageMemoryBarrier2 barriers[5] = {
         imageBarrier(m_swapchain->image(m_imageIndex), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT),
@@ -414,7 +532,13 @@ FrameContext* Renderer::beginFrame() {
                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthStages,
                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
     };
-    std::uint32_t barrierCount = 2;
+    // Obraz HDR: poprzednia klatka mogla go jeszcze czytac (postprocess) - czekamy na shadery fragmentow.
+    barriers[2] = imageBarrier(m_hdrImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                               0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                               VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    std::uint32_t barrierCount = 3;
     if (m_msaaImage) {
         barriers[barrierCount++] =
             imageBarrier(m_msaaImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -435,7 +559,10 @@ FrameContext* Renderer::beginFrame() {
                                       .pImageMemoryBarriers = barriers};
     vkCmdPipelineBarrier2(frame.cmd, &dependency);
 
-    m_current = {frame.cmd, m_swapchain->extent(), m_frameNumber};
+    m_current = {frame.cmd, m_swapchain->extent(), m_sceneExtent, m_frameNumber};
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    m_frameDt = m_lastFrameTime > 0.0 ? std::clamp(now - m_lastFrameTime, 0.0, 0.25) : 0.0;
+    m_lastFrameTime = now;
     m_pass = Pass::None;
     m_mainDone = false;
     m_shadowWritten = false;
@@ -509,22 +636,23 @@ void Renderer::beginMainPass() {
         vkCmdPipelineBarrier2(cmd, &dep);
     }
 
-    const VkExtent2D ext = m_swapchain->extent();
+    const VkExtent2D ext = m_sceneExtent;
     VkRenderingAttachmentInfo color{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = m_swapchain->view(m_imageIndex),
+        .imageView = m_hdrView,
         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
     };
-    if (m_msaaView) { // MSAA: rysujemy do obrazu wieloprobkowego, usrednienie trafia do swapchaina
+    if (m_msaaView) { // MSAA: rysujemy do obrazu wieloprobkowego, usrednienie trafia do obrazu HDR
         color.imageView = m_msaaView;
         color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-        color.resolveImageView = m_swapchain->view(m_imageIndex);
+        color.resolveImageView = m_hdrView;
         color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     }
-    color.clearValue.color = {{m_clearColor.r, m_clearColor.g, m_clearColor.b, 1.0f}};
+    const glm::vec3 clear = glm::pow(glm::max(m_clearColor, glm::vec3(0.0f)), glm::vec3(2.2f)); // HDR jest liniowy
+    color.clearValue.color = {{clear.r, clear.g, clear.b, 1.0f}};
     VkRenderingAttachmentInfo depth{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageView = m_depthView,
@@ -560,21 +688,24 @@ void Renderer::beginOverlayPass() {
     if (m_pass == Pass::Main) vkCmdEndRendering(m_current.cmd);
     VkCommandBuffer cmd = m_current.cmd;
     const VkExtent2D ext = m_swapchain->extent();
-    // Wynik sceny (zapisany albo rozwiazany z MSAA) musi byc widoczny przed dalszym rysowaniem UI.
-    const VkMemoryBarrier2 mem{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-        .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-    };
-    const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mem};
+
+    // Scena (zapisana albo rozwiazana z MSAA) -> tekstura dla postprocesu.
+    const VkImageMemoryBarrier2 toRead = imageBarrier(
+        m_hdrImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                               .imageMemoryBarrierCount = 1,
+                               .pImageMemoryBarriers = &toRead};
     vkCmdPipelineBarrier2(cmd, &dep);
+    m_post->execute(cmd, m_postParams, m_graphics.bloom, static_cast<float>(m_frameDt));
+
+    // Obraz koncowy: composite wypelnia caly swapchain, potem UI w tym samym przebiegu.
     const VkRenderingAttachmentInfo color{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageView = m_swapchain->view(m_imageIndex),
         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
     };
     const VkRenderingInfo renderingInfo{
@@ -589,6 +720,7 @@ void Renderer::beginOverlayPass() {
     const VkRect2D scissor{{0, 0}, ext};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
+    m_post->composite(cmd, m_postParams, m_graphics.bloom, static_cast<float>(m_frameNumber % 1024) * 0.618f);
     m_pass = Pass::Overlay;
 }
 
@@ -596,9 +728,9 @@ void Renderer::endFrame() {
     if (!m_inFrame) return;
     Frame& frame = m_frames[m_frameNumber % kFramesInFlight];
 
-    beginMainPass(); // nic nie narysowano - przynajmniej wyczysc ekran
     endShadowPass();
-    if (m_pass == Pass::Main || m_pass == Pass::Overlay) vkCmdEndRendering(frame.cmd);
+    beginOverlayPass(); // scena (chocby wyczyszczona) zawsze przechodzi przez postprocess na ekran
+    if (m_pass == Pass::Overlay) vkCmdEndRendering(frame.cmd);
     m_pass = Pass::None;
 
     const VkImageMemoryBarrier2 toPresent = imageBarrier(

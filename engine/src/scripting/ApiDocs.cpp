@@ -91,9 +91,11 @@ const ApiEntry kEntries[] = {
      "Wszystkie obiekty o podanej nazwie w całej scenie.",
      "for _, moneta in ipairs(scene.findAll(\"Moneta\")) do\n    moneta:rotate(vec3.up, 45)\nend"},
     {"scene", "children", K::Function, "", "Object[]", "scene.children() -> Object[]", "Obiekty w korzeniu sceny.", ""},
-    {"scene", "create", K::Function, "", "Object", "scene.create(class: \"Part\"|\"Folder\"|\"Material\", props: table?) -> Object",
+    {"scene", "create", K::Function, "", "Object", "scene.create(class: \"Part\"|\"Folder\"|\"Material\"|\"Light\", props: table?) -> Object",
      "Tworzy nowy obiekt. props = dowolne zapisywalne pola (także parent i attrs).",
-     "Nowy Part ma rozmiar 2x2x2 i anchored = false, więc od razu spada.\n\n"
+     "Nowy Part ma rozmiar 2x2x2 i anchored = false, więc od razu spada.\n"
+     "Light z lightType = \"spot\" od razu świeci w dół.\n\n"
+     "scene.create(\"Light\", { parent = self, color = color(1, 0.6, 0.3), brightness = 8, range = 20 })\n\n"
      "scene.create(\"Part\", {\n    position = self.position + vec3(0, 10, 0),\n    color = color.hsv(200, 0.8, 1),\n"
      "    shape = \"sphere\",\n    attrs = { punkty = 10 },\n})"},
     {"scene", "raycast", K::Function, "", "RayHit",
@@ -128,7 +130,16 @@ const ApiEntry kEntries[] = {
      "Własne dane obiektu, zapisywane w scenie i edytowalne we Właściwościach (sekcja Atrybuty).",
      "Wartości: number, boolean, string, vec3, color. Przypisanie nil usuwa atrybut.\n\n"
      "self.attrs.hp = (self.attrs.hp or 100) - 10\nfor k, v in pairs(self.attrs) do log.info(k, v) end"},
-    {"Object", "color", K::Field, "color", "", "obj.color: color", "Kolor Partu (przyjmuje też tekst \"#rrggbb\").", ""},
+    {"Object", "color", K::Field, "color", "", "obj.color: color", "Kolor Partu albo światła (przyjmuje też tekst \"#rrggbb\").", ""},
+    {"Object", "brightness", K::Field, "number", "", "light.brightness: number",
+     "Światło: jasność (1 m od lampy jasność 1 = pełne słońce). Duże wartości dają poświatę (bloom).",
+     "-- migotanie płomienia\nscene.on(\"update\", function()\n    self.brightness = 6 + math.sin(time.now * 13) * 0.8\nend)"},
+    {"Object", "range", K::Field, "number", "", "light.range: number",
+     "Światło: zasięg w metrach - dalej światło gaśnie do zera. Mniejszy zasięg = szybciej.", ""},
+    {"Object", "angle", K::Field, "number", "", "light.angle: number",
+     "Reflektor: pełny kąt stożka w stopniach (1-179). Świeci wzdłuż osi -Z obiektu (obj.rotation).", ""},
+    {"Object", "lightType", K::Field, "string", "", "light.lightType: string",
+     "Rodzaj światła: \"point\" (we wszystkie strony) albo \"spot\" (reflektor).", ""},
     {"Object", "shape", K::Field, "string", "", "obj.shape: string",
      "Kształt Partu: \"block\", \"sphere\", \"cylinder\", \"wedge\", \"plane\".", ""},
     {"Object", "anchored", K::Field, "boolean", "", "obj.anchored: boolean",
@@ -140,7 +151,8 @@ const ApiEntry kEntries[] = {
      "Prędkość obrotowa (rad/s, wokół osi wektora).", ""},
     {"Object", "mass", K::Field, "number", "", "obj.mass: number",
      "Masa w kg (tylko odczyt; 0 dla zakotwiczonych i przed pierwszą klatką fizyki).", ""},
-    {"Object", "enabled", K::Field, "boolean", "", "script.enabled: boolean", "Skrypt: czy uruchamia się przy starcie gry.", ""},
+    {"Object", "enabled", K::Field, "boolean", "", "obj.enabled: boolean",
+     "Skrypt: czy uruchamia się przy starcie gry. Światło: czy świeci.", "lampa.enabled = not lampa.enabled"},
     {"Object", "material", K::Field, "Object", "", "part.material: Object?",
      "Part: materiał z własnym shaderem (obiekt klasy Material) albo nil = wygląd domyślny.",
      "local lawa = scene.find(\"Materialy/Lawa\")\nself.material = lawa\n\n-- powrót do zwykłego koloru\nself.material = nil"},
@@ -173,7 +185,7 @@ const ApiEntry kEntries[] = {
     {"Object", "children", K::Method, "", "Object[]", "obj:children() -> Object[]", "Bezpośrednie dzieci.", ""},
     {"Object", "descendants", K::Method, "", "Object[]", "obj:descendants() -> Object[]", "Wszyscy potomkowie (w głąb).", ""},
     {"Object", "isA", K::Method, "", "boolean", "obj:isA(class: string) -> boolean",
-     "Czy obiekt jest danej klasy: \"Part\", \"Folder\", \"Script\", \"Material\" albo \"Object\" (każdy).", ""},
+     "Czy obiekt jest danej klasy: \"Part\", \"Folder\", \"Script\", \"Material\", \"Light\" albo \"Object\" (każdy).", ""},
     {"Object", "isDescendantOf", K::Method, "", "boolean", "obj:isDescendantOf(ancestor: Object) -> boolean",
      "Czy obiekt leży (pośrednio) w podanym.", ""},
     {"Object", "translate", K::Method, "", "", "obj:translate(offset: vec3)", "Przesuwa obiekt w świecie.", ""},
@@ -340,7 +352,7 @@ const ApiEntry kEntries[] = {
 const ApiType kTypes[] = {
     {"", "Globalne", "Zmienne i funkcje dostępne w każdym skrypcie."},
     {"scene", "scene", "Scena: wyszukiwanie, tworzenie obiektów, raycast, zdarzenie update, grawitacja."},
-    {"Object", "Obiekt (Part, Folder, Script, Material)",
+    {"Object", "Obiekt (Part, Folder, Script, Material, Light)",
      "Uchwyt do obiektu sceny. Po :destroy() pola alive i id dalej działają, pozostałe zgłaszają błąd."},
     {"Player", "player", "Postać gracza (tylko tryb Graj). Domyślne ustawienia: Eksplorator -> Player."},
     {"input", "input", "Klawiatura i mysz. Gdy kursor jest w polu tekstowym, gra nie dostaje klawiszy."},
@@ -785,8 +797,9 @@ Completion completeAt(std::string_view text, std::size_t cursor, bool explicitRe
                 add("Part", nullptr);
                 add("Folder", nullptr);
                 add("Material", nullptr);
+                add("Light", nullptr);
             } else if (apiId(fn) == "Object:isA" && call->argument == 0) {
-                for (std::string_view k : {"Part", "Folder", "Script", "Material", "Object"}) add(k, nullptr);
+                for (std::string_view k : {"Part", "Folder", "Script", "Material", "Light", "Object"}) add(k, nullptr);
             } else if (apiId(fn) == "color.hex" && typed.empty()) {
                 add("#", nullptr);
             }

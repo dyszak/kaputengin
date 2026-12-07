@@ -22,6 +22,7 @@ struct GraphicsPipelineDesc {
     bool depthWrite = true;
     VkCompareOp depthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL; // reverse-Z
     bool alphaBlend = false; // przezroczystosc: src * a + dst * (1 - a)
+    bool additiveBlend = false; // dodawanie: src + dst (np. bloom)
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT; // MSAA - musi pasowac do przebiegu (Renderer::sampleCount)
     float depthBiasConstant = 0.0f; // != 0 albo slope != 0 wlacza depth bias (cienie)
     float depthBiasSlope = 0.0f;

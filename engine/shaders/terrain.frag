@@ -60,5 +60,5 @@ void main() {
         roughness = mix(0.95, 0.55, smoothstep(170.0, 230.0, vHeight)); // snieg lekko blyszczy
     }
 
-    outColor = vec4(applyFog(shade(c, n, vPos, roughness, 0.0), vPos), 1.0);
+    outColor = kaputOutput(applyFog(shade(c, n, vPos, roughness, 0.0), vPos), 1.0);
 }

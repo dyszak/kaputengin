@@ -1,0 +1,68 @@
+#pragma once
+
+// Ustawienia jakosci grafiki (skalowalnosc, jak "Scalability" w UE): zaleza od sprzetu i gracza, nie od sceny.
+// Scena opisuje wyglad (LightingSettings, PostProcessSettings), te ustawienia - ile pracy wolno wydac na GPU.
+// Bez Vulkan - uzywane takze w testach.
+
+#include <algorithm>
+#include <cstdint>
+
+namespace kaput {
+
+enum class GraphicsQuality { Low, Medium, High, Epic, Custom };
+
+struct GraphicsSettings {
+    GraphicsQuality quality = GraphicsQuality::High;
+    int msaa = 4;                       // probki MSAA sceny (1 = wylaczone)
+    float renderScale = 1.0f;           // rozdzielczosc sceny wzgledem okna (0.5 - 2.0); UI zawsze w pelnej
+    std::uint32_t shadowMapSize = 2048; // rozdzielczosc jednej kaskady cieni
+    float shadowDistanceScale = 1.0f;   // mnoznik zasiegu cieni ze sceny
+    bool bloom = true;                  // poswiata jasnych miejsc
+    int maxLights = 512;                // swiatla punktowe/reflektory w klatce (najblizsze kamerze)
+
+    friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
+};
+
+inline const char* qualityName(GraphicsQuality q) {
+    switch (q) {
+    case GraphicsQuality::Low: return "Niska";
+    case GraphicsQuality::Medium: return "Średnia";
+    case GraphicsQuality::High: return "Wysoka";
+    case GraphicsQuality::Epic: return "Epicka";
+    default: return "Własna";
+    }
+}
+
+inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
+    GraphicsSettings s;
+    s.quality = q;
+    switch (q) {
+    case GraphicsQuality::Low:
+        s = {q, 1, 0.75f, 1024, 0.5f, false, 64};
+        break;
+    case GraphicsQuality::Medium:
+        s = {q, 2, 1.0f, 1024, 0.75f, true, 128};
+        break;
+    case GraphicsQuality::High:
+        s = {q, 4, 1.0f, 2048, 1.0f, true, 512};
+        break;
+    case GraphicsQuality::Epic:
+        s = {q, 8, 1.0f, 4096, 1.5f, true, 1024};
+        break;
+    default:
+        break;
+    }
+    return s;
+}
+
+// Wartosci w dozwolonych granicach (np. po wczytaniu z pliku).
+inline GraphicsSettings sanitized(GraphicsSettings s) {
+    s.msaa = std::clamp(s.msaa, 1, 8);
+    s.renderScale = std::clamp(s.renderScale, 0.25f, 2.0f);
+    s.shadowMapSize = std::clamp<std::uint32_t>(s.shadowMapSize, 256, 8192);
+    s.shadowDistanceScale = std::clamp(s.shadowDistanceScale, 0.1f, 4.0f);
+    s.maxLights = std::clamp(s.maxLights, 0, 4096);
+    return s;
+}
+
+} // namespace kaput

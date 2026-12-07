@@ -1,6 +1,10 @@
 #include "panels/Panels.h"
 
 #include <kaput/Engine.h>
+#include <kaput/core/Log.h>
+
+#include <cmath>
+#include <string>
 
 #include <cstring>
 #include <imgui.h>
@@ -92,12 +96,57 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
         ImGui::Separator();
         ImGui::MenuItem("Statystyki", nullptr, &ctx.showStats);
         ImGui::MenuItem("Siatka (wireframe)", "F1", &ctx.wireframe);
-        if (ImGui::BeginMenu("Antyaliasing (MSAA)")) {
+        if (ImGui::BeginMenu("Grafika")) {
+            // Skalowalnosc (jak Scalability w UE): presety i pojedyncze opcje; ustawienia komputera, nie sceny.
             Renderer& r = ctx.engine->renderer();
-            for (int samples : {1, 2, 4, 8}) {
-                const std::string label = samples == 1 ? std::string("Wyłączony") : std::to_string(samples) + "x";
-                if (ImGui::MenuItem(label.c_str(), nullptr, r.msaa() == samples, samples <= r.maxMsaa()))
-                    ctx.engine->setMsaa(samples);
+            GraphicsSettings g = ctx.engine->graphics();
+            bool changed = false;
+            ImGui::TextDisabled("Jakość: %s", qualityName(g.quality));
+            for (GraphicsQuality q : {GraphicsQuality::Low, GraphicsQuality::Medium, GraphicsQuality::High, GraphicsQuality::Epic}) {
+                if (ImGui::MenuItem(qualityName(q), nullptr, g.quality == q)) {
+                    g = graphicsPreset(q);
+                    changed = true;
+                }
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Epicka: MSAA 8x, mapa cieni 4096, dalsze cienie, do 1024 świateł.");
+            ImGui::Separator();
+            GraphicsSettings custom = g;
+            if (ImGui::BeginMenu("Antyaliasing (MSAA)")) {
+                for (int samples : {1, 2, 4, 8}) {
+                    const std::string label = samples == 1 ? std::string("Wyłączony") : std::to_string(samples) + "x";
+                    if (ImGui::MenuItem(label.c_str(), nullptr, r.msaa() == samples, samples <= r.maxMsaa())) {
+                        custom.msaa = samples;
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Rozdzielczość sceny")) {
+                for (float scale : {0.5f, 0.75f, 1.0f, 1.5f, 2.0f}) {
+                    const std::string label = std::to_string(static_cast<int>(scale * 100.0f)) + "%";
+                    if (ImGui::MenuItem(label.c_str(), nullptr, std::abs(g.renderScale - scale) < 0.01f)) custom.renderScale = scale;
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Mniej niż 100%% = szybciej (obraz skalowany), więcej = ostrzej (supersampling).\nInterfejs zawsze w pełnej rozdzielczości.");
+            if (ImGui::BeginMenu("Mapa cieni")) {
+                for (std::uint32_t size : {1024u, 2048u, 4096u}) {
+                    const std::string label = std::to_string(size) + " px";
+                    if (ImGui::MenuItem(label.c_str(), nullptr, g.shadowMapSize == size)) custom.shadowMapSize = size;
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::MenuItem("Bloom (poświata)", nullptr, &custom.bloom);
+            if (!(custom == g)) {
+                custom.quality = GraphicsQuality::Custom;
+                g = custom;
+                changed = true;
+            }
+            if (changed) {
+                ctx.engine->setGraphics(g);
+                log::info("Grafika: {} (MSAA {}x, skala {:.0f}%, cienie {} px)", qualityName(g.quality), g.msaa,
+                          g.renderScale * 100.0f, g.shadowMapSize);
             }
             ImGui::EndMenu();
         }

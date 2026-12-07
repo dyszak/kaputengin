@@ -40,17 +40,33 @@ Renderer::endFrame                    submit + present
 - **Ujemna wysokość viewportu**: oś Y w górę jak w OpenGL, macierze GLM bez dodatkowego odwracania
   (`GLM_FORCE_DEPTH_ZERO_TO_ONE`).
 - **Uniformy klatki** (`FrameUniforms`, set 0 / binding 0): `viewProj`, pozycja kamery, kierunek słońca + ambient,
-  kolor nieba + gęstość mgły, czas, floating origin, macierze i granice kaskad cieni. Set 0 / binding 1: mapa cieni
-  (`sampler2DArrayShadow`). Wspólny kod (oświetlenie PBR `shade`, cienie `shadowFactor`, niebo `skyColor`, mgła):
+  kolor nieba + gęstość mgły, czas, floating origin, macierze i granice kaskad cieni, rozmiar obrazu sceny, siatka
+  klastrów świateł. Set 0 / binding 1: mapa cieni (`sampler2DArrayShadow`), binding 2–4: światła (zob. niżej). Wspólny kod (oświetlenie PBR `shade`, cienie `shadowFactor`, niebo `skyColor`, mgła):
   `engine/shaders/common/frame.glsl`.
 - **Push constants** dla danych per obiekt: chunk terenu (48 B: offset, współrzędne tekstur, warstwy),
   macierz modelu + kolor Partu (80 B; w przebiegu cieni `color.x` = kaskada).
 - **Przebiegi klatki**: `beginFrame` → [`beginShadowPass(k)` … `endShadowPass` dla 4 kaskad] → `beginMainPass`
-  (scena; przy MSAA rysujemy do obrazu wielopróbkowego rozwiązywanego do swapchaina) → `beginOverlayPass`
-  (UI: swapchain, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam (np. `endFrame` wyczyści ekran).
-- **MSAA** (`RendererDesc::msaa`, `Engine::setMsaa`, w edytorze Widok → Antyaliasing): zmiana w trakcie działania
-  odtwarza obrazy docelowe; renderery porównują `Renderer::sampleCount()` z liczbą próbek swoich pipeline'ów i same
-  je przebudowują (także pipeline'y materiałów).
+  (scena do obrazu **HDR** `kSceneColorFormat` = RGBA16F w rozdzielczości `sceneExtent` = okno × `renderScale`;
+  przy MSAA obraz wielopróbkowy rozwiązywany do HDR) → `beginOverlayPass` (najpierw postprocess, potem przebieg
+  swapchaina: kompozycja + UI, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam.
+- **HDR i postprocess** (`render/PostProcess`): shadery sceny piszą kolor przez `kaputOutput` (liniowy, może
+  przekraczać 1). Potem: łańcuch bloom w dół (filtr 13 próbek, średnia Karisa na pierwszym kroku, do 8 mipów,
+  B10G11R11), **automatyczna ekspozycja** (compute: średnia logarytmiczna jasności, płynna adaptacja, bufor 16 B),
+  bloom w górę (filtr namiotowy, mieszanie addytywne), a w przebiegu swapchaina `composite.frag`: ekspozycja,
+  temperatura barwowa, **ACES**, gamma, nasycenie, kontrast, winieta, dithering. Parametry ze sceny
+  (`SceneSettings::post`, `PostProcessSettings`) przez `Renderer::setPostProcess`.
+- **Światła punktowe i reflektory – clustered forward**: `SceneRenderer::gatherLights` odrzuca światła poza
+  frustum, wybiera `maxLights` najbliższych, a `math/LightClusters` (w `kaput_core`, testowane) przypisuje je do
+  siatki 16×9×24 klastrów (kafle ekranu × logarytmiczne plastry głębi). Set 0 / binding 2 = SSBO `GpuLight[]`
+  (48 B, do 4096), binding 3 = klaster → (offset, liczba), binding 4 = lista indeksów. Bufory na klatkę w locie,
+  zmapowane na stałe. W shaderze `kaputPointLights` czyta tylko lampy z klastra piksela (spadek jak w UE:
+  `saturate(1 - (d/r)^4)^2 / (d^2 + 1)`, stożek reflektora przez `smoothstep`).
+- **Skalowalność** (`render/GraphicsSettings.h`, bez Vulkan): presety Niska/Średnia/Wysoka/Epicka + Własna –
+  MSAA, `renderScale`, rozmiar mapy cieni, mnożnik zasięgu cieni, bloom, limit świateł. To ustawienia sprzętu
+  i gracza, nie sceny. `Engine::setGraphics` / `RendererDesc::graphics`, w edytorze Widok → Grafika; zmiana
+  działa od następnej klatki (obrazy docelowe i mapa cieni są odtwarzane, renderery porównują
+  `Renderer::sampleCount()` ze swoimi pipeline'ami i same je przebudowują, także pipeline'y materiałów).
+  Nowa technika graficzna = nowe pole tutaj + wartości w presetach, żeby słabszy sprzęt mógł ją wyłączyć.
 - **Upload przez staging**: `Renderer::createBuffer(…, data)` nagrywa kopię na początku następnej klatki.
 - **Opóźnione niszczenie**: `destroyBuffer` / `deferDestroy` zwalniają zasób dopiero, gdy GPU skończy klatki,
   które mogły go używać. Nigdy nie niszcz zasobów GPU bezpośrednio.
@@ -63,7 +79,8 @@ Renderery wysokiego poziomu:
 | `MeshRenderer` | jedna siatka na prymityw (współdzielona), materiały (kompilacja w tle, pipeline'y, UBO parametrów); klatka: `prepare` → `renderShadow` → `renderOpaque` → `renderTransparent` (+ obrys zaznaczenia) |
 | `EnvironmentRenderer` | niebo (trójkąt na cały ekran na głębokości 0) i woda morska (siatka wokół kamery, fale, odbicie nieba) |
 | `TextureCache` | obrazy z plików (wspólne dla materiałów i terenu), wczytywanie w tle, hot reload |
-| `SceneRenderer` | spina wszystko: kaskady cieni, przebiegi, teren + Party + niebo + woda, floating origin; tego używają gra i edytor |
+| `SceneRenderer` | spina wszystko: kaskady cieni, światła (klastry), przebiegi, teren + Party + niebo + woda, parametry postprocessu, floating origin; tego używają gra i edytor |
+| `PostProcess` | (w `Renderer`) bloom, automatyczna ekspozycja, tonemapping ACES i korekcja barw z obrazu HDR do swapchaina |
 
 Kolejność rysowania w głównym przebiegu: teren → nieprzezroczyste Party → niebo (tylko tam, gdzie głębia = 0) →
 woda (przezroczysta) → przezroczyste Party od najdalszych → obrys zaznaczenia.
@@ -98,8 +115,10 @@ Scena (`scene::Scene`) to rejestr **EnTT** plus drzewo hierarchii. Model jest wz
 | `TransformComponent` | pozycja (double), obrót (dquat), skala = rozmiar w metrach; lokalnie względem rodzica |
 | `HierarchyComponent` | rodzic + uporządkowana lista dzieci |
 | `PartComponent` | widoczny kształt (Block/Sphere/Cylinder/Wedge/Plane) i kolor; encja bez Partu = Folder |
+| `LightComponent` | światło (klasa Light): punktowe albo reflektor (świeci wzdłuż −Z obiektu), kolor, jasność, zasięg, kąt |
 
-Ustawienia sceny (`SceneSettings`): Lighting, Terrain i ostatnia pozycja kamery edytora.
+Ustawienia sceny (`SceneSettings`): Lighting, Terrain, Physics, Player, `post` (ekspozycja i efekty) i ostatnia
+pozycja kamery edytora.
 
 `scene::Entity` to lekki uchwyt (handle + wskaźnik na scenę). **Trwale przechowuj `UUID`, nie `Entity`** –
 uchwyty tracą ważność po usunięciu encji lub wczytaniu sceny (np. przy cofaniu w edytorze).

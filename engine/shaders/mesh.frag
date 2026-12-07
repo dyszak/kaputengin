@@ -14,8 +14,8 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     if (pc.color.a > 1.5) {
-        outColor = vec4(pc.color.rgb, 1.0);
+        outColor = kaputOutput(pc.color.rgb, 1.0); // obrys zaznaczenia
         return;
     }
-    outColor = vec4(applyFog(shade(pc.color.rgb, vNormal, vPos, 0.8, 0.0), vPos), 1.0);
+    outColor = kaputOutput(applyFog(shade(pc.color.rgb, vNormal, vPos, 0.8, 0.0), vPos), 1.0);
 }

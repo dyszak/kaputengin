@@ -52,5 +52,5 @@ void main() {
 
     vec3 c = mix(deep, reflection, fresnel) + sun * spec;
     float alpha = clamp(mix(pc.color.a, 1.0, fresnel) + spec, 0.0, 1.0);
-    outColor = vec4(applyFog(toGamma(c), vPos), alpha);
+    outColor = kaputOutput(applyFog(toGamma(c), vPos), alpha);
 }

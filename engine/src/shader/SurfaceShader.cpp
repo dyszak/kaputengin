@@ -524,10 +524,10 @@ std::string generateSurfaceShader(std::string_view source, const SurfaceInfo& in
         if (info.hasSurface) out += "    surface(s);\n";
         if (info.hasFragment) {
             out += "    vec4 result = fragment(s);\n"
-                   "    outColor = vec4(result.rgb, clamp(result.a, 0.0, 1.0));\n";
+                   "    outColor = kaputOutput(result.rgb, clamp(result.a, 0.0, 1.0));\n";
         } else {
             out += "    vec3 c = shade(s.albedo, s.normal, vPos, s.roughness, s.metallic) + s.emissive;\n"
-                   "    outColor = vec4(applyFog(c, vPos), clamp(s.alpha, 0.0, 1.0));\n";
+                   "    outColor = kaputOutput(applyFog(c, vPos), clamp(s.alpha, 0.0, 1.0));\n";
         }
         out += "}\n";
     }

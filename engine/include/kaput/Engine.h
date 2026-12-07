@@ -37,7 +37,7 @@ struct EngineConfig {
     WindowDesc window;
     unsigned workerThreads = 0; // 0 = automatycznie
     bool enableImGui = false;
-    int msaa = 4; // antyaliasing sceny (1 = wylaczony), zmiana w trakcie: Engine::setMsaa
+    GraphicsSettings graphics; // jakosc grafiki (presety: graphicsPreset), zmiana w trakcie: Engine::setGraphics
     ImGuiLayerDesc imgui;
 #ifdef NDEBUG
     bool enableValidation = false;
@@ -63,10 +63,18 @@ public:
     [[nodiscard]] JobSystem& jobs() { return *m_jobs; }
     [[nodiscard]] Renderer& renderer() { return *m_renderer; }
     [[nodiscard]] ImGuiLayer* imgui() { return m_imgui.get(); } // nullptr, gdy UI wylaczone
-    // Antyaliasing MSAA sceny (1, 2, 4, 8) - od nastepnej klatki, zostaje tez po odtworzeniu renderera.
+    // Jakosc grafiki - od nastepnej klatki, zostaje tez po odtworzeniu renderera (utrata GPU).
+    void setGraphics(const GraphicsSettings& settings) {
+        m_rendererDesc.graphics = sanitized(settings);
+        m_renderer->setGraphics(m_rendererDesc.graphics);
+    }
+    [[nodiscard]] const GraphicsSettings& graphics() const { return m_rendererDesc.graphics; }
+    // Antyaliasing MSAA sceny (1, 2, 4, 8) - skrot do setGraphics (jakosc staje sie "Wlasna").
     void setMsaa(int samples) {
-        m_rendererDesc.msaa = samples;
-        m_renderer->setMsaa(samples);
+        GraphicsSettings g = m_rendererDesc.graphics;
+        g.msaa = samples;
+        g.quality = GraphicsQuality::Custom;
+        setGraphics(g);
     }
 
     [[nodiscard]] double time() const { return m_time; }

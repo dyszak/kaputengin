@@ -110,7 +110,7 @@ void MeshRenderer::createPipelines() {
     desc.layout = m_layout;
     desc.bindings = kBindings;
     desc.attributes = kAttributes;
-    desc.colorFormat = m_renderer.colorFormat();
+    desc.colorFormat = m_renderer.sceneColorFormat();
     desc.depthFormat = m_renderer.depthFormat();
     desc.samples = m_samples;
     m_pipeline = vk::createGraphicsPipeline(dev, desc);
@@ -211,7 +211,7 @@ void MeshRenderer::buildPipeline(GpuMaterial& m) {
     desc.layout = m_layout;
     desc.bindings = kBindings;
     desc.attributes = kAttributes;
-    desc.colorFormat = m_renderer.colorFormat();
+    desc.colorFormat = m_renderer.sceneColorFormat();
     desc.depthFormat = m_renderer.depthFormat();
     desc.samples = m_renderer.sampleCount();
     desc.cullMode = m.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;

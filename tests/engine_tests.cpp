@@ -4,6 +4,8 @@
 #include <kaput/core/Log.h>
 #include <kaput/geometry/Primitives.h>
 #include <kaput/math/Frustum.h>
+#include <kaput/math/LightClusters.h>
+#include <kaput/render/GraphicsSettings.h>
 #include <kaput/math/ShadowCascades.h>
 #include <kaput/math/Ray.h>
 #include <kaput/physics/PhysicsWorld.h>
@@ -654,7 +656,8 @@ void apiDocs() {
     const std::unordered_set<std::string_view> skipOwners = {"Player", "Contact", "RayHit", "glsl", "Surface", "Vertex", "frame"};
     const std::unordered_set<std::string> mayBeNil = {"self", "script", "player", "Object.parent", "Object.enabled",
                                                       "Object.material", "Object.source", "Object.transparent",
-                                                      "Object.doubleSided"};
+                                                      "Object.doubleSided", "Object.brightness", "Object.range",
+                                                      "Object.angle", "Object.lightType"};
     std::unordered_map<std::string, std::string> documented; // owner -> lista nazw w Lua
     for (const scripting::ApiEntry& e : scripting::apiEntries()) {
         CHECK(!e.signature.empty() && !e.summary.empty());
@@ -1186,6 +1189,105 @@ void graphics() {
     CHECK(legacy.ok());
 }
 
+void lights() {
+    // Klastry: kazdy punkt w zasiegu swiatla trafia do klastra, ktory zna to swiatlo.
+    const glm::vec3 eye(0.0f, 2.0f, 0.0f);
+    const glm::vec3 fwd = glm::normalize(glm::vec3(0.2f, -0.1f, -1.0f));
+    const glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(70.0f), 16.0f / 9.0f, 0.1f, 1000.0f);
+    const glm::mat4 viewProj = proj * glm::lookAt(eye, eye + fwd, glm::vec3(0.0f, 1.0f, 0.0f));
+    std::vector<glm::vec4> spheres;
+    for (int i = 0; i < 200; ++i) {
+        const float a = static_cast<float>(i) * 0.37f;
+        spheres.emplace_back(std::sin(a) * (5.0f + i), 1.0f + std::fmod(a, 3.0f), -3.0f - static_cast<float>(i) * 1.5f,
+                             2.0f + std::fmod(a * 7.0f, 10.0f));
+    }
+    spheres.emplace_back(eye.x, eye.y, eye.z, 5.0f);            // kamera w srodku swiatla
+    spheres.emplace_back(0.0f, 0.0f, 50.0f, 5.0f);              // za kamera - pominiete
+    LightClusterDesc desc;
+    desc.viewProj = viewProj;
+    desc.cameraPos = eye;
+    desc.forward = fwd;
+    desc.nearPlane = 0.1f;
+    desc.farPlane = 1000.0f;
+    LightClusterGrid grid;
+    buildLightClusters(desc, spheres, grid);
+    CHECK(grid.cells.size() == 16u * 9u * 24u && grid.dropped == 0 && !grid.indices.empty());
+    int tested = 0, missing = 0;
+    for (std::size_t i = 0; i < spheres.size(); ++i) {
+        const glm::vec3 c(spheres[i]);
+        for (int k = 0; k < 40; ++k) {
+            const glm::vec3 dir = glm::normalize(glm::vec3(std::sin(k * 1.7f), std::cos(k * 2.3f), std::sin(k * 0.9f + 1.0f)));
+            const glm::vec3 p = c + dir * spheres[i].w * (0.1f + 0.85f * static_cast<float>(k % 10) / 10.0f);
+            std::uint32_t cell = 0;
+            if (!grid.cellOf(viewProj, eye, fwd, p, cell) || glm::dot(p - eye, fwd) < desc.nearPlane) continue;
+            ++tested;
+            const glm::uvec2 range = grid.cells[cell];
+            bool found = false;
+            for (std::uint32_t j = 0; j < range.y; ++j) found |= grid.indices[range.x + j] == i;
+            if (!found) ++missing;
+        }
+    }
+    CHECK(tested > 1000 && missing == 0);
+    bool behindUsed = false;
+    for (std::uint32_t idx : grid.indices) behindUsed |= idx == spheres.size() - 1;
+    CHECK(!behindUsed);
+    desc.maxIndices = 10; // limit: nadmiar liczony, bez wychodzenia poza bufor
+    buildLightClusters(desc, spheres, grid);
+    CHECK(grid.indices.size() == 10 && grid.dropped > 0);
+
+    // Swiatla w scenie: zapis/odczyt, kopia, ustawienia efektow.
+    scene::Scene s;
+    scene::Entity lamp = s.createLight("Lampa", scene::LightType::Spot);
+    lamp.get<scene::LightComponent>().brightness = 12.0f;
+    lamp.get<scene::LightComponent>().angle = 30.0f;
+    CHECK(lamp.objectClass() == scene::ObjectClass::Light);
+    CHECK(glm::dot(glm::dvec3(-s.worldMatrix(lamp)[2]), glm::dvec3(0.0, -1.0, 0.0)) > 0.999); // reflektor w dol
+    CHECK(s.duplicate(lamp).get<scene::LightComponent>().angle == 30.0f);
+    s.settings().post.autoExposure = false;
+    s.settings().post.exposure = 1.5f;
+    s.settings().post.bloom = 2.0f;
+    const std::string json = scene::SceneSerializer::toJson(s);
+    scene::Scene loaded;
+    CHECK(scene::SceneSerializer::fromJson(loaded, json));
+    CHECK(scene::SceneSerializer::toJson(loaded) == json);
+    const scene::Entity l2 = loaded.findById(lamp.id());
+    CHECK(l2 && l2.has<scene::LightComponent>() && l2.get<scene::LightComponent>().type == scene::LightType::Spot &&
+          l2.get<scene::LightComponent>().brightness == 12.0f);
+    CHECK(!loaded.settings().post.autoExposure && loaded.settings().post.exposure == 1.5f && loaded.settings().post.bloom == 2.0f);
+
+    // Lua: tworzenie i pola swiatel.
+    scene::Scene ls;
+    scripting::ScriptEngine engine(ls);
+    CHECK(engine.run(R"lua(
+        local l = scene.create("Light", { lightType = "spot", brightness = 3, range = 9, angle = 40, color = color(1, 0, 0) })
+        assert(l:isA("Light") and l.class == "Light" and l.lightType == "spot")
+        assert(l.brightness == 3 and l.range == 9 and math.abs(l.angle - 40) < 1e-6 and l.color.r == 1)
+        assert(l.rotation.forward.y < -0.99)
+        l.enabled = false
+        assert(l.enabled == false)
+        l.lightType = "point"
+        assert(not pcall(function() l.lightType = "laser" end))
+        local p = scene.create("Part")
+        assert(not pcall(function() return p.brightness end))
+        _G.lamp = l
+    )lua"));
+    CHECK(engine.stats().errors == 0);
+
+    // Jakosc: presety rosna, granice pilnowane.
+    const GraphicsSettings low = graphicsPreset(GraphicsQuality::Low), epic = graphicsPreset(GraphicsQuality::Epic);
+    CHECK(low.msaa < epic.msaa && low.shadowMapSize < epic.shadowMapSize && low.maxLights < epic.maxLights && !low.bloom);
+    GraphicsSettings wild;
+    wild.renderScale = 9.0f;
+    wild.msaa = 64;
+    CHECK(sanitized(wild).renderScale == 2.0f && sanitized(wild).msaa == 8);
+
+    // Shadery uzytkownika ze swiatlami (shade liczy lampy) i swiecenie.
+    const shader::CompiledSurface lit = shader::compileSurfaceShader(
+        "void surface(inout Surface s) { s.emissive = vec3(4.0, 1.0, 0.2); }\n"
+        "vec3 extra(Surface s) { return kaputPointLights(s.position, s.normal, s.viewDir, s.albedo, 0.5, 0.0, vec3(0.04)); }\n");
+    CHECK(lit.ok());
+}
+
 int main() {
     log::setMinLevel(log::Level::Warn);
 
@@ -1203,6 +1305,7 @@ int main() {
         {"surfaceShader", surfaceShader},     {"materials", materials},
         {"shaderCompletion", shaderCompletion}, {"shaderFeatures", shaderFeatures},
         {"materialData", materialData},     {"graphics", graphics},
+        {"lights", lights},
     };
 
     for (const auto& t : tests) {

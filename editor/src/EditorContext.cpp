@@ -163,6 +163,19 @@ Entity EditorContext::insertPart(PrimitiveShape shape, Entity parent) {
     return e;
 }
 
+Entity EditorContext::insertLight(scene::LightType type, Entity parent) {
+    beginEdit();
+    Entity e = scene.createLight(type == scene::LightType::Spot ? "Reflektor" : "Lampa", type, parent);
+    if (!parent || !parent.has<scene::PartComponent>()) {
+        const glm::dmat4 world = glm::translate(glm::dmat4(1.0), spawnPosition() + glm::dvec3(0.0, 3.0, 0.0)) *
+                                 glm::mat4_cast(e.transform().rotation);
+        scene.setWorldMatrix(e, world);
+    }
+    select(e);
+    log::info("Wstawiono {}", e.name());
+    return e;
+}
+
 Entity EditorContext::insertFolder(Entity parent) {
     beginEdit();
     Entity e = scene.createEntity("Folder", parent);
@@ -699,6 +712,34 @@ void surface(inout Surface s) {
                               {0.95f, 0.8f, 0.45f});
         gold.get<scene::PartComponent>().material = metal.id();
     }
+
+    // Swiatla (obiekty Light): lampa w domku, latarnia ze swiecacym kloszem (s.emissive + bloom) i reflektor.
+    Entity glow = scene.createMaterial("Swiecenie", R"glsl(// Świecący materiał: kolor Partu jako światło własne (poświata = bloom).
+uniform float Intensity = 4.0; // siła świecenia (powyżej 1 - poświata)
+
+void surface(inout Surface s) {
+    s.emissive = s.albedo * Intensity;
+}
+)glsl", materials);
+    Entity houseLamp = scene.createLight("Lampa", scene::LightType::Point, house);
+    houseLamp.transform().position = {0.0, 6.0, 0.0};
+    houseLamp.get<scene::LightComponent>().range = 14.0f;
+    Entity post = scene.createEntity("Latarnia");
+    post.transform().position = base + glm::dvec3(8.0, 0.0, 12.0);
+    addPart("Slup", PrimitiveShape::Cylinder, post, {0.0, 2.75, 0.0}, {0.3, 5.5, 0.3}, {0.15f, 0.15f, 0.17f});
+    Entity shade = addPart("Klosz", PrimitiveShape::Sphere, post, {0.0, 5.8, 0.0}, glm::dvec3(0.7), {1.0f, 0.8f, 0.55f});
+    shade.get<scene::PartComponent>().material = glow.id();
+    Entity postLight = scene.createLight("Swiatlo", scene::LightType::Point, post);
+    postLight.transform().position = {0.0, 5.0, 0.0}; // pod kloszem - kula nie zaslania wlasnego swiatla
+    postLight.get<scene::LightComponent>().brightness = 8.0f;
+    postLight.get<scene::LightComponent>().range = 20.0f;
+    Entity spot = scene.createLight("Reflektor", scene::LightType::Spot, props);
+    spot.transform().position = {-7.0, 8.0, 6.0};
+    auto& spotLight = spot.get<scene::LightComponent>();
+    spotLight.color = {0.55f, 0.75f, 1.0f};
+    spotLight.brightness = 30.0f;
+    spotLight.range = 14.0f;
+    spotLight.angle = 40.0f;
 
     // Fizyka: tu pojawia sie gracz (Graj, F5), obok stos skrzyn (anchored = false) i przycisk z touch.
     addPart("SpawnLocation", PrimitiveShape::Block, {}, base + glm::dvec3(0.0, 0.5, 16.0), {6.0, 1.0, 6.0},

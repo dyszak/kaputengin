@@ -2,6 +2,7 @@
 
 #include "kaput/camera/FlyCamera.h"
 #include "kaput/core/JobSystem.h"
+#include "kaput/math/LightClusters.h"
 #include "kaput/render/EnvironmentRenderer.h"
 #include "kaput/render/MeshRenderer.h"
 #include "kaput/render/Renderer.h"
@@ -23,6 +24,8 @@ struct SceneRenderOptions {
 };
 
 struct SceneRenderStats {
+    std::uint32_t lights = 0;        // swiatla w klatce (po odrzuceniu i limicie jakosci)
+    std::uint32_t lightsDropped = 0; // wpisy klastrow pominiete przez limit
     TerrainRenderStats terrain;
     MeshRenderStats meshes;
     world::StreamingStats streaming;
@@ -60,6 +63,7 @@ public:
 
 private:
     void rebuildTerrain(const scene::TerrainSettings& settings);
+    void gatherLights(scene::Scene& scene, const FlyCamera& camera, const Frustum& frustum, FrameUniforms& uniforms);
 
     Renderer& m_renderer;
     JobSystem& m_jobs;
@@ -74,6 +78,9 @@ private:
     std::optional<scene::TerrainSettings> m_appliedTerrain;
 
     SceneRenderStats m_stats;
+    std::vector<GpuLight> m_lights;
+    std::vector<glm::vec4> m_lightSpheres;
+    LightClusterGrid m_clusters;
     std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
     double m_lastTime = 0.0;
 };

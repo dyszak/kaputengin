@@ -74,6 +74,62 @@ void pick(EditorContext& ctx) {
     else ctx.clearSelection();
 }
 
+// Ikony swiatel (sa niewidoczne w scenie): kolko z promieniami w kolorze swiatla, reflektor ze strzalka.
+// Zwraca swiatlo pod kursorem (do zaznaczania kliknieciem).
+Entity drawLightIcons(EditorContext& ctx, bool hovered) {
+    const ImGuiIO& io = ImGui::GetIO();
+    const float aspect = io.DisplaySize.x / std::max(io.DisplaySize.y, 1.0f);
+    const glm::mat4 viewProj = ctx.sceneRenderer->viewProj(ctx.camera, aspect);
+    const glm::dvec3 origin = ctx.sceneRenderer->origin().origin();
+    auto toScreen = [&](const glm::vec3& p, ImVec2& out) {
+        const glm::vec4 clip = viewProj * glm::vec4(p, 1.0f);
+        if (clip.w <= 0.05f) return false;
+        const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+        out = ImVec2((ndc.x * 0.5f + 0.5f) * io.DisplaySize.x, (0.5f - ndc.y * 0.5f) * io.DisplaySize.y);
+        return true;
+    };
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = ImGui::GetFontSize() * 0.45f;
+    Entity under;
+    float best = r * 1.8f;
+    auto view = ctx.scene.registry().view<scene::LightComponent>();
+    for (const entt::entity handle : view) {
+        const auto& light = view.get<scene::LightComponent>(handle);
+        const Entity e = ctx.scene.wrap(handle);
+        const glm::dmat4 world = ctx.scene.worldMatrix(e);
+        const glm::vec3 pos(glm::dvec3(world[3]) - origin);
+        ImVec2 c;
+        if (!toScreen(pos, c)) continue;
+        const bool selected = ctx.selection() == e;
+        const ImU32 col = light.enabled ? ImGui::ColorConvertFloat4ToU32(ImVec4(light.color.r, light.color.g, light.color.b, 1.0f))
+                                        : IM_COL32(120, 120, 120, 255);
+        dl->AddCircleFilled(c, r + 2.0f, IM_COL32(20, 20, 24, 170));
+        dl->AddCircleFilled(c, r * 0.55f, col);
+        for (int i = 0; i < 8; ++i) {
+            const float a = static_cast<float>(i) * 0.785398f;
+            const ImVec2 d(std::cos(a), std::sin(a));
+            dl->AddLine(ImVec2(c.x + d.x * r * 0.75f, c.y + d.y * r * 0.75f), ImVec2(c.x + d.x * r * 1.3f, c.y + d.y * r * 1.3f),
+                        col, 1.5f);
+        }
+        if (selected) dl->AddCircle(c, r * 1.7f, IM_COL32(80, 170, 255, 255), 0, 2.0f);
+        if (light.type == scene::LightType::Spot) {
+            const glm::dvec3 axis = -glm::dvec3(world[2]);
+            if (glm::length(axis) > 1e-9) {
+                ImVec2 tip;
+                const float len = std::min(light.range * 0.25f, 4.0f);
+                if (toScreen(pos + glm::vec3(glm::normalize(axis)) * len, tip)) dl->AddLine(c, tip, col, 2.0f);
+            }
+        }
+        const float dx = io.MousePos.x - c.x, dy = io.MousePos.y - c.y;
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        if (hovered && dist < best) {
+            best = dist;
+            under = e;
+        }
+    }
+    return under;
+}
+
 // Gra z postacia: WASD - ruch wzgledem kamery, Spacja - skok, PPM - obrot kamery, kolko - przyblizenie.
 void controlPlayer(EditorContext& ctx, const Input& input, const ViewportState& state, bool keyboardFree) {
     PlayerCamera& cam = ctx.playerCamera;
@@ -118,6 +174,7 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
         ImGui::Text("Chunki: %zu/%zu (rysowane %zu)", s.streaming.residentChunks, s.streaming.desiredChunks,
                     s.terrain.drawnChunks);
         ImGui::Text("Party: %zu/%zu", s.meshes.drawnParts, s.meshes.parts);
+        ImGui::Text("Światła: %u", s.lights);
         if (ctx.physics) {
             const auto& ps = ctx.physics->stats();
             ImGui::Text("Fizyka: %zu ciał (%zu ruchome, %zu aktywne), teren %zu, %.2f ms", ps.bodies,
@@ -156,6 +213,7 @@ void drawViewport(EditorContext& ctx, const ViewportRect& rect, ViewportState& s
                                             ImVec2(rect.x + rect.width - 1, rect.y + rect.height - 1),
                                             IM_COL32(240, 160, 40, 255), 0.0f, 0, 3.0f);
     }
+    const Entity lightUnderMouse = ctx.playing ? Entity{} : drawLightIcons(ctx, state.hovered);
     drawGizmo(ctx, state.hovered);
 
     // --- kamera: PPM = rozgladanie (jak w Roblox Studio), WASD gdy mysz nad widokiem ---
@@ -177,7 +235,8 @@ void drawViewport(EditorContext& ctx, const ViewportRect& rect, ViewportState& s
 
     // --- zaznaczanie kliknieciem ---
     if (state.hovered && !state.looking && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver()) {
-        pick(ctx);
+        if (lightUnderMouse) ctx.select(lightUnderMouse);
+        else pick(ctx);
     }
     if ((state.hovered || state.looking) && keyboardFree && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
         ctx.focusSelection();

@@ -127,7 +127,9 @@ const ApiEntry kShaderEntries[] = {
     {"Surface", "albedo", K::Field, "vec3", "", "s.albedo: vec3", "Kolor bazowy (na starcie: kolor Partu).", ""},
     {"Surface", "alpha", K::Field, "float", "", "s.alpha: float",
      "Krycie 0..1 - działa, gdy materiał jest przezroczysty (Właściwości / material.transparent).", ""},
-    {"Surface", "emissive", K::Field, "vec3", "", "s.emissive: vec3", "Światło własne dodawane po oświetleniu (świecenie).", ""},
+    {"Surface", "emissive", K::Field, "vec3", "", "s.emissive: vec3",
+     "Światło własne dodawane po oświetleniu (świecenie). Wartości > 1 dają poświatę (bloom) - obraz jest w HDR.",
+     "s.emissive = s.albedo * 4.0; // neon"},
     {"Surface", "normal", K::Field, "vec3", "", "s.normal: vec3", "Normalna w świecie (długość 1) - można ją zaburzać.", ""},
     {"Surface", "position", K::Field, "vec3", "", "s.position: vec3",
      "Pozycja względem floating origin (dokładna także daleko od środka świata).", ""},
@@ -169,8 +171,16 @@ const ApiEntry kShaderEntries[] = {
     {"frame", "cascadeTexel", K::Field, "vec4", "", "frame.cascadeTexel: vec4", "Rozmiar teksela mapy cieni w metrach (na kaskadę).", ""},
     {"frame", "shadowParams", K::Field, "vec4", "", "frame.shadowParams: vec4",
      "x = cienie włączone, y = 1 / rozmiar mapy, z = zasięg cieni (m), w = siła.", ""},
+    {"frame", "viewport", K::Field, "vec4", "", "frame.viewport: vec4",
+     "xy = rozmiar obrazu sceny w pikselach (okno x skala renderowania), zw = 1 / rozmiar.", ""},
+    {"frame", "clusterGrid", K::Field, "vec4", "", "frame.clusterGrid: vec4",
+     "Klastry świateł: xyz = liczba kafli X, Y i plastrów głębi, w = liczba świateł w klatce.", ""},
+    {"frame", "clusterDepth", K::Field, "vec4", "", "frame.clusterDepth: vec4",
+     "Plaster klastra = log(głębokość) * x + y; z = near, w = far (dalej lampy nie świecą).", ""},
+    {"frame", "cameraForward", K::Field, "vec4", "", "frame.cameraForward: vec4", "xyz = kierunek patrzenia kamery.", ""},
     {"frame", "shade", K::Function, "", "vec3", "vec3 shade(vec3 albedo, vec3 normal, vec3 position, float roughness, float metallic)",
-     "Pełne oświetlenie silnika (PBR): słońce z cieniem, światło nieba, odbicie nieba. Tego używa silnik po surface().",
+     "Pełne oświetlenie silnika (PBR): słońce z cieniem, lampy (obiekty Light), światło nieba, odbicie nieba. "
+     "Tego używa silnik po surface(). Wynik może przekraczać 1 (HDR).",
      "Przydatne w fragment(): własny efekt + normalne oświetlenie.\n\n"
      "vec4 fragment(Surface s) {\n    vec3 c = shade(s.albedo, s.normal, s.position, 0.3, 0.0);\n"
      "    return vec4(applyFog(c, s.position), 1.0);\n}"},
@@ -185,6 +195,17 @@ const ApiEntry kShaderEntries[] = {
      "Proste oświetlenie (2 argumenty, bez cieni - dla zgodności) albo z cieniami (3 argumenty = shade(..., 0.8, 0.0)).", ""},
     {"frame", "applyFog", K::Function, "", "vec3", "vec3 applyFog(vec3 color, vec3 position)",
      "Mgła zależna od odległości, w kolorze nieba w tym kierunku.", ""},
+    {"frame", "kaputPointLights", K::Function, "", "vec3",
+     "vec3 kaputPointLights(vec3 position, vec3 normal, vec3 viewDir, vec3 albedo, float roughness, float metallic, vec3 f0)",
+     "Światło lamp (punktowe i reflektory) w punkcie - liniowe (albedo też liniowe: toLinear). "
+     "Liczone tylko dla lamp z klastra piksela, więc setki świateł w scenie są w porządku.",
+     "vec3 lamps = kaputPointLights(s.position, s.normal, s.viewDir, toLinear(s.albedo), 0.5, 0.0, vec3(0.04));\n"
+     "s.emissive += toGamma(lamps) * 0.2; // np. dodatkowe podświetlenie"},
+    {"frame", "kaputBrdf", K::Function, "", "vec3", "vec3 kaputBrdf(vec3 n, vec3 v, vec3 l, vec3 albedo, float roughness, float metallic, vec3 f0)",
+     "BRDF silnika (GGX + Lambert) dla światła z kierunku l, razy cos - do własnych świateł (wartości liniowe).", ""},
+    {"frame", "kaputOutput", K::Function, "", "vec4", "vec4 kaputOutput(vec3 color, float alpha)",
+     "Zamiana koloru ekranowego na zapis do obrazu sceny (liniowy HDR). Szablon materiału robi to sam - "
+     "fragment() zwraca zwykły kolor, wartości > 1 świecą (bloom).", ""},
 };
 
 const ApiType kShaderTypes[] = {
@@ -257,7 +278,8 @@ const ApiEntry* resolveWord(std::string_view text, std::size_t begin, std::size_
         const std::string_view type = variableType(text, receiver);
         return type.empty() ? nullptr : findShaderMember(type, word);
     }
-    for (std::string_view f : {"applyLighting", "applyFog", "shade", "shadowFactor", "skyColor", "sunColor", "toLinear", "toGamma"})
+    for (std::string_view f : {"applyLighting", "applyFog", "shade", "shadowFactor", "skyColor", "sunColor", "toLinear", "toGamma",
+                               "kaputPointLights", "kaputBrdf", "kaputOutput"})
         if (word == f) return findShaderMember("frame", word == "toGamma" ? std::string_view("toLinear") : word);
     return findShaderMember("glsl", word);
 }

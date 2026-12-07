@@ -133,7 +133,8 @@ function Connection:off() end
 ---@field speed number predkosc uderzenia (m/s)
 ---@field terrain boolean
 
----@alias ObjectClass "Part"|"Folder"|"Script"|"Material"
+---@alias ObjectClass "Part"|"Folder"|"Script"|"Material"|"Light"
+---@alias LightType "point"|"spot"
 ---@alias Shape "block"|"sphere"|"cylinder"|"wedge"|"plane"
 ---@alias AttrValue number|boolean|string|vec3|color
 
@@ -149,14 +150,18 @@ function Connection:off() end
 ---@field localRotation quat
 ---@field size vec3
 ---@field attrs table<string, AttrValue> wlasne dane (zapisywane w scenie)
----@field color color Part
+---@field color color Part albo Light
 ---@field shape Shape Part
 ---@field anchored boolean Part
 ---@field collide boolean Part
 ---@field velocity vec3 Part, m/s
 ---@field angularVelocity vec3 Part, rad/s
 ---@field mass number Part, kg (tylko odczyt)
----@field enabled boolean Script
+---@field enabled boolean Script (uruchamiany) albo Light (swieci)
+---@field brightness number Light: jasnosc (1 m od lampy: 1 = pelne slonce)
+---@field range number Light: zasieg (m)
+---@field angle number Light (spot): pelny kat stozka w stopniach
+---@field lightType LightType Light: "point" albo "spot" (swieci wzdluz -Z obiektu)
 ---@field material Object? Part: material z wlasnym shaderem (nil = zwykle oswietlenie)
 ---@field source string Material: kod GLSL (docs/SHADERS.md)
 ---@field transparent boolean Material: mieszanie wg s.alpha
@@ -230,7 +235,7 @@ function scene.find(path) end
 function scene.findAll(name) end
 ---@return Object[]
 function scene.children() end
----@param class "Part"|"Folder"|"Material"
+---@param class "Part"|"Folder"|"Material"|"Light"
 ---@param props? table
 ---@return Object
 function scene.create(class, props) end

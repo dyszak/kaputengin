@@ -1,0 +1,60 @@
+#version 450
+// Automatyczna ekspozycja (adaptacja oka): srednia logarytmiczna jasnosci sceny z malego poziomu bloomu
+// (64x64 probek, srodek ekranu wazniejszy), plynne dochodzenie do celu w czasie.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene; // poziomy bloomu po zmniejszaniu (jeszcze bez dodawania)
+layout(set = 0, binding = 2) buffer Exposure {
+    float exposure;   // mnoznik stosowany przy tonemappingu
+    float avgLum;     // zmierzona jasnosc sceny
+    float target;
+    float pad;
+} ex;
+
+layout(push_constant) uniform Push {
+    vec4 a; // x = dt, y = auto (0/1), z = kompensacja (EV), w = poziom mip do pomiaru
+    vec4 b; // x = predkosc rozjasniania, y = predkosc przyciemniania, z = min mnoznika, w = max mnoznika
+} pc;
+
+shared float sLum[256];
+shared float sWeight[256];
+
+const float kBaseExposure = 1.46; // szarosc 18% po ACES zostaje 18%
+
+void main() {
+    uint id = gl_LocalInvocationIndex;
+    float sum = 0.0, wsum = 0.0;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            vec2 uv = (vec2(gl_LocalInvocationID.xy * 4u + uvec2(x, y)) + 0.5) / 64.0;
+            vec3 c = textureLod(scene, uv, pc.a.w).rgb;
+            float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float w = 1.0 - 0.6 * smoothstep(0.1, 0.7, length(uv - 0.5));
+            sum += log2(max(l, 1e-4)) * w;
+            wsum += w;
+        }
+    }
+    sLum[id] = sum;
+    sWeight[id] = wsum;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (id < s) {
+            sLum[id] += sLum[id + s];
+            sWeight[id] += sWeight[id + s];
+        }
+        barrier();
+    }
+    if (id == 0u) {
+        float avg = exp2(sLum[0] / max(sWeight[0], 1e-4));
+        float manual = kBaseExposure * exp2(pc.a.z);
+        float target = manual;
+        if (pc.a.y > 0.5) target = manual * clamp(0.18 / max(avg, 1e-4), pc.b.z, pc.b.w);
+        float current = ex.exposure;
+        if (!(current > 0.0) || isinf(current)) current = target;
+        float speed = target > current ? pc.b.x : pc.b.y;
+        float k = (pc.a.y > 0.5) ? 1.0 - exp(-pc.a.x * speed) : 1.0;
+        ex.exposure = mix(current, target, clamp(k, 0.0, 1.0));
+        ex.avgLum = avg;
+        ex.target = target;
+    }
+}

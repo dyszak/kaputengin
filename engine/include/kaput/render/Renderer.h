@@ -1,5 +1,7 @@
 #pragma once
 
+#include "kaput/render/GraphicsSettings.h"
+#include "kaput/render/PostProcess.h"
 #include "kaput/render/vk/Context.h"
 #include "kaput/render/vk/Swapchain.h"
 #include "kaput/render/vk/VkCommon.h"
@@ -10,11 +12,13 @@
 #include <functional>
 #include <glm/glm.hpp>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace kaput {
 
 class Window;
+struct LightClusterGrid;
 
 struct GpuBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -37,7 +41,8 @@ struct GpuTexture {
 // Dane biezacej klatki przekazywane do kodu rysujacego.
 struct FrameContext {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkExtent2D extent{};
+    VkExtent2D extent{};      // rozmiar okna (swapchain)
+    VkExtent2D sceneExtent{}; // rozmiar celu sceny (okno x skala renderowania)
     std::uint64_t frameNumber = 0;
 };
 
@@ -54,16 +59,28 @@ struct FrameUniforms {
     glm::vec4 cascadeSplits{0.0f}; // dalekie granice kaskad (odleglosc od kamery, m)
     glm::vec4 cascadeTexel{0.0f};  // rozmiar teksela mapy cieni w metrach (na kaskade)
     glm::vec4 shadowParams{0.0f};  // x = cienie wlaczone (0/1), y = 1 / rozmiar mapy, z = zasieg cieni (m), w = sila
+    // Swiatla punktowe i reflektory (klastry, math/LightClusters.h) - bufory w set 0, binding 2-4.
+    glm::vec4 viewport{0.0f};      // xy = rozmiar celu sceny (px), zw = 1 / rozmiar
+    glm::vec4 clusterGrid{0.0f};   // xyz = klastry (kafle X, Y, plastry glebi), w = liczba swiatel
+    glm::vec4 clusterDepth{0.0f};  // x = skala, y = przesuniecie plastra (log glebokosci), z = near, w = far
+    glm::vec4 cameraForward{0.0f}; // xyz = kierunek patrzenia kamery
     // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
     // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
-static_assert(sizeof(FrameUniforms) == 448, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+static_assert(sizeof(FrameUniforms) == 512, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+
+// Swiatlo punktowe / reflektor na GPU (std430, frame.glsl: KaputLight). Kolor liniowy, juz razy jasnosc.
+struct GpuLight {
+    glm::vec4 positionRange{0.0f};  // xyz = pozycja (przestrzen renderowania), w = zasieg (m)
+    glm::vec4 colorInner{0.0f};     // rgb = kolor * jasnosc, w = cos kata wewnetrznego (reflektor)
+    glm::vec4 directionOuter{0.0f, -1.0f, 0.0f, -2.0f}; // xyz = kierunek swiecenia, w = cos kata zewn. (< -1: punktowe)
+};
+static_assert(sizeof(GpuLight) == 48);
 
 struct RendererDesc {
     bool vsync = true;
     bool enableValidation = false;
-    int msaa = 4;                       // probki MSAA sceny (1 = wylaczone); UI rysowane bez MSAA
-    std::uint32_t shadowMapSize = 2048; // rozdzielczosc jednej kaskady cieni
+    GraphicsSettings graphics; // MSAA, skala renderowania, cienie, bloom... (zmiana w locie: setGraphics)
 };
 
 // Renderer Vulkan: zarzadza swapchainem, klatkami w locie (frames in flight),
@@ -73,13 +90,18 @@ struct RendererDesc {
 // Konwencje: viewport z ujemna wysokoscia (oś Y w gore jak w OpenGL),
 // glebia reverse-Z: czyszczona do 0, test GREATER_OR_EQUAL.
 //
-// Przebiegi klatki (dynamic rendering): [beginShadowPass(k)/endShadowPass x kaskady] -> beginMainPass (scena,
-// MSAA rozwiazywane do swapchaina) -> beginOverlayPass (UI na swapchainie, bez glebi i MSAA) -> endFrame.
+// Przebiegi klatki (dynamic rendering): [beginShadowPass(k)/endShadowPass x kaskady] -> beginMainPass (scena do
+// obrazu HDR RGBA16F w skali renderowania, MSAA rozwiazywane do niego) -> beginOverlayPass (postprocess: bloom,
+// ekspozycja, tonemapping do swapchaina; potem UI na swapchainie, bez glebi i MSAA) -> endFrame.
 // Kazdy krok jest opcjonalny: endFrame/beginOverlayPass same rozpoczna glowny przebieg (czyszczenie ekranu).
 class Renderer {
 public:
     static constexpr std::uint32_t kFramesInFlight = 2;
     static constexpr std::uint32_t kShadowCascades = 4;
+    static constexpr std::uint32_t kMaxLights = 4096;
+    static constexpr std::uint32_t kClusterTilesX = 16, kClusterTilesY = 9, kClusterSlices = 24;
+    static constexpr std::uint32_t kMaxLightIndices = 1u << 17;
+    static constexpr VkFormat kSceneColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
     Renderer(Window& window, const RendererDesc& desc);
     ~Renderer();
@@ -91,6 +113,7 @@ public:
     FrameContext* beginFrame();
     void endFrame();
 
+    // Kolor tla sceny (jak na ekranie - zamieniany na liniowy).
     void setClearColor(const glm::vec3& color) { m_clearColor = color; }
 
     // Przebiegi (zob. opis klasy). beginShadowPass ustawia viewport na cala mape cieni (Y bez odwracania).
@@ -99,9 +122,17 @@ public:
     void beginMainPass();
     void beginOverlayPass();
 
+    // Jakosc grafiki: zmiany (MSAA, skala, rozmiar mapy cieni) wchodza od nastepnej klatki.
+    void setGraphics(const GraphicsSettings& settings);
+    [[nodiscard]] const GraphicsSettings& graphics() const { return m_graphics; }
+    // Wyglad koncowego obrazu (ekspozycja, bloom, korekcja koloru) - co klatke ze sceny.
+    void setPostProcess(const PostProcessParams& params) { m_postParams = params; }
+    // Swiatla tej klatki i ich klastry (miedzy beginFrame i beginMainPass). Nadmiar ponad kMaxLights pomijany.
+    void setLights(std::span<const GpuLight> lights, const LightClusterGrid& clusters);
+
     // MSAA: 1, 2, 4, 8 (zaokraglane w dol do tego, co obsluguje GPU); zmiana od nastepnej klatki.
-    // Pipeline'y sceny musza miec desc.samples = sampleCount() - sprawdzaj samplesVersion().
-    void setMsaa(int samples) { m_requestedMsaa = samples; }
+    // Pipeline'y sceny musza miec desc.samples = sampleCount() (porownuj z zapamietana wartoscia).
+    void setMsaa(int samples);
     [[nodiscard]] int msaa() const { return static_cast<int>(m_samples); }
     [[nodiscard]] VkSampleCountFlagBits sampleCount() const { return m_samples; }
     [[nodiscard]] int maxMsaa() const;
@@ -136,7 +167,9 @@ public:
 
     [[nodiscard]] vk::Context& context() { return *m_context; }
     [[nodiscard]] VkDevice device() const { return m_context->device(); }
-    [[nodiscard]] VkFormat colorFormat() const { return m_swapchain->format(); }
+    [[nodiscard]] VkFormat colorFormat() const { return m_swapchain->format(); } // swapchain (UI)
+    [[nodiscard]] VkFormat sceneColorFormat() const { return kSceneColorFormat; } // pipeline'y sceny (HDR)
+    [[nodiscard]] VkExtent2D sceneExtent() const { return m_sceneExtent; }
     [[nodiscard]] VkFormat depthFormat() const { return m_depthFormat; }
     [[nodiscard]] std::uint32_t swapchainImageCount() const { return m_swapchain->imageCount(); }
 
@@ -149,6 +182,10 @@ private:
         GpuBuffer uniforms;            // FrameUniforms, stale zmapowany
         void* uniformsMapped = nullptr;
         VkDescriptorSet frameSet = VK_NULL_HANDLE;
+        GpuBuffer lights, clusters, lightIndices; // swiatla i klastry (stale zmapowane)
+        void* lightsMapped = nullptr;
+        void* clustersMapped = nullptr;
+        void* indicesMapped = nullptr;
     };
     struct PendingUpload {
         GpuBuffer staging;
@@ -167,6 +204,7 @@ private:
 
     void createFrames();
     void createShadowMap(std::uint32_t size);
+    void destroyShadowMap();
     void createSwapchainResources();
     void destroySwapchainResources();
     bool recreateSwapchain();
@@ -191,6 +229,16 @@ private:
     VkImage m_msaaImage = VK_NULL_HANDLE; // kolor MSAA (gdy m_samples > 1), rozwiazywany do swapchaina
     VmaAllocation m_msaaAllocation = nullptr;
     VkImageView m_msaaView = VK_NULL_HANDLE;
+    VkImage m_hdrImage = VK_NULL_HANDLE; // wynik sceny (liniowy HDR), wejscie postprocesu
+    VmaAllocation m_hdrAllocation = nullptr;
+    VkImageView m_hdrView = VK_NULL_HANDLE;
+    VkExtent2D m_sceneExtent{};
+    GraphicsSettings m_graphics;
+    float m_appliedScale = 1.0f;
+    std::unique_ptr<PostProcess> m_post;
+    PostProcessParams m_postParams;
+    double m_lastFrameTime = 0.0;
+    double m_frameDt = 0.0;
 
     // Mapa cieni: tablica glebi (warstwa = kaskada), miedzy klatkami w SHADER_READ_ONLY_OPTIMAL.
     VkFormat m_shadowFormat = VK_FORMAT_UNDEFINED;

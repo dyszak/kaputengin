@@ -73,6 +73,20 @@ struct MaterialComponent {
     bool doubleSided = false; // bez odrzucania tylnych scian
 };
 
+// Swiatlo (lampa): punktowe swieci we wszystkie strony, reflektor - stozkiem wzdluz osi -Z obiektu ("przod").
+// Pozycja i kierunek z transformacji - jako dziecko Partu swieci z jego srodka i obraca sie razem z nim.
+// Liczone na GPU w klastrach (math/LightClusters.h) - setki lamp w scenie sa w porzadku.
+enum class LightType { Point, Spot };
+
+struct LightComponent {
+    LightType type = LightType::Point;
+    glm::vec3 color{1.0f, 0.82f, 0.6f}; // jak na ekranie (cieple swiatlo zarowki)
+    float brightness = 5.0f;            // jasnosc (w 1 m od lampy: tyle co pelne slonce x jasnosc)
+    float range = 16.0f;                // zasieg w metrach - dalej swiatlo gasnie do zera
+    float angle = 60.0f;                // reflektor: pelny kat stozka w stopniach
+    bool enabled = true;
+};
+
 // Wlasne dane obiektu (w Lua: obj.attrs.hp = 100). Zapisywane w scenie i kopiowane przy duplikowaniu.
 struct AttributeColor {
     glm::vec3 rgb{1.0f};
@@ -85,6 +99,6 @@ struct AttributesComponent {
 };
 
 // Nazwa klasy jak w Roblox (Part / Script / Folder) - uzywana w edytorze i API Lua.
-enum class ObjectClass { Folder, Part, Script, Material };
+enum class ObjectClass { Folder, Part, Script, Material, Light };
 
 } // namespace kaput::scene

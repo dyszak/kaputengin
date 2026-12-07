@@ -366,6 +366,40 @@ void entityProperties(EditorContext& ctx, Entity e) {
         ImGui::EndTable();
     }
 
+    if (e.has<scene::LightComponent>() && ImGui::CollapsingHeader("Światło", ImGuiTreeNodeFlags_DefaultOpen) &&
+        beginTable("##light")) {
+        auto& light = e.get<scene::LightComponent>();
+        row("Włączone");
+        if (ImGui::Checkbox("##lightEnabled", &light.enabled)) ctx.dirty = true;
+        trackEdit(ctx);
+        row("Rodzaj");
+        int type = light.type == scene::LightType::Spot ? 1 : 0;
+        const char* types[] = {"Punktowe", "Reflektor"};
+        if (ImGui::Combo("##lightType", &type, types, 2)) {
+            ctx.beginEdit();
+            light.type = type == 1 ? scene::LightType::Spot : scene::LightType::Point;
+            ctx.dirty = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Reflektor świeci stożkiem wzdłuż osi -Z obiektu (obróć go narzędziem Obróć).");
+        row("Kolor");
+        ImGui::ColorEdit3("##lightColor", &light.color.x);
+        trackEdit(ctx);
+        row("Jasność");
+        ImGui::DragFloat("##brightness", &light.brightness, 0.05f, 0.0f, 1000.0f, "%.2f");
+        trackEdit(ctx);
+        row("Zasięg (m)");
+        ImGui::DragFloat("##range", &light.range, 0.1f, 0.1f, 500.0f, "%.1f");
+        trackEdit(ctx);
+        if (light.type == scene::LightType::Spot) {
+            row("Kąt (°)");
+            ImGui::SliderFloat("##angle", &light.angle, 1.0f, 179.0f, "%.0f");
+            trackEdit(ctx);
+        }
+        ImGui::EndTable();
+        ImGui::TextDisabled("Wstaw do Partu, żeby świeciło z jego środka.");
+    }
+
     if (e.has<scene::PartComponent>() && ImGui::CollapsingHeader("Wygląd", ImGuiTreeNodeFlags_DefaultOpen) &&
         beginTable("##part")) {
         auto& part = e.get<scene::PartComponent>();
@@ -515,6 +549,36 @@ void lightingProperties(EditorContext& ctx) {
     ImGui::SliderFloat("##shadowDistance", &l.shadowDistance, 20.0f, 2000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
     trackEdit(ctx);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dalej - więcej cieni, ale mniej ostre z bliska.");
+    ImGui::EndTable();
+
+    // Efekty koncowego obrazu (scena liczona w HDR): ekspozycja, poswiata, korekcja koloru.
+    auto& p = ctx.scene.settings().post;
+    ImGui::SeparatorText("Ekspozycja i efekty");
+    if (!beginTable("##post")) return;
+    row("Auto ekspozycja");
+    if (ImGui::Checkbox("##autoExposure", &p.autoExposure)) ctx.dirty = true;
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Obraz dopasowuje się do jasności sceny, jak oko (np. wejście do ciemnego wnętrza).");
+    row("Ekspozycja (EV)");
+    ImGui::SliderFloat("##exposure", &p.exposure, -4.0f, 4.0f, "%+.2f");
+    trackEdit(ctx);
+    row("Bloom");
+    ImGui::SliderFloat("##bloom", &p.bloom, 0.0f, 3.0f, "%.2f");
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Poświata wokół jasnych miejsc: słońce, lampy, świecące materiały (s.emissive).");
+    row("Kontrast");
+    ImGui::SliderFloat("##contrast", &p.contrast, 0.5f, 1.5f, "%.2f");
+    trackEdit(ctx);
+    row("Nasycenie");
+    ImGui::SliderFloat("##saturation", &p.saturation, 0.0f, 2.0f, "%.2f");
+    trackEdit(ctx);
+    row("Temperatura");
+    ImGui::SliderFloat("##temperature", &p.temperature, -1.0f, 1.0f, "%+.2f");
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ujemna - chłodniej (niebieski), dodatnia - cieplej.");
+    row("Winieta");
+    ImGui::SliderFloat("##vignette", &p.vignette, 0.0f, 1.0f, "%.2f");
+    trackEdit(ctx);
     ImGui::EndTable();
 }
 

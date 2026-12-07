@@ -86,7 +86,7 @@ void EnvironmentRenderer::createPipelines() {
     sky.vertexSpirv = kSpv_sky_vert;
     sky.fragmentSpirv = kSpv_sky_frag;
     sky.layout = m_skyLayout;
-    sky.colorFormat = m_renderer.colorFormat();
+    sky.colorFormat = m_renderer.sceneColorFormat();
     sky.depthFormat = m_renderer.depthFormat();
     sky.samples = m_samples;
     sky.cullMode = VK_CULL_MODE_NONE;
@@ -99,7 +99,7 @@ void EnvironmentRenderer::createPipelines() {
     water.layout = m_waterLayout;
     water.bindings = kWaterBindings;
     water.attributes = kWaterAttributes;
-    water.colorFormat = m_renderer.colorFormat();
+    water.colorFormat = m_renderer.sceneColorFormat();
     water.depthFormat = m_renderer.depthFormat();
     water.samples = m_samples;
     water.cullMode = VK_CULL_MODE_NONE; // widoczna tez spod wody

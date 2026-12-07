@@ -141,6 +141,8 @@ struct EditorContext {
 
     scene::Entity insertPart(geometry::PrimitiveShape shape, scene::Entity parent = {});
     scene::Entity insertFolder(scene::Entity parent = {});
+    // Lampa / reflektor: w Parcie - w jego srodku, inaczej przed kamera.
+    scene::Entity insertLight(scene::LightType type, scene::Entity parent = {});
     scene::Entity insertScript(scene::Entity parent = {});
     // Nowy material w folderze "Materialy" (tworzony w razie potrzeby); zaznaczony Part dostaje ten material.
     scene::Entity insertMaterial(scene::Entity forPart = {});

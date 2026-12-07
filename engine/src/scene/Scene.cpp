@@ -43,6 +43,14 @@ Entity Scene::createMaterial(const std::string& name, const std::string& source,
     return e;
 }
 
+Entity Scene::createLight(const std::string& name, LightType type, Entity parent) {
+    Entity e = createEntity(name, parent);
+    e.add<LightComponent>(LightComponent{.type = type});
+    // Reflektor swieci wzdluz -Z; obrot o -90 stopni wokol X kieruje go w dol.
+    if (type == LightType::Spot) e.transform().rotation = glm::angleAxis(glm::radians(-90.0), glm::dvec3(1.0, 0.0, 0.0));
+    return e;
+}
+
 std::vector<entt::entity>& Scene::siblingList(entt::entity parent) {
     if (parent == entt::null) return m_roots;
     return m_registry.get<HierarchyComponent>(parent).children;
@@ -97,6 +105,10 @@ Entity Scene::duplicateRecursive(Entity source, Entity parent) {
     if (source.has<MaterialComponent>()) {
         const MaterialComponent material = source.get<MaterialComponent>();
         copy.add<MaterialComponent>(material);
+    }
+    if (source.has<LightComponent>()) {
+        const LightComponent light = source.get<LightComponent>();
+        copy.add<LightComponent>(light);
     }
 
     const std::vector<entt::entity> children = source.children();

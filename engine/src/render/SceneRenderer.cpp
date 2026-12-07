@@ -3,6 +3,7 @@
 #include "kaput/core/Log.h"
 #include "kaput/math/ShadowCascades.h"
 
+#include <algorithm>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace kaput {
@@ -84,8 +85,9 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_lastTime = now;
     uniforms.origin = glm::vec4(glm::vec3(m_origin.origin()), 0.0f);
 
-    // Cienie: slonce nad horyzontem i wlaczone w Lighting.
-    const bool shadows = lighting.shadows && lighting.shadowDistance > 1.0f && sun.y > -0.05f && !options.wireframe;
+    // Cienie: slonce nad horyzontem i wlaczone w Lighting; zasieg skalowany ustawieniem jakosci.
+    const float shadowDistance = lighting.shadowDistance * m_renderer.graphics().shadowDistanceScale;
+    const bool shadows = lighting.shadows && shadowDistance > 1.0f && sun.y > -0.05f && !options.wireframe;
     ShadowCascades cascades;
     if (shadows) {
         ShadowCascadeDesc desc;
@@ -93,7 +95,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
         desc.fovYRadians = glm::radians(camera.fovDeg);
         desc.aspect = aspect;
         desc.nearPlane = std::max(camera.nearPlane, 0.5f);
-        desc.distance = lighting.shadowDistance;
+        desc.distance = shadowDistance;
         desc.sunDirection = sun;
         desc.mapSize = m_renderer.shadowMapSize();
         cascades = computeShadowCascades(desc);
@@ -101,13 +103,27 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
         uniforms.cascadeSplits = cascades.splits;
         uniforms.cascadeTexel = cascades.texel;
         uniforms.shadowParams = glm::vec4(1.0f, 1.0f / static_cast<float>(m_renderer.shadowMapSize()),
-                                          lighting.shadowDistance, 1.0f);
+                                          shadowDistance, 1.0f);
     }
+    const VkExtent2D sceneExtent = frame.sceneExtent;
+    uniforms.viewport = glm::vec4(static_cast<float>(sceneExtent.width), static_cast<float>(sceneExtent.height),
+                                  1.0f / static_cast<float>(sceneExtent.width), 1.0f / static_cast<float>(sceneExtent.height));
+    const Frustum frustum = Frustum::fromMatrix(uniforms.viewProj);
+    gatherLights(scene, camera, frustum, uniforms);
     m_renderer.setFrameUniforms(uniforms);
+
+    const auto& post = scene.settings().post;
+    m_renderer.setPostProcess(PostProcessParams{.autoExposure = post.autoExposure,
+                                                .exposure = post.exposure,
+                                                .bloom = post.bloom,
+                                                .contrast = post.contrast,
+                                                .saturation = post.saturation,
+                                                .temperature = post.temperature,
+                                                .vignette = post.vignette,
+                                                .tonemap = !options.wireframe});
     m_renderer.setClearColor(lighting.skyColor);
 
     m_textures->update();
-    const Frustum frustum = Frustum::fromMatrix(uniforms.viewProj);
     m_meshRenderer->prepare(scene, frustum, m_origin.origin(), options.selected, options.wireframe);
 
     VkCommandBuffer cmd = frame.cmd;
@@ -134,6 +150,71 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
 
     m_stats.terrain = m_terrainRenderer->stats();
     m_stats.meshes = m_meshRenderer->stats();
+}
+
+void SceneRenderer::gatherLights(scene::Scene& scene, const FlyCamera& camera, const Frustum& frustum,
+                                 FrameUniforms& uniforms) {
+    m_lights.clear();
+    m_lightSpheres.clear();
+    const int maxLights = std::min<int>(m_renderer.graphics().maxLights, static_cast<int>(Renderer::kMaxLights));
+    const glm::vec3 cameraPos(uniforms.cameraPos);
+    const glm::dvec3 origin = m_origin.origin();
+
+    struct Candidate {
+        float key; // odleglosc od kamery do brzegu zasiegu - najblizsze maja pierwszenstwo
+        GpuLight light;
+    };
+    std::vector<Candidate> candidates;
+    auto view = scene.registry().view<scene::LightComponent>();
+    for (const entt::entity handle : view) {
+        const auto& light = view.get<scene::LightComponent>(handle);
+        if (!light.enabled || light.brightness <= 0.0f || light.range <= 0.0f) continue;
+        const glm::dmat4 world = scene.worldMatrix(scene.wrap(handle));
+        const glm::vec3 pos(glm::dvec3(world[3]) - origin);
+        const float range = light.range;
+        if (!frustum.intersectsAabb(pos - glm::vec3(range), pos + glm::vec3(range))) continue;
+        GpuLight g;
+        g.positionRange = glm::vec4(pos, range);
+        const glm::vec3 linear = glm::pow(glm::max(light.color, glm::vec3(0.0f)), glm::vec3(2.2f));
+        g.colorInner = glm::vec4(linear * light.brightness, 0.0f);
+        if (light.type == scene::LightType::Spot) {
+            const glm::dvec3 axis = -glm::dvec3(world[2]);
+            const glm::vec3 dir = glm::length(axis) > 1e-9 ? glm::vec3(glm::normalize(axis)) : glm::vec3(0, -1, 0);
+            const float outer = glm::radians(std::clamp(light.angle, 1.0f, 179.0f) * 0.5f);
+            g.directionOuter = glm::vec4(dir, std::cos(outer));
+            g.colorInner.w = std::cos(outer * 0.8f); // miekka krawedz: ostatnie 20% kata
+        }
+        candidates.push_back({std::max(glm::length(pos - cameraPos) - range, 0.0f), g});
+    }
+    if (static_cast<int>(candidates.size()) > maxLights) {
+        std::nth_element(candidates.begin(), candidates.begin() + maxLights, candidates.end(),
+                         [](const Candidate& a, const Candidate& b) { return a.key < b.key; });
+        candidates.resize(static_cast<std::size_t>(maxLights));
+    }
+    for (const Candidate& c : candidates) {
+        m_lights.push_back(c.light);
+        m_lightSpheres.push_back(c.light.positionRange);
+    }
+
+    LightClusterDesc desc;
+    desc.viewProj = uniforms.viewProj;
+    desc.cameraPos = cameraPos;
+    desc.forward = glm::normalize(camera.forward());
+    desc.nearPlane = std::max(camera.nearPlane, 0.05f);
+    desc.farPlane = std::min(camera.farPlane, 2000.0f);
+    desc.tilesX = Renderer::kClusterTilesX;
+    desc.tilesY = Renderer::kClusterTilesY;
+    desc.slices = Renderer::kClusterSlices;
+    desc.maxIndices = Renderer::kMaxLightIndices;
+    buildLightClusters(desc, m_lightSpheres, m_clusters);
+    m_renderer.setLights(m_lights, m_clusters);
+
+    uniforms.clusterGrid = glm::vec4(static_cast<float>(m_clusters.tilesX), static_cast<float>(m_clusters.tilesY),
+                                     static_cast<float>(m_clusters.slices), static_cast<float>(m_lights.size()));
+    uniforms.clusterDepth = glm::vec4(m_clusters.depthScale, m_clusters.depthBias, desc.nearPlane, desc.farPlane);
+    uniforms.cameraForward = glm::vec4(desc.forward, 0.0f);
+    m_stats.lights = static_cast<std::uint32_t>(m_lights.size());
+    m_stats.lightsDropped = m_clusters.dropped;
 }
 
 } // namespace kaput

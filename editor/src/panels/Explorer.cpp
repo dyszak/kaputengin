@@ -33,6 +33,10 @@ ImU32 iconColor(Entity e) {
         return e.get<scene::ScriptComponent>().enabled ? IM_COL32(170, 120, 240, 255) : IM_COL32(110, 100, 130, 255);
     }
     if (e.has<scene::MaterialComponent>()) return IM_COL32(80, 205, 215, 255);
+    if (e.has<scene::LightComponent>()) {
+        const auto& l = e.get<scene::LightComponent>();
+        return l.enabled ? ImGui::ColorConvertFloat4ToU32(ImVec4(l.color.r, l.color.g, l.color.b, 1.0f)) : IM_COL32(110, 110, 110, 255);
+    }
     return IM_COL32(230, 190, 80, 255); // Folder
 }
 

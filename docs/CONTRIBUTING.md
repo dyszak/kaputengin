@@ -36,15 +36,17 @@ Nowy plik `.cpp` silnika dopisz do odpowiedniej listy w `engine/CMakeLists.txt`
 1. Plik `engine/shaders/<nazwa>.vert|frag` (wspólne rzeczy: `#include "common/frame.glsl"`).
 2. Dopisz go w `kaput_compile_shaders(...)` w `engine/CMakeLists.txt`.
 3. W C++: `#include "shaders/<nazwa>.vert.h"` → tablica `kSpv_<nazwa>_vert`; pipeline przez `vk::GraphicsPipelineDesc`.
-   Pipeline głównego przebiegu: `desc.samples = renderer.sampleCount()` i przebudowa, gdy MSAA się zmieni
+   Pipeline głównego przebiegu: `colorFormat = renderer.sceneColorFormat()` (HDR), kolor zapisuj przez
+   `kaputOutput(color, alpha)`, `desc.samples = renderer.sampleCount()` i przebudowa, gdy MSAA się zmieni
    (wzór: `TerrainRenderer::render`). Do mapy cieni: bez fragment shadera, `colorFormat` = UNDEFINED,
    `depthFormat = renderer.shadowFormat()`, ujemny depth bias (reverse-Z), `depthClamp`.
-4. Układ: set 0 = `Renderer::frameSetLayout()` (uniformy klatki), set 1 zarezerwowany dla materiałów,
+4. Układ: set 0 = `Renderer::frameSetLayout()` (uniformy klatki, mapa cieni, światła), set 1 zarezerwowany dla materiałów,
    dane per obiekt w push constants (≤ 128 B).
 5. Nowe dane klatki: pole na **końcu** `FrameUniforms` i bloku `FrameData` w `frame.glsl` (popraw `static_assert`).
    To kontrakt także dla shaderów użytkownika (materiałów) – zob. [SHADERS.md](SHADERS.md).
 6. Nowa funkcja / pole dla shaderów użytkownika: biblioteka w `engine/src/shader/SurfaceShader.cpp` (`kLibrary`)
    + wpis w `engine/src/scripting/ShaderDocs.cpp` (dokumentacja i podpowiedzi) + [SHADERS.md](SHADERS.md).
+7. Kosztowna technika: pole w `GraphicsSettings` (i wartości w presetach), żeby dało się ją wyłączyć na słabym sprzęcie.
 
 ## Nowy panel edytora
 

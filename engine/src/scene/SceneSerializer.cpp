@@ -105,6 +105,14 @@ void writeEntity(const Scene& scene, entt::entity handle, json& out) {
         if (part->material.valid()) e["part"]["material"] = part->material.value();
         if (!part->materialParams.empty()) e["part"]["materialParams"] = paramsToJson(part->materialParams);
     }
+    if (const auto* light = reg.try_get<LightComponent>(handle)) {
+        e["light"] = {{"type", light->type == LightType::Spot ? "Spot" : "Point"},
+                      {"color", vec3ToJson(light->color)},
+                      {"brightness", light->brightness},
+                      {"range", light->range},
+                      {"angle", light->angle},
+                      {"enabled", light->enabled}};
+    }
     if (const auto* script = reg.try_get<ScriptComponent>(handle)) {
         e["script"] = {{"source", script->source}, {"enabled", script->enabled}};
     }
@@ -135,6 +143,15 @@ std::string SceneSerializer::toJson(const Scene& scene) {
         {"ambient", s.lighting.ambient},
         {"shadows", s.lighting.shadows},
         {"shadowDistance", s.lighting.shadowDistance},
+    };
+    root["post"] = {
+        {"autoExposure", s.post.autoExposure},
+        {"exposure", s.post.exposure},
+        {"bloom", s.post.bloom},
+        {"contrast", s.post.contrast},
+        {"saturation", s.post.saturation},
+        {"temperature", s.post.temperature},
+        {"vignette", s.post.vignette},
     };
     root["terrain"] = {
         {"enabled", s.terrain.enabled},
@@ -182,6 +199,15 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
             s.lighting.ambient = it->value("ambient", s.lighting.ambient);
             s.lighting.shadows = it->value("shadows", s.lighting.shadows);
             s.lighting.shadowDistance = it->value("shadowDistance", s.lighting.shadowDistance);
+        }
+        if (const auto it = root.find("post"); it != root.end()) {
+            s.post.autoExposure = it->value("autoExposure", s.post.autoExposure);
+            s.post.exposure = it->value("exposure", s.post.exposure);
+            s.post.bloom = it->value("bloom", s.post.bloom);
+            s.post.contrast = it->value("contrast", s.post.contrast);
+            s.post.saturation = it->value("saturation", s.post.saturation);
+            s.post.temperature = it->value("temperature", s.post.temperature);
+            s.post.vignette = it->value("vignette", s.post.vignette);
         }
         if (const auto it = root.find("terrain"); it != root.end()) {
             s.terrain.enabled = it->value("enabled", s.terrain.enabled);
@@ -235,6 +261,16 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 part.material = UUID(p->value("material", std::uint64_t{0}));
                 part.materialParams = paramsFromJson(p->value("materialParams", json::object()));
                 entity.add<PartComponent>(part);
+            }
+            if (const auto l = e.find("light"); l != e.end() && l->is_object()) {
+                LightComponent light;
+                light.type = l->value("type", std::string("Point")) == "Spot" ? LightType::Spot : LightType::Point;
+                light.color = vec3FromJson(l->value("color", json()), light.color);
+                light.brightness = l->value("brightness", light.brightness);
+                light.range = l->value("range", light.range);
+                light.angle = l->value("angle", light.angle);
+                light.enabled = l->value("enabled", light.enabled);
+                entity.add<LightComponent>(light);
             }
             if (const auto sc = e.find("script"); sc != e.end()) {
                 ScriptComponent script;

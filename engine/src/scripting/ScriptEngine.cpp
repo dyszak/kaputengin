@@ -453,6 +453,20 @@ scene::PartComponent& requirePart(lua_State* L, Entity e, std::string_view key) 
     return e.get<scene::PartComponent>();
 }
 
+scene::LightComponent& requireLight(lua_State* L, Entity e, std::string_view key) {
+    if (!e.has<scene::LightComponent>())
+        luaL_error(L, "pole '%s' maja tylko swiatla (%s '%s' to %s)", key.data(), classOf(e), e.name().c_str(), classOf(e));
+    return e.get<scene::LightComponent>();
+}
+
+scene::LightType checkLightType(lua_State* L, int idx) {
+    const std::string name = lower(luaL_checkstring(L, idx));
+    if (name == "point") return scene::LightType::Point;
+    if (name == "spot") return scene::LightType::Spot;
+    luaL_error(L, "nieznany rodzaj swiatla '%s' (point, spot)", name.c_str());
+    return scene::LightType::Point;
+}
+
 scene::MaterialComponent& requireMaterial(lua_State* L, Entity e, std::string_view key) {
     if (!e.has<scene::MaterialComponent>())
         luaL_error(L, "'%s' maja tylko materialy (%s '%s' to %s)", key.data(), classOf(e), e.name().c_str(), classOf(e));
@@ -611,6 +625,12 @@ int getField(lua_State* L, Entity e, std::string_view key) {
     else if (key == "localRotation") pushQuat(L, e.transform().rotation);
     else if (key == "size") pushVec3(L, e.transform().scale);
     else if (key == "attrs") pushAttrs(L, e.id());
+    else if (key == "color" && e.has<scene::LightComponent>()) pushColor(L, e.get<scene::LightComponent>().color);
+    else if (key == "brightness") lua_pushnumber(L, requireLight(L, e, key).brightness);
+    else if (key == "range") lua_pushnumber(L, requireLight(L, e, key).range);
+    else if (key == "angle") lua_pushnumber(L, requireLight(L, e, key).angle);
+    else if (key == "lightType") lua_pushstring(L, requireLight(L, e, key).type == scene::LightType::Spot ? "spot" : "point");
+    else if (key == "enabled" && e.has<scene::LightComponent>()) lua_pushboolean(L, e.get<scene::LightComponent>().enabled);
     else if (key == "color") pushColor(L, requirePart(L, e, key).color);
     else if (key == "shape") lua_pushstring(L, shapeName(requirePart(L, e, key).shape).c_str());
     else if (key == "anchored") lua_pushboolean(L, requirePart(L, e, key).anchored);
@@ -647,6 +667,23 @@ bool setField(lua_State* L, Entity e, std::string_view key, int idx) {
         e.transform().rotation = checkQuat(L, idx);
     } else if (key == "size") {
         e.transform().scale = glm::max(checkVec3(L, idx), glm::dvec3(0.001));
+    } else if (key == "color" && e.has<scene::LightComponent>()) {
+        const glm::vec3 c = checkColor(L, idx);
+        e.get<scene::LightComponent>().color = c;
+    } else if (key == "brightness") {
+        const double v = luaL_checknumber(L, idx);
+        requireLight(L, e, key).brightness = static_cast<float>(std::max(v, 0.0));
+    } else if (key == "range") {
+        const double v = luaL_checknumber(L, idx);
+        requireLight(L, e, key).range = static_cast<float>(std::max(v, 0.0));
+    } else if (key == "angle") {
+        const double v = luaL_checknumber(L, idx);
+        requireLight(L, e, key).angle = static_cast<float>(std::clamp(v, 1.0, 179.0));
+    } else if (key == "lightType") {
+        const scene::LightType type = checkLightType(L, idx);
+        requireLight(L, e, key).type = type;
+    } else if (key == "enabled" && e.has<scene::LightComponent>()) {
+        e.get<scene::LightComponent>().enabled = lua_toboolean(L, idx);
     } else if (key == "color") {
         const glm::vec3 c = checkColor(L, idx);
         requirePart(L, e, key).color = c;
@@ -1066,7 +1103,7 @@ int sceneChildren(lua_State* L) {
     return 1;
 }
 
-int sceneCreate(lua_State* L) { // scene.create("Part" | "Folder" | "Material", { wlasciwosci })
+int sceneCreate(lua_State* L) { // scene.create("Part" | "Folder" | "Material" | "Light", { wlasciwosci })
     const std::string_view cls = luaL_checkstring(L, 1);
     scene::Scene& scene = impl(L).scene;
     Entity e;
@@ -1078,8 +1115,16 @@ int sceneCreate(lua_State* L) { // scene.create("Part" | "Folder" | "Material", 
         e = scene.createEntity("Folder");
     } else if (cls == "Material") {
         e = scene.createMaterial("Material", std::string(shader::defaultMaterialSource()));
+    } else if (cls == "Light") {
+        // Reflektor ({ lightType = "spot" }) od razu swieci w dol, jak wstawiony w edytorze.
+        scene::LightType type = scene::LightType::Point;
+        if (lua_istable(L, 2)) {
+            if (lua_getfield(L, 2, "lightType") == LUA_TSTRING) type = checkLightType(L, -1);
+            lua_pop(L, 1);
+        }
+        e = scene.createLight("Light", type);
     } else {
-        return luaL_error(L, "scene.create: nieznana klasa '%s' (Part, Folder, Material)", cls.data());
+        return luaL_error(L, "scene.create: nieznana klasa '%s' (Part, Folder, Material, Light)", cls.data());
     }
     applyProps(L, e, 2);
     pushObject(L, e);

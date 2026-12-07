@@ -111,14 +111,21 @@ vec4 fragment(Surface s) {     // Hologram (materiał Przezroczysty)
 chropowatości, potem mgła. Obliczenia w przestrzeni liniowej, kolory wejścia/wyjścia jak na ekranie (gamma).
 Przykład – złoto: `s.albedo = vec3(1.0, 0.78, 0.34); s.metallic = 1.0; s.roughness = 0.25;` (materiał `Metal`
 w bibliotece). W `fragment()` te same klocki są pod ręką: `shade(...)`, `shadowFactor(position, normal)` (1 = słońce,
-0 = cień), `skyColor(kierunek)` (np. własne odbicia), `sunColor()`, `toLinear`/`toGamma`.
+0 = cień), `skyColor(kierunek)` (np. własne odbicia), `sunColor()`, `toLinear`/`toGamma`,
+`kaputPointLights(...)` (lampy z obiektów Light, liniowo) i `kaputBrdf(...)` (BRDF silnika do własnych świateł).
+
+**HDR**: obraz sceny jest w HDR, a na końcu klatki przechodzi przez ekspozycję, bloom i tonemapping ACES. Kolory
+w shaderach dalej są „jak na ekranie”, ale mogą przekraczać 1: `s.emissive = s.albedo * 4.0` świeci i daje poświatę.
+Zapis wyniku robi szablon przez `kaputOutput(color, alpha)` (zamiana na liniowy HDR) – `fragment()` zwraca zwykły
+kolor.
 
 **Biblioteka**: `time`, `deltaTime`, `hash(vec3)`, `noise(vec2|vec3)`, `fbm(vec3)`, `remap(v, a, b, c, d)`,
 `texture(tex, uv)`, `triplanar(tex, p, n)`, `shade(...)`, `shadowFactor(p, n)`, `skyColor(dir)`, `sunColor()`,
 `hsv(h, s, v)`, `applyLighting(albedo, normal[, renderPos])` (2 argumenty: stare oświetlenie bez cieni, dla
 zgodności), `applyFog(color, renderPos)`, struktura `frame` (`frame.cameraPos`, `frame.sunDir`, `frame.skyFog`,
 `frame.time`, `frame.origin`, `frame.shadowMatrices`, `frame.cascadeSplits`, `frame.cascadeTexel`,
-`frame.shadowParams`) i cały wbudowany GLSL
+`frame.shadowParams`, `frame.viewport`, `frame.clusterGrid`, `frame.clusterDepth`, `frame.cameraForward`),
+`kaputPointLights`, `kaputBrdf`, `kaputOutput` i cały wbudowany GLSL
 (`mix`, `smoothstep`, `sin`, `discard`...). Pełny opis: panel Dokumentacja w Kaput Studio (sekcje Shader).
 
 ## Biblioteka materiałów (`.kmat`)
@@ -152,8 +159,10 @@ zob. [SCENE_FORMAT.md](SCENE_FORMAT.md)). Ścieżki tekstur zapisują się tak, 
 
 | Zasób | Gdzie | Zawartość |
 |---|---|---|
-| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams` |
+| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward` |
 | set 0, binding 1 | `kaputShadowMap` | mapa cieni słońca (`sampler2DArrayShadow`, warstwa = kaskada) – używaj przez `shadowFactor` |
+| set 0, binding 2–4 | SSBO świateł | lampy (`KaputLight`), klastry (offset, liczba), lista indeksów – używaj przez `kaputPointLights` |
+| wyjście | location 0 | obraz HDR (RGBA16F, liniowy) – zapis przez `kaputOutput` |
 | set 1, binding 0 | generowany z `uniform`-ów materiału | parametry (UBO **dynamiczny**, std140: wspólny bufor klatki, blok na materiał + blok na Part z własnymi wartościami) |
 | set 1, binding 1–8 | `uniform sampler2D` (kolejno) | tekstury materiału (`COMBINED_IMAGE_SAMPLER`, nieużyte = biała 1×1) |
 | push constants | ≤ 128 B | `mat4 model` + `vec4 color` (80 B) |

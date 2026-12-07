@@ -73,7 +73,7 @@ Pętla bez `wait()` jest przerywana po ok. 1 s z błędem, a edytor się nie zaw
 | `scene.find(ścieżka)` | obiekt po ścieżce od korzenia: `"Domek/Ściana"`, albo `nil` |
 | `scene.findAll(nazwa)` | tablica wszystkich obiektów o tej nazwie (w całej scenie) |
 | `scene.children()` | obiekty w korzeniu sceny |
-| `scene.create(klasa, pola?)` | nowy obiekt: `"Part"`, `"Folder"` albo `"Material"` (z kodem przykładowym), a `pola` to dowolne zapisywalne pola obiektu (także `parent`, `attrs`). Nowy Part ma rozmiar 2×2×2 i `anchored = false`, więc spada |
+| `scene.create(klasa, pola?)` | nowy obiekt: `"Part"`, `"Folder"`, `"Material"` (z kodem przykładowym) albo `"Light"` (`lightType = "spot"` świeci w dół), a `pola` to dowolne zapisywalne pola obiektu (także `parent`, `attrs`). Nowy Part ma rozmiar 2×2×2 i `anchored = false`, więc spada |
 | `scene.raycast(skąd, kierunek, zasięg?, pomiń?)` | promień (domyślny zasięg 1000 m); `pomiń` = obiekt albo tablica obiektów. Zwraca `nil` albo `{ object, terrain, position, normal, distance }` (`object = nil` przy trafieniu w teren) |
 | `scene.on("update", fn(dt))` | `fn` co klatkę; zwraca `Connection` |
 | `scene.gravity` | `vec3`, zapis zmienia grawitację w trakcie gry |
@@ -88,7 +88,7 @@ Obiekt to uchwyt do encji sceny. Po `:destroy()` pola `alive` i `id` dalej dzia�
 | Pole | Typ | Zapis | Opis |
 |---|---|---|---|
 | `name` | string | tak | nazwa (może się powtarzać) |
-| `class` | string | – | `"Part"`, `"Folder"`, `"Script"` |
+| `class` | string | – | `"Part"`, `"Folder"`, `"Script"`, `"Material"`, `"Light"` |
 | `id` | string | – | trwały identyfikator (16 znaków hex), taki sam po zapisie i odczycie sceny |
 | `alive` | boolean | – | `false` po usunięciu |
 | `parent` | obiekt / nil | tak | rodzic (`nil` = korzeń sceny); pozycja w świecie zostaje |
@@ -140,6 +140,27 @@ end)
 for _, sciana in ipairs(scene.find("Domek"):children()) do
     sciana:setParam("Odcien", color(math.random(), 1, 1))   -- każda ściana inna, jeden materiał
 end
+```
+
+### Światła
+
+Obiekt klasy Light (panel Wstaw → Lampa / Reflektor albo `scene.create("Light", {...})`). Pozycja i obrót jak
+u każdego obiektu – lampa wewnątrz Partu porusza się razem z nim.
+
+| Pole | Typ | Opis |
+|---|---|---|
+| `lightType` | string | `"point"` (we wszystkie strony) albo `"spot"` (reflektor wzdłuż −Z obiektu, `rotation`) |
+| `color` | color | kolor światła |
+| `brightness` | number | jasność (1 m od lampy jasność 1 = pełne słońce); duże wartości dają poświatę |
+| `range` | number | zasięg w metrach – mniejszy jest tańszy |
+| `angle` | number | pełny kąt stożka reflektora w stopniach (1–179) |
+| `enabled` | boolean | czy świeci |
+
+```lua
+local lampa = scene.create("Light", { parent = self, color = color(1, 0.6, 0.3), brightness = 8, range = 20 })
+scene.on("update", function()
+    lampa.brightness = 8 + math.sin(time.now * 13) * 0.8 -- migotanie płomienia
+end)
 ```
 
 ### Metody

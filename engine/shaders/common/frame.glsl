@@ -16,10 +16,24 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 cascadeSplits;     // dalekie granice kaskad (m od kamery)
     vec4 cascadeTexel;      // rozmiar teksela mapy cieni (m)
     vec4 shadowParams;      // x = wlaczone, y = 1 / rozmiar mapy, z = zasieg (m), w = sila
+    vec4 viewport;          // xy = rozmiar obrazu sceny (px), zw = 1 / rozmiar
+    vec4 clusterGrid;       // xyz = liczba klastrow swiatel (kafle X, Y, plastry), w = liczba swiatel
+    vec4 clusterDepth;      // x, y = plaster = log(glebokosc) * x + y; z = near, w = far
+    vec4 cameraForward;     // xyz = kierunek patrzenia kamery
 } frame;
 
 // Mapa cieni slonca (warstwa = kaskada). Uzywaj przez shadowFactor().
 layout(set = 0, binding = 1) uniform sampler2DArrayShadow kaputShadowMap;
+
+// Swiatla punktowe i reflektory (obiekty Light w scenie), przypisane do klastrow bryly kamery.
+struct KaputLight {
+    vec4 positionRange;  // xyz = pozycja (przestrzen renderowania), w = zasieg (m)
+    vec4 colorInner;     // rgb = kolor liniowy * jasnosc, w = cos kata wewnetrznego reflektora
+    vec4 directionOuter; // xyz = kierunek swiecenia, w = cos kata zewnetrznego (< -1: swiatlo punktowe)
+};
+layout(std430, set = 0, binding = 2) readonly buffer KaputLightBuffer { KaputLight kaputLights[]; };
+layout(std430, set = 0, binding = 3) readonly buffer KaputClusterBuffer { uvec2 kaputClusters[]; };
+layout(std430, set = 0, binding = 4) readonly buffer KaputLightIndexBuffer { uint kaputLightIndices[]; };
 
 const float KAPUT_PI = 3.14159265;
 
@@ -49,7 +63,7 @@ vec3 kaputSky(vec3 dir, float sunDisk) {
     float lowSun = 1.0 - smoothstep(0.05, 0.4, sun.y);
     c += sc * (pow(sd, 6.0) * (0.12 + 0.35 * lowSun) * (1.0 - clamp(up, 0.0, 1.0) * 0.5)); // poswiata
     c += sc * pow(sd, 120.0) * 0.35;
-    c += sc * smoothstep(0.99955, 0.9998, sd) * 3.0 * sunDisk; // tarcza
+    c += sc * smoothstep(0.99955, 0.9998, sd) * 6.0 * sunDisk; // tarcza (jasna w HDR - poswiata bloomu)
     return c;
 }
 vec3 skyColor(vec3 dir) { return kaputSky(dir, 1.0); }
@@ -79,23 +93,15 @@ float shadowFactor(vec3 renderPos, vec3 normal) {
     return mix(1.0, mix(lit, 1.0, fade), frame.shadowParams.w);
 }
 
-// Oswietlenie PBR (GGX): slonce z cieniem + swiatlo otoczenia z nieba + odbicie nieba.
-// albedo w kolorach jak na ekranie (gamma), wynik tez - gotowy do applyFog.
-vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float metallic) {
-    vec3 n = normalize(normal);
-    vec3 v = normalize(frame.cameraPos.xyz - renderPos);
-    vec3 l = normalize(frame.sunDir.xyz);
-    vec3 base = toLinear(albedo);
-    float r = clamp(roughness, 0.04, 1.0);
-    float m = clamp(metallic, 0.0, 1.0);
-    float a = r * r;
-    vec3 h = normalize(l + v);
+// BRDF (GGX + Lambert) dla swiatla z kierunku l: (rozproszone + odbite) * cos. Wartosci liniowe.
+vec3 kaputBrdf(vec3 n, vec3 v, vec3 l, vec3 base, float r, float m, vec3 f0) {
     float ndl = max(dot(n, l), 0.0);
+    if (ndl <= 0.0) return vec3(0.0);
+    vec3 h = normalize(l + v);
     float ndv = max(dot(n, v), 1e-4);
     float ndh = max(dot(n, h), 0.0);
     float vdh = max(dot(v, h), 0.0);
-    vec3 f0 = mix(vec3(0.04), base, m);
-
+    float a = r * r;
     float a2 = a * a;
     float dd = ndh * ndh * (a2 - 1.0) + 1.0;
     float D = a2 / (KAPUT_PI * dd * dd);
@@ -104,10 +110,61 @@ vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float meta
     vec3 F = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
     vec3 specular = D * G * F / (4.0 * ndl * ndv + 1e-4);
     vec3 kd = (1.0 - F) * (1.0 - m);
+    return (kd * base + specular * KAPUT_PI) * ndl;
+}
+
+// Indeks klastra swiatel dla pozycji (tak samo jak LightClusterGrid::cellOf po stronie CPU).
+uint kaputClusterIndex(vec3 renderPos) {
+    vec4 clip = frame.viewProj * vec4(renderPos, 1.0);
+    vec2 ndc = clip.xy / max(clip.w, 1e-5);
+    vec2 tile = clamp(floor((ndc * 0.5 + 0.5) * frame.clusterGrid.xy), vec2(0.0), frame.clusterGrid.xy - 1.0);
+    float depth = dot(renderPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
+    float slice = clamp(floor(log(max(depth, 1e-4)) * frame.clusterDepth.x + frame.clusterDepth.y), 0.0,
+                        frame.clusterGrid.z - 1.0);
+    return uint(tile.x) + uint(tile.y) * uint(frame.clusterGrid.x) +
+           uint(slice) * uint(frame.clusterGrid.x) * uint(frame.clusterGrid.y);
+}
+
+// Swiatlo z lamp (punktowe i reflektory) w punkcie - liniowe. Spadek jak w UE: odwrotnosc kwadratu
+// odleglosci, wygaszona gladko do zera na granicy zasiegu.
+vec3 kaputPointLights(vec3 renderPos, vec3 n, vec3 v, vec3 base, float r, float m, vec3 f0) {
+    if (frame.clusterGrid.w < 0.5) return vec3(0.0);
+    float depth = dot(renderPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
+    if (depth > frame.clusterDepth.w || depth < 0.0) return vec3(0.0);
+    uvec2 cell = kaputClusters[kaputClusterIndex(renderPos)];
+    vec3 sum = vec3(0.0);
+    for (uint i = 0u; i < cell.y; ++i) {
+        KaputLight light = kaputLights[kaputLightIndices[cell.x + i]];
+        vec3 d = light.positionRange.xyz - renderPos;
+        float dist2 = dot(d, d);
+        float range2 = light.positionRange.w * light.positionRange.w;
+        if (dist2 >= range2) continue;
+        vec3 l = d * inversesqrt(max(dist2, 1e-8));
+        float w = clamp(1.0 - (dist2 / range2) * (dist2 / range2), 0.0, 1.0);
+        float falloff = w * w / (dist2 + 1.0);
+        if (light.directionOuter.w > -1.5)
+            falloff *= smoothstep(light.directionOuter.w, light.colorInner.w, dot(-l, light.directionOuter.xyz));
+        sum += kaputBrdf(n, v, l, base, r, m, f0) * light.colorInner.rgb * falloff;
+    }
+    return sum;
+}
+
+// Oswietlenie PBR (GGX): slonce z cieniem + lampy (punktowe/reflektory) + swiatlo otoczenia z nieba + odbicie nieba.
+// albedo w kolorach jak na ekranie (gamma), wynik tez (moze byc > 1 - HDR) - gotowy do applyFog.
+vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float metallic) {
+    vec3 n = normalize(normal);
+    vec3 v = normalize(frame.cameraPos.xyz - renderPos);
+    vec3 l = normalize(frame.sunDir.xyz);
+    vec3 base = toLinear(albedo);
+    float r = clamp(roughness, 0.04, 1.0);
+    float m = clamp(metallic, 0.0, 1.0);
+    float ndl = max(dot(n, l), 0.0);
+    float ndv = max(dot(n, v), 1e-4);
+    vec3 f0 = mix(vec3(0.04), base, m);
 
     float ambient = pow(clamp(frame.sunDir.w, 0.0, 1.0), 2.2);
     float shadow = ndl > 0.0 ? shadowFactor(renderPos, n) : 0.0;
-    vec3 sunLight = toLinear(sunColor()) * (1.0 - ambient) * ndl * shadow;
+    vec3 sunLight = toLinear(sunColor()) * (1.0 - ambient) * shadow;
 
     vec3 sky = toLinear(frame.skyFog.rgb);
     vec3 skyTint = clamp(sky / max(dot(sky, vec3(0.2126, 0.7152, 0.0722)), 0.05), 0.4, 1.6);
@@ -118,7 +175,9 @@ vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float meta
     vec3 diffuseSky = sky * mix(0.55, 1.0, n.y * 0.5 + 0.5);
     vec3 envSpec = mix(reflected, diffuseSky, r * r) * fEnv * mix(0.6, 1.0, shadow);
 
-    vec3 color = kd * base * (ambientLight + sunLight) + specular * sunLight * KAPUT_PI + envSpec;
+    vec3 kdEnv = (1.0 - fEnv) * (1.0 - m);
+    vec3 color = kdEnv * base * ambientLight + kaputBrdf(n, v, l, base, r, m, f0) * sunLight + envSpec +
+                 kaputPointLights(renderPos, n, v, base, r, m, f0);
     return toGamma(color);
 }
 
@@ -142,3 +201,8 @@ vec3 applyFog(vec3 color, vec3 renderPos) {
     vec3 fogColor = kaputSky(vec3(dir.x, max(dir.y, 0.0), dir.z), 0.0);
     return mix(color, fogColor, clamp(fog, 0.0, 1.0));
 }
+
+// Zapis do obrazu sceny: kolory w shaderach sa "jak na ekranie" (gamma, moga przekraczac 1), a obraz sceny
+// jest liniowy HDR (ekspozycja i tonemapping na koncu klatki). Wbudowane shadery i szablon materialow
+// zapisuja wynik przez te funkcje.
+vec4 kaputOutput(vec3 color, float alpha) { return vec4(toLinear(color), alpha); }

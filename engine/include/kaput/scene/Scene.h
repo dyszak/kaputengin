@@ -24,6 +24,18 @@ struct LightingSettings {
     float shadowDistance = 350.0f; // zasieg cieni od kamery (m)
 };
 
+// Wyglad koncowego obrazu (jak Post Process Volume w UE / efekty Lighting w Roblox): ekspozycja, bloom,
+// korekcja koloru. Obraz sceny jest liczony w HDR, te ustawienia decyduja, jak trafia na ekran.
+struct PostProcessSettings {
+    bool autoExposure = true; // adaptacja do jasnosci sceny (jak oko)
+    float exposure = 0.0f;    // kompensacja w EV: +1 = 2x jasniej
+    float bloom = 0.6f;       // poswiata jasnych miejsc (0 = brak)
+    float contrast = 1.0f;
+    float saturation = 1.0f;
+    float temperature = 0.0f; // -1 zimno .. 1 cieplo
+    float vignette = 0.25f;   // przyciemnienie rogow
+};
+
 struct TerrainSettings {
     bool enabled = true;
     std::uint32_t seed = 20261206;
@@ -57,6 +69,7 @@ struct CameraSettings {
 struct SceneSettings {
     std::string name = "Untitled";
     LightingSettings lighting;
+    PostProcessSettings post;
     TerrainSettings terrain;
     PhysicsSceneSettings physics;
     PlayerSettings player;
@@ -123,6 +136,8 @@ public:
     Entity createScript(const std::string& name, const std::string& source, Entity parent = {});
     // Tworzy material z wlasnym shaderem (MaterialComponent).
     Entity createMaterial(const std::string& name, const std::string& source, Entity parent = {});
+    // Tworzy swiatlo (LightComponent); reflektor domyslnie swieci w dol.
+    Entity createLight(const std::string& name, LightType type, Entity parent = {});
     void destroyEntity(Entity entity); // usuwa tez wszystkie dzieci
     Entity duplicate(Entity entity);   // gleboka kopia z nowymi UUID, ten sam rodzic
     void clear();
@@ -189,6 +204,7 @@ inline ObjectClass Entity::objectClass() const {
     if (has<PartComponent>()) return ObjectClass::Part;
     if (has<ScriptComponent>()) return ObjectClass::Script;
     if (has<MaterialComponent>()) return ObjectClass::Material;
+    if (has<LightComponent>()) return ObjectClass::Light;
     return ObjectClass::Folder;
 }
 
@@ -197,6 +213,7 @@ inline const char* className(ObjectClass c) {
     case ObjectClass::Part: return "Part";
     case ObjectClass::Script: return "Script";
     case ObjectClass::Material: return "Material";
+    case ObjectClass::Light: return "Light";
     default: return "Folder";
     }
 }

@@ -24,6 +24,10 @@
       stabilne, PCF), niebo z tarczą słońca i barwami wieczoru, mgła w kolorze nieba, woda morska (fale, odbicie,
       odblask, cienie), tekstury terenu (splatting wg wysokości i nachylenia, triplanar na skałach), oświetlenie PBR
       (`s.roughness`, `s.metallic`, odbicie nieba) także w materiałach użytkownika
+- [x] Grafika, ciąg dalszy: obraz sceny w HDR, bloom, automatyczna ekspozycja, tonemapping ACES i korekcja barw
+      (ustawienia w scenie: Lighting → Ekspozycja i efekty), światła punktowe i reflektory (klasa Light, clustered
+      forward – setki lamp), skalowalność grafiki (presety Niska–Epicka, rozdzielczość renderowania, cienie, limit
+      świateł; Widok → Grafika)
 - [x] Fizyka Jolt (double precision): `Anchored`/`CanCollide`, kolizje terenu per chunk, kontakty, prędkość,
       impulsy, raycast; postać gracza (WASD, skok, kamera z trzeciej osoby) w trybie Graj, tryb Uruchom bez postaci
 
@@ -31,8 +35,9 @@
 
 1. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
 2. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
-3. **Grafika, dalej** – normal mapy (tangenty), HDR + tonemapping (swapchain sRGB), SSAO, światła punktowe,
-   odbicia w wodzie (nie tylko niebo), chmury.
+3. **Grafika, dalej** – normal mapy (tangenty), SSAO/GTAO, TAA (i upscaling przy `renderScale` < 1), oświetlenie
+   z mapy środowiska (IBL), cienie lamp, mgła wolumetryczna, odbicia w wodzie (nie tylko niebo), chmury;
+   później GI. Każda technika z przełącznikiem w `GraphicsSettings`.
 4. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
    materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.
 5. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.

@@ -13,5 +13,5 @@ layout(location = 0) out vec4 outColor;
 void main() {
     vec4 p = pc.invViewProj * vec4(vNdc, 1.0, 1.0); // reverse-Z: z = 1 to bliska plaszczyzna
     vec3 dir = p.xyz / p.w - frame.cameraPos.xyz;
-    outColor = vec4(skyColor(dir), 1.0);
+    outColor = kaputOutput(skyColor(dir), 1.0);
 }
