@@ -40,6 +40,11 @@ struct LexState {
 void tokenizeLine(std::string_view line, LexState& state, std::vector<Token>& out);
 
 [[nodiscard]] bool isLuaKeyword(std::string_view word);
+
+// GLSL (shadery materialow): te same rodzaje tokenow; Keyword = slowa kluczowe i typy (vec3, float...),
+// String = linia preprocesora (#define...), komentarze // i /* */ (LexState.longComment miedzy liniami).
+void tokenizeGlslLine(std::string_view line, LexState& state, std::vector<Token>& out);
+[[nodiscard]] bool isGlslKeyword(std::string_view word);
 [[nodiscard]] inline bool isIdentStart(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }

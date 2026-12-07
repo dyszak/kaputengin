@@ -1,5 +1,7 @@
 #include "EditorContext.h"
 
+#include <kaput/shader/SurfaceShader.h>
+
 #include <kaput/Engine.h>
 #include <kaput/platform/Input.h>
 #include <kaput/scene/SceneSerializer.h>
@@ -195,8 +197,37 @@ Entity EditorContext::insertScript(Entity parent) {
     return e;
 }
 
+Entity EditorContext::insertMaterial(Entity forPart) {
+    beginEdit();
+    // Folder "Materialy" w korzeniu - wspolne miejsce na materialy (w Lua: scene.find("Materialy/Nazwa")).
+    Entity folder;
+    for (const entt::entity root : scene.roots()) {
+        const Entity e(root, &scene);
+        if (e.name() == "Materialy" && e.objectClass() == scene::ObjectClass::Folder) folder = e;
+    }
+    if (!folder) folder = scene.createEntity("Materialy");
+    std::string name = "Material";
+    for (int n = 2;; ++n) {
+        bool taken = false;
+        for (const entt::entity child : folder.children())
+            if (Entity(child, &scene).name() == name) taken = true;
+        if (!taken) break;
+        name = "Material" + std::to_string(n);
+    }
+    Entity material = scene.createMaterial(name, std::string(shader::defaultMaterialSource()), folder);
+    if (forPart && forPart.has<scene::PartComponent>()) {
+        forPart.get<scene::PartComponent>().material = material.id();
+        log::info("Wstawiono material {} i przypisano go do {}", name, forPart.name());
+    } else {
+        select(material);
+        log::info("Wstawiono material {} (przypisz go Partom w Wlasciwosciach)", name);
+    }
+    openScript(material);
+    return material;
+}
+
 void EditorContext::openScript(Entity script, int line) {
-    if (!script || !script.has<scene::ScriptComponent>()) return;
+    if (!script || !(script.has<scene::ScriptComponent>() || script.has<scene::MaterialComponent>())) return;
     const UUID id = script.id();
     if (std::find(documents.scripts.begin(), documents.scripts.end(), id) == documents.scripts.end())
         documents.scripts.push_back(id);
@@ -239,6 +270,23 @@ std::string EditorContext::scriptChunkName(Entity script) {
 }
 
 bool EditorContext::openScriptFromLog(std::string_view text) {
+    // Blad shadera: "[Shader] Material:3: komunikat" (material po nazwie).
+    if (const std::size_t tag = text.find("[Shader] "); tag != std::string_view::npos) {
+        const std::string_view rest = text.substr(tag + 9);
+        const std::size_t colon = rest.find(':');
+        if (colon == std::string_view::npos) return false;
+        int line = 0;
+        for (std::size_t i = colon + 1; i < rest.size() && rest[i] >= '0' && rest[i] <= '9'; ++i) line = line * 10 + (rest[i] - '0');
+        const std::string_view name = rest.substr(0, colon);
+        for (const entt::entity handle : scene.registry().view<scene::MaterialComponent>()) {
+            const Entity e(handle, &scene);
+            if (e.name() == name) {
+                openScript(e, line);
+                return true;
+            }
+        }
+        return false;
+    }
     const std::size_t tag = text.find("[Lua] ");
     if (tag == std::string_view::npos) return false;
     const std::string_view rest = text.substr(tag + 6);
@@ -511,6 +559,39 @@ void EditorContext::loadDemoScene() {
     Entity pillar = addPart("Walec", PrimitiveShape::Cylinder, props, {7.0, 3.0, 0.0}, {3.0, 6.0, 3.0}, {0.30f, 0.80f, 0.35f});
     addPart("Klin", PrimitiveShape::Wedge, props, {14.0, 1.5, 0.0}, {4.0, 3.0, 4.0}, {0.95f, 0.75f, 0.20f});
     addPart("Plyta", PrimitiveShape::Plane, props, {7.0, 0.1, 8.0}, {20.0, 1.0, 8.0}, {0.35f, 0.35f, 0.38f});
+
+    // Materialy z wlasnym shaderem GLSL (docs/SHADERS.md) - kod w zakladce po podwojnym kliknieciu.
+    Entity materials = scene.createEntity("Materialy");
+    Entity lava = scene.createMaterial("Lawa", R"glsl(// Lawa: płynący szum i świecenie. Wartości parametrów zmienisz we Właściwościach.
+uniform color Hot = color(1.0, 0.55, 0.1);    // najgorętsze miejsca
+uniform color Cold = color(0.22, 0.05, 0.02); // zastygła skorupa
+uniform float Speed = 0.25;                   // tempo płynięcia
+uniform float Scale = 3.0;                    // wielkość plam
+
+void surface(inout Surface s) {
+    float n = fbm(s.localPos * Scale + vec3(0.0, time * Speed, time * Speed * 0.5));
+    float heat = smoothstep(0.42, 0.72, n);
+    s.albedo = mix(Cold, Hot, heat);
+    s.emissive = Hot * heat * 1.6;
+}
+)glsl", materials);
+    Entity wave = scene.createMaterial("Fala", R"glsl(// Fala: deformacja wierzchołków (vertex) + kolor zależny od wysokości.
+uniform float Amplitude = 0.12; // siła falowania
+uniform float Frequency = 9.0;  // liczba fal na wysokość
+uniform color Tint = color(0.35, 0.85, 1.0);
+
+void vertex(inout Vertex v) {
+    v.position.xz *= 1.0 + Amplitude * sin(v.position.y * Frequency - time * 3.0);
+}
+
+void surface(inout Surface s) {
+    float band = sin(s.localPos.y * Frequency - time * 3.0) * 0.5 + 0.5;
+    s.albedo *= mix(vec3(1.0), Tint, band);
+    s.emissive = Tint * band * 0.25;
+}
+)glsl", materials);
+    ball.get<scene::PartComponent>().material = lava.id();
+    pillar.get<scene::PartComponent>().material = wave.id();
 
     // Fizyka: tu pojawia sie gracz (Graj, F5), obok stos skrzyn (anchored = false) i przycisk z touch.
     addPart("SpawnLocation", PrimitiveShape::Block, {}, base + glm::dvec3(0.0, 0.5, 16.0), {6.0, 1.0, 6.0},

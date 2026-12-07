@@ -14,7 +14,7 @@ ViewportRect drawDocumentTabs(EditorContext& ctx, const ViewportRect& central) {
     // Zakladki usunietych skryptow znikaja same (usuniecie, nowa scena, cofanie).
     std::erase_if(docs.scripts, [&](UUID id) {
         const scene::Entity e = ctx.scene.findById(id);
-        return !e || !e.has<scene::ScriptComponent>();
+        return !e || !(e.has<scene::ScriptComponent>() || e.has<scene::MaterialComponent>());
     });
     if (docs.active == DocumentKind::Script &&
         std::find(docs.scripts.begin(), docs.scripts.end(), docs.activeScript) == docs.scripts.end()) {

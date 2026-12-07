@@ -7,7 +7,7 @@
           \                 /
            kaput  (platform, render, camera, ui, Engine)   <- okno, Vulkan, ImGui, pętla główna
               |
-           kaput_core (core, math, geometry, world, scene, scripting, physics)  <- czysta logika, bez GPU, testowana
+           kaput_core (core, math, geometry, world, scene, scripting, physics, shader)  <- czysta logika, bez GPU, testowana
               |
   glm · EnTT · nlohmann_json · Lua 5.4 · Jolt Physics · (GLFW · volk · VMA · Vulkan-Headers · Dear ImGui · ImGuizmo dla kaput)
 ```
@@ -51,7 +51,7 @@ Renderery wysokiego poziomu:
 | Klasa | Rola |
 |---|---|
 | `TerrainRenderer` | bufory chunków, frustum culling, rysowanie terenu |
-| `MeshRenderer` | jedna siatka na prymityw (współdzielona), rysowanie Partów sceny + obrys zaznaczenia |
+| `MeshRenderer` | jedna siatka na prymityw (współdzielona), materiały (kompilacja w tle, pipeline'y, UBO parametrów), rysowanie Partów sceny + obrys zaznaczenia |
 | `SceneRenderer` | spina wszystko: teren + Party + oświetlenie + floating origin; tego używają gra i edytor |
 
 ## Otwarty świat
@@ -101,8 +101,9 @@ Wątki Jolt (`JobSystemThreadPool`, 1–3 wątki) działają tylko wewnątrz `up
 
 ## Shadery i materiały
 
-Dziś: shadery silnika w `engine/shaders/`, kompilowane przy budowaniu. Docelowo także własne shadery
-użytkownika (materiały) kompilowane w locie – projekt i zasady zgodności: [SHADERS.md](SHADERS.md).
+Shadery silnika w `engine/shaders/` są kompilowane przy budowaniu. Shadery użytkownika (materiały, obiekty sceny)
+kompiluje w locie `kaput/shader` (glslang jako biblioteka w `kaput_core`, bez GPU – testowane); `MeshRenderer`
+robi to w wątkach `JobSystem` i podmienia pipeline w wątku głównym (hot reload). Opis: [SHADERS.md](SHADERS.md).
 Kontrakt, którego pilnujemy: set 0 = `FrameUniforms` (tylko dopisywanie pól na końcu), set 1 = materiał,
 push constants ≤ 128 B na dane obiektu.
 

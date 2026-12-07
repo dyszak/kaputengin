@@ -11,6 +11,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 sunDir;    // xyz = kierunek do slonca, w = swiatlo otoczenia
     vec4 skyFog;    // rgb = kolor nieba, a = gestosc mgly
     vec4 time;      // x = sekundy od startu, y = czas klatki (dt)
+    vec4 origin;    // xyz = floating origin: pozycja w swiecie = pozycja renderowania + origin
 } frame;
 
 vec3 applyLighting(vec3 albedo, vec3 normal) {

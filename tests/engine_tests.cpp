@@ -10,6 +10,7 @@
 #include <kaput/scripting/ApiDocs.h>
 #include <kaput/scripting/LuaLexer.h>
 #include <kaput/scripting/ScriptEngine.h>
+#include <kaput/shader/SurfaceShader.h>
 #include <kaput/world/ChunkMesher.h>
 #include <kaput/world/FloatingOrigin.h>
 #include <kaput/world/TerrainGenerator.h>
@@ -18,6 +19,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <map>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
 #include <thread>
@@ -642,8 +645,10 @@ void apiDocs() {
     using scripting::ApiKind;
     std::string code = "local o = scene.create('Part')\nlocal v = vec3(1, 2, 3)\nlocal q = quat.euler(0, 90, 0)\n"
                        "local c = color(1, 0, 0)\nlocal cn = every(1, function() end)\n";
-    const std::unordered_set<std::string_view> skipOwners = {"Player", "Contact", "RayHit"};
-    const std::unordered_set<std::string> mayBeNil = {"self", "script", "player", "Object.parent", "Object.enabled"};
+    const std::unordered_set<std::string_view> skipOwners = {"Player", "Contact", "RayHit", "glsl", "Surface", "Vertex", "frame"};
+    const std::unordered_set<std::string> mayBeNil = {"self", "script", "player", "Object.parent", "Object.enabled",
+                                                      "Object.material", "Object.source", "Object.transparent",
+                                                      "Object.doubleSided"};
     std::unordered_map<std::string, std::string> documented; // owner -> lista nazw w Lua
     for (const scripting::ApiEntry& e : scripting::apiEntries()) {
         CHECK(!e.signature.empty() && !e.summary.empty());
@@ -757,6 +762,157 @@ void asyncLog() {
     log::flush();
 }
 
+// Shadery "surface" materialow: parametry (uniform), generowanie, kompilacja w locie, bledy z numerem linii.
+void surfaceShader() {
+    using namespace kaput::shader;
+    const std::string src = "// komentarz z polskimi znakami: \xc5\xbc\xc3\xb3\xc5\x82\xc4\x87\n"
+                            "uniform float Speed = 2.5;   // szybkosc\n"
+                            "uniform color Glow = color(1, 0.5, 0);\n"
+                            "uniform vec2 Tile = vec2(3);\n"
+                            "uniform bool Pulse = true;\n"
+                            "void surface(inout Surface s) {\n"
+                            "    s.emissive = Glow * noise(s.localPos * Speed) * (Pulse ? 1.0 : 0.0);\n"
+                            "    s.albedo *= fbm(vec3(Tile, time));\n"
+                            "}\n";
+    const SurfaceInfo info = parseSurfaceShader(src);
+    CHECK(info.errors.empty() && info.hasSurface && !info.hasVertex);
+    CHECK(info.params.size() == 4);
+    const ParamInfo* speed = info.find("Speed");
+    CHECK(speed && speed->type == ParamType::Float && speed->defaultValue.x == 2.5f && speed->comment == "szybkosc");
+    const ParamInfo* glow = info.find("Glow");
+    CHECK(glow && glow->type == ParamType::Color && glow->offset == 16 && glow->defaultValue.y == 0.5f);
+    const ParamInfo* tile = info.find("Tile");
+    CHECK(tile && tile->offset == 32 && tile->defaultValue.y == 3.0f); // std140: vec2 wyrownany do 8
+    CHECK(info.find("Pulse") && info.find("Pulse")->offset == 40 && info.uniformSize == 48);
+
+    const CompiledSurface ok = compileSurfaceShader(src);
+    if (!ok.errors.empty()) std::printf("    %d: %s\n", ok.errors[0].line, ok.errors[0].message.c_str());
+    CHECK(ok.ok() && ok.vertex.size() > 10 && ok.fragment[0] == 0x07230203u); // magic SPIR-V
+
+    std::map<std::string, glm::vec4> values{{"Speed", glm::vec4(7.0f)}};
+    const std::vector<std::byte> packed = packParams(info, values);
+    float f = 0.0f;
+    std::memcpy(&f, packed.data(), 4);
+    CHECK(packed.size() == 48 && f == 7.0f);
+    std::memcpy(&f, packed.data() + 16, 4);
+    CHECK(f == 1.0f); // Glow.r domyslne
+
+    // blad w kodzie uzytkownika -> numer linii z kodu uzytkownika
+    const CompiledSurface bad = compileSurfaceShader("uniform float A = 1.0;\nvoid surface(inout Surface s) {\n  s.albedo = nope;\n}\n");
+    CHECK(!bad.ok() && !bad.errors.empty() && bad.errors[0].line == 3);
+    // zla wartosc domyslna, nieobslugiwany typ, brak surface()
+    CHECK(parseSurfaceShader("uniform vec3 C = vec3(1, 2);\n").errors.size() == 1);
+    CHECK(parseSurfaceShader("uniform mat4 M;\n").errors.at(0).line == 1);
+    CHECK(compileSurfaceShader("uniform float A = 1.0;\n").errors.at(0).line == 1);
+    // vertex(): deformacja; kod surface() nie trafia do etapu wierzcholka (discard tylko we fragmentach)
+    const CompiledSurface wave = compileSurfaceShader(
+        "void vertex(inout Vertex v) { v.position.y += sin(time + v.position.x) * 0.1; }\n"
+        "void surface(inout Surface s) { if (s.localPos.x > 0.4) discard; }\n");
+    if (!wave.errors.empty()) std::printf("    %d: %s\n", wave.errors[0].line, wave.errors[0].message.c_str());
+    CHECK(wave.ok() && wave.info.hasVertex);
+    // domyslny szablon materialu sie kompiluje
+    CHECK(compileSurfaceShader(defaultMaterialSource()).ok());
+}
+
+// Materialy w scenie: zapis/odczyt, duplikowanie, API Lua (part.material, setParam/param).
+void materials() {
+    scene::Scene s;
+    auto folder = s.createEntity("Materialy");
+    auto lava = s.createMaterial("Lawa", "uniform float Speed = 1.0;\nuniform color Glow = color(1, 0, 0);\n"
+                                         "uniform vec2 Tile = vec2(2);\nvoid surface(inout Surface s) { s.emissive = Glow; }\n",
+                                 folder);
+    lava.get<scene::MaterialComponent>().params["Speed"] = glm::vec4(3.0f, 0, 0, 0);
+    lava.get<scene::MaterialComponent>().transparent = true;
+    auto part = s.createPart("Kostka", geometry::PrimitiveShape::Block);
+    part.get<scene::PartComponent>().material = lava.id();
+    CHECK(lava.objectClass() == scene::ObjectClass::Material);
+
+    // zapis -> odczyt
+    const std::string json = scene::SceneSerializer::toJson(s);
+    scene::Scene loaded;
+    CHECK(scene::SceneSerializer::fromJson(loaded, json));
+    auto lava2 = loaded.findById(lava.id());
+    CHECK(lava2 && lava2.has<scene::MaterialComponent>());
+    CHECK(lava2.get<scene::MaterialComponent>().params.at("Speed").x == 3.0f);
+    CHECK(lava2.get<scene::MaterialComponent>().transparent);
+    CHECK(loaded.findById(part.id()).get<scene::PartComponent>().material == lava.id());
+    CHECK(scene::SceneSerializer::toJson(loaded) == json);
+
+    // duplikat Partu wskazuje ten sam material, duplikat materialu kopiuje kod
+    auto partCopy = s.duplicate(part);
+    CHECK(partCopy.get<scene::PartComponent>().material == lava.id());
+    auto lavaCopy = s.duplicate(lava);
+    CHECK(lavaCopy.has<scene::MaterialComponent>() && lavaCopy.get<scene::MaterialComponent>().source ==
+                                                         lava.get<scene::MaterialComponent>().source);
+
+    scripting::ScriptEngine engine(s);
+    const bool ok = engine.run(R"lua(
+        local lawa = scene.find("Materialy/Lawa")
+        assert(lawa:isA("Material") and lawa.class == "Material")
+        local p = scene.find("Kostka")
+        assert(p.material == lawa)
+        assert(lawa:param("Speed") == 3)
+        lawa:setParam("Speed", 5)
+        lawa:setParam("Glow", color(0, 1, 0))
+        lawa:setParam("Tile", {4, 8})
+        assert(lawa:param("Glow") == color(0, 1, 0))
+        assert(lawa:param("Tile")[2] == 8)
+        assert(not pcall(function() lawa:setParam("Brak", 1) end))
+        assert(not pcall(function() p.material = scene.find("Materialy") end)) -- Folder to nie material
+        lawa.doubleSided = true
+        p.material = nil
+        local nowy = scene.create("Material", { name = "Nowy" })
+        assert(nowy:isA("Material") and nowy.source:find("surface"))
+        p.material = nowy
+        local kopia = lawa:clone({ name = "Kopia" })
+        assert(kopia:isA("Material") and kopia:param("Speed") == 5 and kopia.parent == lawa.parent)
+    )lua", "materials");
+    if (!ok) std::printf("    %s\n", engine.lastError().c_str());
+    CHECK(ok);
+    const auto& mc = lava.get<scene::MaterialComponent>();
+    CHECK(mc.params.at("Speed").x == 5.0f && mc.params.at("Glow").y == 1.0f && mc.params.at("Tile").y == 8.0f);
+    CHECK(mc.doubleSided);
+    const scene::Entity nowy = s.findById(part.get<scene::PartComponent>().material);
+    CHECK(nowy && nowy.name() == "Nowy");
+}
+
+// Edytor kodu w trybie GLSL: leksyka, podpowiedzi (Surface, parametry), Ctrl+klik, sygnatury.
+void shaderCompletion() {
+    using namespace kaput::scripting;
+    LexState st;
+    std::vector<Token> tokens;
+    tokenizeGlslLine("vec3 c = mix(a, b, 0.5); // x", st, tokens);
+    CHECK(tokens.front().kind == TokenKind::Keyword && tokens.back().kind == TokenKind::Comment);
+    tokenizeGlslLine("float a; /* start", st, tokens);
+    CHECK(st.longComment);
+    tokenizeGlslLine("koniec */ int b;", st, tokens);
+    CHECK(!st.longComment && tokens.front().kind == TokenKind::Comment && tokens.back().kind == TokenKind::Punct);
+
+    const std::string code = "uniform float Speed = 1.0;\nvoid surface(inout Surface s) {\n    s.al";
+    auto c = completeShaderAt(code, code.size());
+    CHECK(hasItem(c, "albedo") && hasItem(c, "alpha") && !hasItem(c, "position2"));
+    const std::string code2 = "uniform float Speed = 1.0;\nvoid surface(inout Surface s) {\n    float x = Spe";
+    c = completeShaderAt(code2, code2.size());
+    CHECK(hasItem(c, "Speed"));
+    const std::string code3 = "void surface(inout Surface s) {\n    s.emissive = vec3(no";
+    c = completeShaderAt(code3, code3.size());
+    CHECK(hasItem(c, "noise") && hasItem(c, "normalize"));
+    const std::string code4 = "void vertex(inout Vertex v) {\n    v.";
+    c = completeShaderAt(code4, code4.size());
+    CHECK(hasItem(c, "position") && hasItem(c, "normal") && !hasItem(c, "albedo"));
+    CHECK(completeShaderAt("// s.al", 7).items.empty()); // komentarz
+
+    const std::string code5 = "void surface(inout Surface s) { s.albedo = mix(s.albedo, vec3(1.0), ";
+    auto span = resolveShaderAt(code5, code5.find("albedo") + 2);
+    CHECK(span && apiId(*span->entry) == "Surface.albedo" && findApi("Surface.albedo"));
+    span = resolveShaderAt(code5, code5.find("mix") + 1);
+    CHECK(span && apiId(*span->entry) == "glsl.mix");
+    const auto call = callShaderAt(code5, code5.size());
+    CHECK(call && call->entry->name == "mix" && call->argument == 2);
+    // podpowiedzi Lua nie widza wpisow shaderow
+    CHECK(!hasItem(completeAt("smoothst", 8), "smoothstep"));
+}
+
 int main() {
     log::setMinLevel(log::Level::Warn);
 
@@ -771,6 +927,8 @@ int main() {
         {"deleteDuringPlay", deleteDuringPlay},     {"sceneSettingsSerialization", sceneSettingsSerialization},
         {"luaLexer", luaLexer},             {"apiDocs", apiDocs},
         {"apiCompletion", apiCompletion},       {"asyncLog", asyncLog},
+        {"surfaceShader", surfaceShader},     {"materials", materials},
+        {"shaderCompletion", shaderCompletion},
     };
 
     for (const auto& t : tests) {

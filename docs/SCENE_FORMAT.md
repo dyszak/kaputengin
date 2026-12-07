@@ -56,20 +56,23 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `part.color` | vec3 | kolor RGB 0–1 |
 | `part.anchored` | bool | zakotwiczony (domyślnie `true`); `false` = fizyka w trybie Graj ([PHYSICS.md](PHYSICS.md)) |
 | `part.canCollide` | bool | czy zderza się z innymi (domyślnie `true`) |
+| `part.material` | uint64 | UUID obiektu klasy Material; brak / `0` = zwykłe oświetlenie ([SHADERS.md](SHADERS.md)) |
 | `attrs` | obiekt | własne dane obiektu (Lua `obj.attrs`, Właściwości → Atrybuty): liczba, bool, tekst, `{"vec3": [x,y,z]}`, `{"color": [r,g,b]}`; zapisywane tylko gdy niepuste |
 | `script.source` | string | kod Lua skryptu (zob. [SCRIPTING.md](SCRIPTING.md)) |
 | `script.enabled` | bool | czy skrypt uruchamia się w trybie Graj |
+| `material.source` | string | kod GLSL materiału (shader „surface”) |
+| `material.params` | obiekt | wartości parametrów: nazwa → `[x, y, z, w]` (tylko te zmienione względem kodu) |
+| `material.transparent` | bool | mieszanie wg `s.alpha` |
+| `material.doubleSided` | bool | rysowanie tylnych ścian |
 
 Brak `physics` / `player` w starszych plikach = wartości domyślne (jak w przykładzie).
 
-Obiekt ma `part` (klasa Part), `script` (klasa Script) albo żadne z nich (Folder). Przykład skryptu:
+Obiekt ma `part` (klasa Part), `script` (klasa Script), `material` (klasa Material) albo żadne z nich (Folder). Przykład skryptu:
 
 ```json
 { "id": 555, "name": "Obrot", "parent": 9876543210987, "transform": { "position": [0,0,0], "rotation": [1,0,0,0], "scale": [1,1,1] },
   "script": { "source": "print('hej')\n", "enabled": true } }
 ```
-
-Planowane (zgodnie wstecz, opcjonalne): `part.material` – ścieżka materiału z własnym shaderem ([SHADERS.md](SHADERS.md)).
 
 Encje są zapisywane **w głąb** (rodzic przed dziećmi, dzieci w kolejności z Eksploratora), więc odczyt może
 od razu podpiąć dziecko do rodzica. Brakujące pola przyjmują wartości domyślne.

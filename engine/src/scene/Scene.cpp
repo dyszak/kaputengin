@@ -37,6 +37,12 @@ Entity Scene::createScript(const std::string& name, const std::string& source, E
     return e;
 }
 
+Entity Scene::createMaterial(const std::string& name, const std::string& source, Entity parent) {
+    Entity e = createEntity(name, parent);
+    e.add<MaterialComponent>(MaterialComponent{.source = source});
+    return e;
+}
+
 std::vector<entt::entity>& Scene::siblingList(entt::entity parent) {
     if (parent == entt::null) return m_roots;
     return m_registry.get<HierarchyComponent>(parent).children;
@@ -87,6 +93,10 @@ Entity Scene::duplicateRecursive(Entity source, Entity parent) {
     if (source.has<ScriptComponent>()) {
         const ScriptComponent script = source.get<ScriptComponent>();
         copy.add<ScriptComponent>(script);
+    }
+    if (source.has<MaterialComponent>()) {
+        const MaterialComponent material = source.get<MaterialComponent>();
+        copy.add<MaterialComponent>(material);
     }
 
     const std::vector<entt::entity> children = source.children();

@@ -20,8 +20,8 @@ Układ paneli zapisuje się w `kaputstudio.ini` w katalogu roboczym (Widok → P
 | Właściwości | `panels/Properties.cpp` | nazwa, transformacja (pozycja, obrót w stopniach, rozmiar), kształt i kolor Partu, Atrybuty (własne dane obiektu), ustawienia oświetlenia, terenu, fizyki i gracza |
 | Wstaw | `panels/Toolbox.cpp` | Blok, Kula, Walec, Klin, Płyta, Folder – wstawiane przed kamerą, do zaznaczonego Folderu |
 | Konsola | `panels/Output.cpp` | logi silnika i edytora (także `print` z Lua), filtr, poziomy |
-| Zakładki | `panels/Documents.cpp` | pasek nad widokiem: **Scena**, otwarte skrypty, **Dokumentacja API**; `+` nowy skrypt, `?` dokumentacja, Ctrl+W / środkowy przycisk myszy zamyka |
-| Edytor kodu | `panels/ScriptEditor.cpp` + `widgets/CodeEditor.cpp` | zakładka skryptu: kolorowanie składni, podpowiedzi, sygnatury, sprawdzanie składni na bieżąco, błędy wykonania przy linii; w trakcie gry tylko do odczytu |
+| Zakładki | `panels/Documents.cpp` | pasek nad widokiem: **Scena**, otwarte skrypty i materiały, **Dokumentacja API**; `+` nowy skrypt, `?` dokumentacja, Ctrl+W / środkowy przycisk myszy zamyka |
+| Edytor kodu | `panels/ScriptEditor.cpp` + `widgets/CodeEditor.cpp` | zakładka skryptu (Lua) albo materiału (GLSL): kolorowanie składni, podpowiedzi, sygnatury, sprawdzanie na bieżąco (Lua: składnia, GLSL: kompilacja w tle), błędy przy linii; w trakcie gry tylko do odczytu |
 | Dokumentacja API | `panels/ApiReference.cpp` | spis i wyszukiwarka Kaput Lua API, opis, przykłady z kolorowaniem, linki do typów |
 | Widok 3D | `panels/Viewport.cpp` | kamera, zaznaczanie kliknięciem (raycast), gizmo (ImGuizmo), statystyki |
 
@@ -93,7 +93,17 @@ podświetlają linię w kodzie; kliknięcie błędu `[Lua] ...` w Konsoli otwier
 Podpowiedzi i dokumentacja korzystają z bazy `engine/src/scripting/ApiDocs.cpp` (typy zmiennych są zgadywane
 z przypisań, np. `local p = scene.find(...)` → obiekt, oraz z nazw parametrów `other`, `contact`, `hit`).
 
-Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładkę skryptu o tej nazwie.
+Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładkę skryptu (albo materiału) o tej nazwie.
+
+## Materiały (własne shadery)
+
+- **Wstaw → Materiał** tworzy materiał w folderze `Materialy` (zaznaczony Part od razu go dostaje) i otwiera kod GLSL.
+  Także: Właściwości Partu → Materiał → „+ Nowy materiał...”, PPM na Parcie → Wstaw do środka → Nowy materiał.
+- Kod kompiluje się w tle po chwili bez pisania; widok 3D przełącza się na nową wersję od razu (hot reload).
+  Błędy: znacznik przy linii i pasek stanu; w Konsoli `[Shader] Nazwa:linia:` (klik → kod).
+- Właściwości materiału: parametry z linii `uniform` (suwaki, próbnik koloru; PPM → wartość z kodu),
+  Przezroczysty, Dwustronny, liczba Partów, które go używają. Właściwości Partu: wybór materiału + przycisk „Kod”.
+- Język shaderów i API: [SHADERS.md](SHADERS.md).
 
 ## Cofanie
 

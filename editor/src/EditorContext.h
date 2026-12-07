@@ -75,7 +75,7 @@ struct PlayerCamera {
 // Zakladki w srodkowej czesci okna (pasek nad widokiem 3D).
 enum class DocumentKind { Scene, Script, Docs };
 struct Documents {
-    std::vector<UUID> scripts;           // otwarte skrypty (kolejnosc zakladek)
+    std::vector<UUID> scripts;           // otwarte skrypty i materialy (kolejnosc zakladek)
     bool docsOpen = false;
     DocumentKind active = DocumentKind::Scene;
     UUID activeScript{0};
@@ -142,11 +142,15 @@ struct EditorContext {
     scene::Entity insertPart(geometry::PrimitiveShape shape, scene::Entity parent = {});
     scene::Entity insertFolder(scene::Entity parent = {});
     scene::Entity insertScript(scene::Entity parent = {});
-    void openScript(scene::Entity script, int line = 0); // zakladka z kodem (line > 0: przejdz do linii)
+    // Nowy material w folderze "Materialy" (tworzony w razie potrzeby); zaznaczony Part dostaje ten material.
+    scene::Entity insertMaterial(scene::Entity forPart = {});
+    // Zakladka z kodem skryptu albo materialu (line > 0: przejdz do linii).
+    void openScript(scene::Entity script, int line = 0);
     void closeScript(UUID script);
     void openDocs(std::string_view entryId = {});         // zakladka Dokumentacja API (apiId wpisu)
     void showScene();
-    // "[Lua] Rodzic.Skrypt:12: ..." -> otwiera ten skrypt w linii 12. Zwraca false, gdy to nie blad skryptu.
+    // "[Lua] Rodzic.Skrypt:12: ..." / "[Shader] Material:3: ..." -> otwiera kod w tej linii.
+    // Zwraca false, gdy to nie blad skryptu ani shadera.
     bool openScriptFromLog(std::string_view logText);
     // Nazwa skryptu w komunikatach Lua: "Rodzic.Skrypt" (jak w ScriptEngine::start).
     [[nodiscard]] static std::string scriptChunkName(scene::Entity script);

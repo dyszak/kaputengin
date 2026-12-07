@@ -39,7 +39,9 @@ Nowy plik `.cpp` silnika dopisz do odpowiedniej listy w `engine/CMakeLists.txt`
 4. Układ: set 0 = `Renderer::frameSetLayout()` (uniformy klatki), set 1 zarezerwowany dla materiałów,
    dane per obiekt w push constants (≤ 128 B).
 5. Nowe dane klatki: pole na **końcu** `FrameUniforms` i bloku `FrameData` w `frame.glsl` (popraw `static_assert`).
-   To kontrakt także dla przyszłych shaderów użytkownika – zob. [SHADERS.md](SHADERS.md).
+   To kontrakt także dla shaderów użytkownika (materiałów) – zob. [SHADERS.md](SHADERS.md).
+6. Nowa funkcja / pole dla shaderów użytkownika: biblioteka w `engine/src/shader/SurfaceShader.cpp` (`kLibrary`)
+   + wpis w `engine/src/scripting/ShaderDocs.cpp` (dokumentacja i podpowiedzi) + [SHADERS.md](SHADERS.md).
 
 ## Nowy panel edytora
 

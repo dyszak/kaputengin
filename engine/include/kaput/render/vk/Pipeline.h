@@ -21,6 +21,7 @@ struct GraphicsPipelineDesc {
     bool depthTest = true;
     bool depthWrite = true;
     VkCompareOp depthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL; // reverse-Z
+    bool alphaBlend = false; // przezroczystosc: src * a + dst * (1 - a)
 };
 
 VkShaderModule createShaderModule(VkDevice device, std::span<const std::uint32_t> spirv);

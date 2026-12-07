@@ -51,7 +51,7 @@ bool containsNoCase(std::string_view hay, std::string_view needle) {
 }
 
 // Akapity opisu: zwykly tekst albo kod (akapit bez kropki/dwukropka na koncu).
-void drawDetails(std::string_view details) {
+void drawDetails(std::string_view details, bool glsl = false) {
     std::size_t pos = 0;
     while (pos < details.size()) {
         std::size_t end = details.find("\n\n", pos);
@@ -72,7 +72,7 @@ void drawDetails(std::string_view details) {
             ImGui::BeginChild(ImGui::GetID(para.data()), ImVec2(-FLT_MIN, h), ImGuiChildFlags_Borders,
                               ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::SetCursorPos(ImVec2(8.0f, 6.0f));
-            drawHighlightedCode(para);
+            drawHighlightedCode(para, glsl);
             ImGui::EndChild();
             ImGui::PopStyleColor();
             if (ImGui::BeginPopupContextItem("##copy")) {
@@ -175,7 +175,10 @@ void drawEntryPage(DocsState& st, const ApiEntry& e) {
     ImGui::Spacing();
     ImGui::TextWrapped("%.*s", static_cast<int>(e.summary.size()), e.summary.data());
     ImGui::Spacing();
-    if (!e.details.empty()) drawDetails(e.details);
+    if (!e.details.empty()) {
+        const bool glsl = e.owner == "glsl" || e.owner == "Surface" || e.owner == "Vertex" || e.owner == "frame";
+        drawDetails(e.details, glsl);
+    }
 
     // Typ wyniku / pola - link do jego strony
     const std::string_view resultType = !e.returns.empty() ? e.returns : e.type;

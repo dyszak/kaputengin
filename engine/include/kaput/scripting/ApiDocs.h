@@ -88,4 +88,13 @@ struct CallInfo {
 // Uwzglednia zmienne lokalne zadeklarowane przed pozycja `at`.
 [[nodiscard]] std::string expressionType(std::string_view text, std::string_view expression, std::size_t at);
 
+// ---- shadery materialow (GLSL, docs/SHADERS.md) ----
+// Wpisy dokumentacji shaderow (wlasciciele "glsl", "Surface", "Vertex", "frame") sa w apiEntries()/apiTypes()
+// razem z Lua - panel dokumentacji pokazuje oba jezyki; podpowiedzi Lua ich nie widza.
+[[nodiscard]] std::span<const ApiEntry> shaderApiEntries();
+[[nodiscard]] std::span<const ApiType> shaderApiTypes();
+[[nodiscard]] Completion completeShaderAt(std::string_view text, std::size_t cursor, bool explicitRequest = false);
+[[nodiscard]] std::optional<ApiSpan> resolveShaderAt(std::string_view text, std::size_t offset);
+[[nodiscard]] std::optional<CallInfo> callShaderAt(std::string_view text, std::size_t cursor);
+
 } // namespace kaput::scripting

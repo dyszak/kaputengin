@@ -395,6 +395,23 @@ GpuBuffer Renderer::createBuffer(const void* data, VkDeviceSize size, VkBufferUs
     return result;
 }
 
+GpuBuffer Renderer::createMappedBuffer(VkDeviceSize size, VkBufferUsageFlags usage, void** mapped) {
+    GpuBuffer result;
+    result.size = size;
+    const VkBufferCreateInfo info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage};
+    VmaAllocationCreateInfo alloc{};
+    alloc.usage = VMA_MEMORY_USAGE_AUTO;
+    alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo allocInfo{};
+    KAPUT_VK_CHECK(vmaCreateBuffer(m_context->allocator(), &info, &alloc, &result.buffer, &result.allocation, &allocInfo));
+    if (mapped) *mapped = allocInfo.pMappedData;
+    return result;
+}
+
+void Renderer::flushMappedBuffer(const GpuBuffer& buffer) {
+    if (buffer) vmaFlushAllocation(m_context->allocator(), buffer.allocation, 0, buffer.size);
+}
+
 void Renderer::recordUploads(VkCommandBuffer cmd) {
     if (m_pendingUploads.empty()) return;
 

@@ -65,9 +65,18 @@ void writeEntity(const Scene& scene, entt::entity handle, json& out) {
             {"anchored", part->anchored},
             {"canCollide", part->canCollide},
         };
+        if (part->material.valid()) e["part"]["material"] = part->material.value();
     }
     if (const auto* script = reg.try_get<ScriptComponent>(handle)) {
         e["script"] = {{"source", script->source}, {"enabled", script->enabled}};
+    }
+    if (const auto* material = reg.try_get<MaterialComponent>(handle)) {
+        json params = json::object();
+        for (const auto& [name, v] : material->params) params[name] = json::array({v.x, v.y, v.z, v.w});
+        e["material"] = {{"source", material->source},
+                         {"params", std::move(params)},
+                         {"transparent", material->transparent},
+                         {"doubleSided", material->doubleSided}};
     }
     if (const auto* attrs = reg.try_get<AttributesComponent>(handle); attrs && !attrs->values.empty()) {
         json a = json::object();
@@ -182,6 +191,7 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 part.color = vec3FromJson(p->value("color", json()), part.color);
                 part.anchored = p->value("anchored", true);
                 part.canCollide = p->value("canCollide", true);
+                part.material = UUID(p->value("material", std::uint64_t{0}));
                 entity.add<PartComponent>(part);
             }
             if (const auto sc = e.find("script"); sc != e.end()) {
@@ -189,6 +199,18 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 script.source = sc->value("source", std::string());
                 script.enabled = sc->value("enabled", true);
                 entity.add<ScriptComponent>(script);
+            }
+            if (const auto m = e.find("material"); m != e.end() && m->is_object()) {
+                MaterialComponent material;
+                material.source = m->value("source", std::string());
+                material.transparent = m->value("transparent", false);
+                material.doubleSided = m->value("doubleSided", false);
+                const json params = m->value("params", json::object());
+                for (const auto& [name, v] : params.items()) {
+                    if (!v.is_array() || v.size() != 4) continue;
+                    material.params[name] = glm::vec4(v[0].get<float>(), v[1].get<float>(), v[2].get<float>(), v[3].get<float>());
+                }
+                entity.add<MaterialComponent>(std::move(material));
             }
             if (const auto a = e.find("attrs"); a != e.end() && a->is_object()) {
                 AttributesComponent attrs;

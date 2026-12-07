@@ -73,7 +73,7 @@ Pętla bez `wait()` jest przerywana po ok. 1 s z błędem, a edytor się nie zaw
 | `scene.find(ścieżka)` | obiekt po ścieżce od korzenia: `"Domek/Ściana"`, albo `nil` |
 | `scene.findAll(nazwa)` | tablica wszystkich obiektów o tej nazwie (w całej scenie) |
 | `scene.children()` | obiekty w korzeniu sceny |
-| `scene.create(klasa, pola?)` | nowy obiekt: `"Part"` albo `"Folder"`, a `pola` to dowolne zapisywalne pola obiektu (także `parent`, `attrs`). Nowy Part ma rozmiar 2×2×2 i `anchored = false`, więc spada |
+| `scene.create(klasa, pola?)` | nowy obiekt: `"Part"`, `"Folder"` albo `"Material"` (z kodem przykładowym), a `pola` to dowolne zapisywalne pola obiektu (także `parent`, `attrs`). Nowy Part ma rozmiar 2×2×2 i `anchored = false`, więc spada |
 | `scene.raycast(skąd, kierunek, zasięg?, pomiń?)` | promień (domyślny zasięg 1000 m); `pomiń` = obiekt albo tablica obiektów. Zwraca `nil` albo `{ object, terrain, position, normal, distance }` (`object = nil` przy trafieniu w teren) |
 | `scene.on("update", fn(dt))` | `fn` co klatkę; zwraca `Connection` |
 | `scene.gravity` | `vec3`, zapis zmienia grawitację w trakcie gry |
@@ -109,8 +109,30 @@ Obiekt to uchwyt do encji sceny. Po `:destroy()` pola `alive` i `id` dalej dzia�
 | `velocity` | vec3 | tak | prędkość liniowa (m/s) |
 | `angularVelocity` | vec3 | tak | prędkość obrotowa (rad/s, wokół osi wektora) |
 | `mass` | number | – | masa w kg (0 dla zakotwiczonych i przed pierwszą klatką fizyki) |
+| `material` | Object? | tak | materiał z własnym shaderem ([SHADERS.md](SHADERS.md)); `nil` = zwykłe oświetlenie |
 
 Skrypt ma pole `enabled` (zapisywalne). Zmiana działa przy następnym starcie gry.
+
+### Materiały
+
+Materiał (klasa `Material`) to obiekt z kodem GLSL – zob. [SHADERS.md](SHADERS.md). Zmiany widać od razu.
+
+| Pole / metoda | Opis |
+|---|---|
+| `source` | kod shadera (string, zapisywalny – nowy kod kompiluje się w tle) |
+| `transparent`, `doubleSided` | boolean: mieszanie wg `s.alpha`; rysowanie tylnych ścian |
+| `:setParam(nazwa, wartość)` | wartość parametru `uniform`: number (`float`/`int`), boolean, `color`, `vec3`, tabela `{x, y}` / `{x, y, z, w}` (`vec2`/`vec4`); nieznana nazwa albo zły typ = błąd |
+| `:param(nazwa)` | aktualna wartość parametru (domyślna z kodu, jeśli nie ustawiono) |
+
+```lua
+local lawa = scene.find("Materialy/Lawa")
+scene.find("Kostka").material = lawa
+scene.on("update", function(dt)
+    lawa:setParam("Speed", 0.25 + math.sin(time()) * 0.2)
+end)
+```
+
+Parametry są wspólne dla wszystkich Partów z tym materiałem; inny wygląd jednego Partu = `material:clone()`.
 
 ### Metody
 
@@ -122,7 +144,7 @@ Skrypt ma pole `enabled` (zapisywalne). Zmiana działa przy następnym starcie g
 | `:child(nazwa)` | bezpośrednie dziecko o nazwie albo `nil` |
 | `:find(ścieżka)` | potomek po ścieżce `"a/b/c"` |
 | `:children()`, `:descendants()` | tablice obiektów |
-| `:isA(klasa)` | `"Part"`, `"Folder"`, `"Script"` albo `"Object"` (każdy obiekt) |
+| `:isA(klasa)` | `"Part"`, `"Folder"`, `"Script"`, `"Material"` albo `"Object"` (każdy obiekt) |
 | `:isDescendantOf(obj)` | czy leży (pośrednio) w `obj` |
 | `:translate(v)` | przesunięcie w świecie |
 | `:rotate(oś, stopnie)` | obrót wokół osi świata, w miejscu |

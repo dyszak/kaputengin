@@ -14,9 +14,10 @@ void EditorApp::onInit(Engine& engine) {
     m_ctx.sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
     if (m_startupScene.empty() || !m_ctx.openScene(m_startupScene)) m_ctx.loadDemoScene();
     if (!m_startupScript.empty()) {
-        for (const entt::entity handle : m_ctx.scene.registry().view<scene::ScriptComponent>()) {
+        // skrypt albo material o tej nazwie
+        for (const auto& [handle, hierarchy] : m_ctx.scene.registry().view<scene::HierarchyComponent>().each()) {
             const scene::Entity e(handle, &m_ctx.scene);
-            if (e.name() == m_startupScript) {
+            if ((e.has<scene::ScriptComponent>() || e.has<scene::MaterialComponent>()) && e.name() == m_startupScript) {
                 m_ctx.openScript(e);
                 break;
             }

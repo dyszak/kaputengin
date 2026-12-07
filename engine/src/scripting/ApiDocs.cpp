@@ -1,5 +1,7 @@
 #include "kaput/scripting/ApiDocs.h"
 
+#include "CompletionUtil.h"
+
 #include "kaput/scripting/LuaLexer.h"
 
 #include <algorithm>
@@ -12,6 +14,8 @@ namespace kaput::scripting {
 namespace {
 
 using K = ApiKind;
+using detail::matchScore;
+using detail::sortAndTrim;
 
 // clang-format off
 // Kolejnosc: grupy w kolejnosci wyswietlania w dokumentacji edytora.
@@ -87,7 +91,7 @@ const ApiEntry kEntries[] = {
      "Wszystkie obiekty o podanej nazwie w całej scenie.",
      "for _, moneta in ipairs(scene.findAll(\"Moneta\")) do\n    moneta:rotate(vec3.up, 45)\nend"},
     {"scene", "children", K::Function, "", "Object[]", "scene.children() -> Object[]", "Obiekty w korzeniu sceny.", ""},
-    {"scene", "create", K::Function, "", "Object", "scene.create(class: \"Part\"|\"Folder\", props: table?) -> Object",
+    {"scene", "create", K::Function, "", "Object", "scene.create(class: \"Part\"|\"Folder\"|\"Material\", props: table?) -> Object",
      "Tworzy nowy obiekt. props = dowolne zapisywalne pola (także parent i attrs).",
      "Nowy Part ma rozmiar 2x2x2 i anchored = false, więc od razu spada.\n\n"
      "scene.create(\"Part\", {\n    position = self.position + vec3(0, 10, 0),\n    color = color.hsv(200, 0.8, 1),\n"
@@ -137,6 +141,23 @@ const ApiEntry kEntries[] = {
     {"Object", "mass", K::Field, "number", "", "obj.mass: number",
      "Masa w kg (tylko odczyt; 0 dla zakotwiczonych i przed pierwszą klatką fizyki).", ""},
     {"Object", "enabled", K::Field, "boolean", "", "script.enabled: boolean", "Skrypt: czy uruchamia się przy starcie gry.", ""},
+    {"Object", "material", K::Field, "Object", "", "part.material: Object?",
+     "Part: materiał z własnym shaderem (obiekt klasy Material) albo nil = wygląd domyślny.",
+     "local lawa = scene.find(\"Materialy/Lawa\")\nself.material = lawa\n\n-- powrót do zwykłego koloru\nself.material = nil"},
+    {"Object", "setParam", K::Method, "", "", "material:setParam(name: string, value)",
+     "Materiał: ustawia parametr shadera (linia uniform w kodzie). Zmiana widoczna od następnej klatki.",
+     "Typ wartości zależy od parametru: float/int - liczba, bool - true/false, color - color, vec3 - vec3,\n"
+     "vec2/vec4 - tabela {x, y[, z, w]}.\n\n"
+     "local lawa = scene.find(\"Materialy/Lawa\")\nscene.on(\"update\", function()\n"
+     "    lawa:setParam(\"Speed\", 1 + math.sin(time.now))\nend)"},
+    {"Object", "param", K::Method, "", "", "material:param(name: string) -> value",
+     "Materiał: aktualna wartość parametru shadera (ustawiona albo domyślna z kodu).", ""},
+    {"Object", "source", K::Field, "string", "", "material.source: string",
+     "Materiał: kod GLSL shadera. Zmiana z Lua kompiluje się w tle, do tego czasu działa poprzednia wersja.", ""},
+    {"Object", "transparent", K::Field, "boolean", "", "material.transparent: boolean",
+     "Materiał: przezroczystość (Surface.alpha), rysowany po obiektach nieprzezroczystych.", ""},
+    {"Object", "doubleSided", K::Field, "boolean", "", "material.doubleSided: boolean",
+     "Materiał: widoczne obie strony ścian (bez odrzucania tylnych).", ""},
     {"Object", "on", K::Method, "", "Connection", "obj:on(event: \"touch\"|\"touchEnd\"|\"destroy\", fn) -> Connection",
      "Podłącza funkcję do zdarzenia obiektu.",
      "self:on(\"touch\", function(other, contact)\n    if other and player and player:owns(other) then\n"
@@ -150,7 +171,7 @@ const ApiEntry kEntries[] = {
     {"Object", "children", K::Method, "", "Object[]", "obj:children() -> Object[]", "Bezpośrednie dzieci.", ""},
     {"Object", "descendants", K::Method, "", "Object[]", "obj:descendants() -> Object[]", "Wszyscy potomkowie (w głąb).", ""},
     {"Object", "isA", K::Method, "", "boolean", "obj:isA(class: string) -> boolean",
-     "Czy obiekt jest danej klasy: \"Part\", \"Folder\", \"Script\" albo \"Object\" (każdy).", ""},
+     "Czy obiekt jest danej klasy: \"Part\", \"Folder\", \"Script\", \"Material\" albo \"Object\" (każdy).", ""},
     {"Object", "isDescendantOf", K::Method, "", "boolean", "obj:isDescendantOf(ancestor: Object) -> boolean",
      "Czy obiekt leży (pośrednio) w podanym.", ""},
     {"Object", "translate", K::Method, "", "", "obj:translate(offset: vec3)", "Przesuwa obiekt w świecie.", ""},
@@ -317,7 +338,7 @@ const ApiEntry kEntries[] = {
 const ApiType kTypes[] = {
     {"", "Globalne", "Zmienne i funkcje dostępne w każdym skrypcie."},
     {"scene", "scene", "Scena: wyszukiwanie, tworzenie obiektów, raycast, zdarzenie update, grawitacja."},
-    {"Object", "Obiekt (Part, Folder, Script)",
+    {"Object", "Obiekt (Part, Folder, Script, Material)",
      "Uchwyt do obiektu sceny. Po :destroy() pola alive i id dalej działają, pozostałe zgłaszają błąd."},
     {"Player", "player", "Postać gracza (tylko tryb Graj). Domyślne ustawienia: Eksplorator -> Player."},
     {"input", "input", "Klawiatura i mysz. Gdy kursor jest w polu tekstowym, gra nie dostaje klawiszy."},
@@ -657,48 +678,28 @@ std::optional<std::pair<std::size_t, int>> enclosingCall(std::string_view text, 
     return std::nullopt;
 }
 
-int matchScore(std::string_view label, std::string_view prefix) {
-    if (prefix.empty()) return 3;
-    if (label.rfind(prefix, 0) == 0) return 0;
-    auto lower = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
-    if (label.size() >= prefix.size() &&
-        std::equal(prefix.begin(), prefix.end(), label.begin(), [&](char a, char b) { return lower(a) == lower(b); }))
-        return 1;
-    // podciag zaczynajacy sie od tej samej litery: "fA" -> "findAll"
-    if (label.empty() || lower(label.front()) != lower(prefix.front())) return -1;
-    std::size_t j = 0;
-    for (char c : label) {
-        if (j < prefix.size() && lower(c) == lower(prefix[j])) ++j;
-    }
-    return j == prefix.size() ? 4 : -1;
-}
-
-void sortAndTrim(std::vector<CompletionItem>& items, std::string_view prefix) {
-    std::vector<std::pair<int, CompletionItem>> scored;
-    for (auto& item : items) {
-        const int s = matchScore(item.label, prefix);
-        if (s >= 0 && item.label != prefix) scored.emplace_back(s, std::move(item));
-    }
-    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
-        if (a.first != b.first) return a.first < b.first;
-        // API przed identyfikatorami z dokumentu
-        if ((a.second.entry != nullptr) != (b.second.entry != nullptr)) return a.second.entry != nullptr;
-        return a.second.label < b.second.label;
-    });
-    items.clear();
-    for (auto& [score, item] : scored) {
-        if (items.size() >= 60) break;
-        items.push_back(std::move(item));
-    }
-}
-
 } // namespace
 
-std::span<const ApiEntry> apiEntries() { return kEntries; }
-std::span<const ApiType> apiTypes() { return kTypes; }
+// Lua + shadery (panel dokumentacji). Podpowiedzi Lua korzystaja tylko z kEntries.
+std::span<const ApiEntry> apiEntries() {
+    static const std::vector<ApiEntry> all = [] {
+        std::vector<ApiEntry> v(std::begin(kEntries), std::end(kEntries));
+        v.insert(v.end(), shaderApiEntries().begin(), shaderApiEntries().end());
+        return v;
+    }();
+    return all;
+}
+std::span<const ApiType> apiTypes() {
+    static const std::vector<ApiType> all = [] {
+        std::vector<ApiType> v(std::begin(kTypes), std::end(kTypes));
+        v.insert(v.end(), shaderApiTypes().begin(), shaderApiTypes().end());
+        return v;
+    }();
+    return all;
+}
 
 const ApiType* findApiType(std::string_view id) {
-    for (const ApiType& t : kTypes)
+    for (const ApiType& t : apiTypes())
         if (t.id == id) return &t;
     return nullptr;
 }
@@ -728,7 +729,7 @@ std::string apiId(const ApiEntry& entry) {
 }
 
 const ApiEntry* findApi(std::string_view id) {
-    for (const ApiEntry& e : kEntries)
+    for (const ApiEntry& e : apiEntries())
         if (apiId(e) == id) return &e;
     return nullptr;
 }
@@ -781,8 +782,9 @@ Completion completeAt(std::string_view text, std::size_t cursor, bool explicitRe
             } else if (apiId(fn) == "scene.create" && call->argument == 0) {
                 add("Part", nullptr);
                 add("Folder", nullptr);
+                add("Material", nullptr);
             } else if (apiId(fn) == "Object:isA" && call->argument == 0) {
-                for (std::string_view k : {"Part", "Folder", "Script", "Object"}) add(k, nullptr);
+                for (std::string_view k : {"Part", "Folder", "Script", "Material", "Object"}) add(k, nullptr);
             } else if (apiId(fn) == "color.hex" && typed.empty()) {
                 add("#", nullptr);
             }

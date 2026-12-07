@@ -116,6 +116,8 @@ public:
     Entity createPart(const std::string& name, geometry::PrimitiveShape shape, Entity parent = {});
     // Tworzy skrypt Lua (ScriptComponent), zwykle jako dziecko Partu.
     Entity createScript(const std::string& name, const std::string& source, Entity parent = {});
+    // Tworzy material z wlasnym shaderem (MaterialComponent).
+    Entity createMaterial(const std::string& name, const std::string& source, Entity parent = {});
     void destroyEntity(Entity entity); // usuwa tez wszystkie dzieci
     Entity duplicate(Entity entity);   // gleboka kopia z nowymi UUID, ten sam rodzic
     void clear();
@@ -181,6 +183,7 @@ inline Entity Entity::parent() const { return {get<HierarchyComponent>().parent,
 inline ObjectClass Entity::objectClass() const {
     if (has<PartComponent>()) return ObjectClass::Part;
     if (has<ScriptComponent>()) return ObjectClass::Script;
+    if (has<MaterialComponent>()) return ObjectClass::Material;
     return ObjectClass::Folder;
 }
 
@@ -188,6 +191,7 @@ inline const char* className(ObjectClass c) {
     switch (c) {
     case ObjectClass::Part: return "Part";
     case ObjectClass::Script: return "Script";
+    case ObjectClass::Material: return "Material";
     default: return "Folder";
     }
 }

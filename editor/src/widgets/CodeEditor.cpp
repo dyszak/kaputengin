@@ -41,14 +41,27 @@ constexpr ImU32 kColLink = IM_COL32(78, 160, 255, 255);
 
 bool isContinuation(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
 
-const std::unordered_set<std::string_view>& apiGlobals() {
-    static const std::unordered_set<std::string_view> names = [] {
+const std::unordered_set<std::string_view>& apiGlobals(CodeEditor::Language language = CodeEditor::Language::Lua) {
+    static const std::unordered_set<std::string_view> lua = [] {
         std::unordered_set<std::string_view> set;
         for (const scripting::ApiEntry& e : scripting::apiEntries())
             if (e.owner.empty() && e.kind != ApiKind::Event) set.insert(e.name);
         return set;
     }();
-    return names;
+    // GLSL: zmienne i typy silnika (time, Surface, frame...) - funkcje koloruje wywolanie "nazwa("
+    static const std::unordered_set<std::string_view> glsl = [] {
+        std::unordered_set<std::string_view> set;
+        for (const scripting::ApiEntry& e : scripting::shaderApiEntries())
+            if (e.owner == "glsl" && (e.kind == ApiKind::Constant || e.kind == ApiKind::Module)) set.insert(e.name);
+        return set;
+    }();
+    return language == CodeEditor::Language::Glsl ? glsl : lua;
+}
+
+void tokenize(CodeEditor::Language language, std::string_view line, scripting::LexState& state,
+              std::vector<scripting::Token>& out) {
+    if (language == CodeEditor::Language::Glsl) scripting::tokenizeGlslLine(line, state, out);
+    else scripting::tokenizeLine(line, state, out);
 }
 
 std::string encodeUtf8(unsigned c) {
@@ -102,10 +115,10 @@ bool startsWithWord(std::string_view s, std::string_view word) {
 }
 
 // Linia bez komentarza i bez zawartosci stringow (do analizy wciec).
-std::string codeOnly(std::string_view line) {
+std::string codeOnly(std::string_view line, CodeEditor::Language language) {
     scripting::LexState st;
     std::vector<scripting::Token> tokens;
-    scripting::tokenizeLine(line, st, tokens);
+    tokenize(language, line, st, tokens);
     std::string out;
     for (const auto& t : tokens) {
         if (t.kind == TokenKind::Comment) break;
@@ -210,14 +223,15 @@ void drawSignature(std::string_view sig, int highlightArg) {
     ImGui::PopStyleVar();
 }
 
-void drawHighlightedCode(std::string_view code) {
+void drawHighlightedCode(std::string_view code, bool glsl) {
+    const CodeEditor::Language language = glsl ? CodeEditor::Language::Glsl : CodeEditor::Language::Lua;
     ImGui::PushFont(ImGuiLayer::monoFont());
     const float lineH = ImGui::GetTextLineHeightWithSpacing();
     const float charW = ImGui::CalcTextSize("M").x;
     scripting::LexState state;
     std::vector<scripting::Token> tokens;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const auto& globals = apiGlobals();
+    const auto& globals = apiGlobals(language);
     std::size_t pos = 0;
     int lines = 0;
     float maxW = 0.0f;
@@ -226,7 +240,7 @@ void drawHighlightedCode(std::string_view code) {
         std::size_t nl = code.find('\n', pos);
         if (nl == std::string_view::npos) nl = code.size();
         const std::string_view line = code.substr(pos, nl - pos);
-        scripting::tokenizeLine(line, state, tokens);
+        tokenize(language, line, state, tokens);
         float x = start.x;
         const float y = start.y + static_cast<float>(lines) * lineH;
         for (const auto& t : tokens) {
@@ -242,7 +256,7 @@ void drawHighlightedCode(std::string_view code) {
                 const std::size_t n = t.begin + t.length;
                 if (n < line.size() && (line[n] == '(' || line[n] == '{' || line[n] == '"')) col = kColFunction;
                 else if (member) col = kColMember;
-                else if (w == "self" || w == "script") col = kColConstant;
+                else if (!glsl && (w == "self" || w == "script")) col = kColConstant;
                 else if (globals.contains(w)) col = kColApi;
             }
             int chars = 0;
@@ -500,8 +514,21 @@ void CodeEditor::typeChar(unsigned codepoint) {
     } else {
         closeCompletion();
     }
+    // GLSL: "}" na poczatku linii cofa wciecie o poziom.
+    if (m_language == Language::Glsl && c == '}') {
+        std::string& line = m_lines[static_cast<std::size_t>(m_cursor.line)];
+        const int indent = leadingSpaces(line);
+        if (std::string_view(line).substr(static_cast<std::size_t>(indent)).rfind('}', 0) == 0 &&
+            m_cursor.col == indent + 1 && indent >= kTab) {
+            line.erase(0, static_cast<std::size_t>(kTab));
+            m_cursor.col -= kTab;
+            m_anchor = m_cursor;
+            m_textValid = false;
+            m_tokensValid = false;
+        }
+    }
     // "end" po wpisaniu: wyrownanie do bloku (np. "    end" -> poziom "if").
-    if (scripting::isIdentChar(c)) {
+    if (m_language == Language::Lua && scripting::isIdentChar(c)) {
         std::string& line = m_lines[static_cast<std::size_t>(m_cursor.line)];
         const std::string_view trimmed = std::string_view(line).substr(static_cast<std::size_t>(leadingSpaces(line)));
         if ((trimmed == "end" || trimmed == "else" || trimmed == "elseif" || trimmed == "until") &&
@@ -513,7 +540,8 @@ void CodeEditor::typeChar(unsigned codepoint) {
                 if (trimRight(prevLine).empty()) continue;
                 const int pi = leadingSpaces(prevLine);
                 if (pi < indent) {
-                    if (lineOpener(codeOnly(prevLine)) == Opener::Block || lineOpener(codeOnly(prevLine)) == Opener::Repeat) {
+                    const Opener o = lineOpener(codeOnly(prevLine, m_language));
+                    if (o == Opener::Block || o == Opener::Repeat) {
                         line.erase(0, static_cast<std::size_t>(indent - pi));
                         m_cursor.col -= indent - pi;
                         m_anchor = m_cursor;
@@ -533,7 +561,7 @@ void CodeEditor::newline() {
     pushUndo();
     deleteSelection();
     const std::string& line = m_lines[static_cast<std::size_t>(m_cursor.line)];
-    const std::string before = codeOnly(std::string_view(line).substr(0, static_cast<std::size_t>(m_cursor.col)));
+    const std::string before = codeOnly(std::string_view(line).substr(0, static_cast<std::size_t>(m_cursor.col)), m_language);
     const std::string after(trimRight(std::string_view(line).substr(static_cast<std::size_t>(m_cursor.col))));
     const int indent = std::min(leadingSpaces(line), m_cursor.col);
     const Opener opener = lineOpener(before);
@@ -553,7 +581,8 @@ void CodeEditor::newline() {
 
     // Automatyczne "end" / "until" dla nowego bloku na koncu linii.
     std::string closing;
-    if ((opener == Opener::Block || opener == Opener::Repeat) && std::string_view(after).find_first_not_of(" )") == std::string_view::npos) {
+    if (m_language == Language::Lua && (opener == Opener::Block || opener == Opener::Repeat) &&
+        std::string_view(after).find_first_not_of(" )") == std::string_view::npos) {
         const std::string_view t = trimRight(before);
         const bool elseBranch = endsWithWord(t, "else") || (endsWithWord(t, "then") && t.find("elseif") != std::string_view::npos &&
                                                              startsWithWord(std::string_view(t).substr(static_cast<std::size_t>(leadingSpaces(t))), "elseif"));
@@ -691,7 +720,7 @@ void CodeEditor::toggleComment() {
         const std::string& line = m_lines[static_cast<std::size_t>(l)];
         if (trimRight(line).empty()) continue;
         minIndent = std::min(minIndent, leadingSpaces(line));
-        if (line.compare(static_cast<std::size_t>(leadingSpaces(line)), 2, "--") != 0) allCommented = false;
+        if (line.compare(static_cast<std::size_t>(leadingSpaces(line)), 2, commentPrefix()) != 0) allCommented = false;
     }
     if (minIndent == 1 << 30) minIndent = 0;
     for (int l = a.line; l <= last; ++l) {
@@ -700,11 +729,11 @@ void CodeEditor::toggleComment() {
         int delta;
         if (allCommented) {
             const auto at = static_cast<std::size_t>(leadingSpaces(line));
-            const std::size_t n = line.compare(at, 3, "-- ") == 0 ? 3 : 2;
+            const std::size_t n = line.compare(at, 3, std::string(commentPrefix()) + " ") == 0 ? 3 : 2;
             line.erase(at, n);
             delta = -static_cast<int>(n);
         } else {
-            line.insert(static_cast<std::size_t>(minIndent), "-- ");
+            line.insert(static_cast<std::size_t>(minIndent), std::string(commentPrefix()) + " ");
             delta = 3;
         }
         if (m_cursor.line == l) m_cursor.col = std::max(0, m_cursor.col + delta);
@@ -771,9 +800,22 @@ void CodeEditor::selectWord(Pos p) {
 
 // ------------------------------------------------------------------ podpowiedzi
 
+std::optional<scripting::ApiSpan> CodeEditor::resolve(std::size_t offset) const {
+    return m_language == Language::Glsl ? scripting::resolveShaderAt(text(), offset) : scripting::resolveAt(text(), offset);
+}
+
+void CodeEditor::setLanguage(Language language) {
+    if (m_language == language) return;
+    m_language = language;
+    m_tokensValid = false;
+    m_sigVersion = 0;
+    closeCompletion();
+}
+
 void CodeEditor::updateCompletion(bool explicitRequest) {
     const std::size_t offset = offsetOf(m_cursor);
-    m_completion = scripting::completeAt(text(), offset, explicitRequest);
+    m_completion = m_language == Language::Glsl ? scripting::completeShaderAt(text(), offset, explicitRequest)
+                                                : scripting::completeAt(text(), offset, explicitRequest);
     m_completionOpen = !m_completion.items.empty();
     m_completionSel = 0;
     m_completionScroll = true;
@@ -857,7 +899,7 @@ void CodeEditor::handleKeyboard(Result& result) {
     }
     if (pressed(ImGuiKey_F1) || pressed(ImGuiKey_F12)) {
         result.docsRequested = true;
-        if (auto span = scripting::resolveAt(text(), offsetOf(m_cursor))) result.docsRequest = scripting::apiId(*span->entry);
+        if (auto span = resolve(offsetOf(m_cursor))) result.docsRequest = scripting::apiId(*span->entry);
         else if (m_signature && m_signature->entry) result.docsRequest = scripting::apiId(*m_signature->entry);
         return;
     }
@@ -1044,7 +1086,7 @@ void CodeEditor::handleMouse(Result& result, const ImVec2& origin, float textX, 
         closeCompletion();
         if (ctrl) {
             // Ctrl+klik: dokumentacja funkcji pod mysza
-            if (auto span = scripting::resolveAt(text(), offsetOf(p))) {
+            if (auto span = resolve(offsetOf(p))) {
                 result.docsRequested = true;
                 result.docsRequest = scripting::apiId(*span->entry);
                 return;
@@ -1081,14 +1123,15 @@ void CodeEditor::handleMouse(Result& result, const ImVec2& origin, float textX, 
 void CodeEditor::retokenize() {
     m_tokens.resize(m_lines.size());
     scripting::LexState state;
-    for (std::size_t i = 0; i < m_lines.size(); ++i) scripting::tokenizeLine(m_lines[i], state, m_tokens[i]);
+    for (std::size_t i = 0; i < m_lines.size(); ++i) tokenize(m_language, m_lines[i], state, m_tokens[i]);
     m_tokensValid = true;
 }
 
 void CodeEditor::drawText(ImDrawList* dl, const ImVec2& origin, float textX, int firstLine, int lastLine) {
     ImFont* font = ImGui::GetFont();
     const float fontSize = ImGui::GetFontSize();
-    const auto& globals = apiGlobals();
+    const auto& globals = apiGlobals(m_language);
+    const bool glsl = m_language == Language::Glsl;
     for (int l = firstLine; l <= lastLine; ++l) {
         const std::string& line = m_lines[static_cast<std::size_t>(l)];
         const auto& tokens = m_tokens[static_cast<std::size_t>(l)];
@@ -1101,6 +1144,10 @@ void CodeEditor::drawText(ImDrawList* dl, const ImVec2& origin, float textX, int
             switch (t.kind) {
             case TokenKind::Keyword:
                 col = (word == "nil" || word == "true" || word == "false") ? kColConstant : kColKeyword;
+                if (glsl && word != "true" && word != "false" && (word.find("vec") != std::string_view::npos ||
+                    word.find("mat") != std::string_view::npos || word == "float" || word == "int" ||
+                    word == "uint" || word == "bool" || word == "void" || word == "color"))
+                    col = kColApi; // typy
                 break;
             case TokenKind::Number: col = kColNumber; break;
             case TokenKind::String: col = kColString; break;
@@ -1116,7 +1163,7 @@ void CodeEditor::drawText(ImDrawList* dl, const ImVec2& origin, float textX, int
                 if (call) col = kColFunction;
                 else if (member) col = kColMember;
                 else if (globals.contains(word)) col = kColApi;
-                if (!member && (word == "self" || word == "script")) col = kColConstant;
+                if (!glsl && !member && (word == "self" || word == "script")) col = kColConstant;
                 break;
             }
             case TokenKind::Whitespace: break;
@@ -1208,7 +1255,7 @@ void CodeEditor::drawSignatureHelp(const ImVec2& cursorScreen) {
     if (offset != m_sigOffset || m_version != m_sigVersion) {
         m_sigOffset = offset;
         m_sigVersion = m_version;
-        m_signature = scripting::callAt(text(), offset);
+        m_signature = m_language == Language::Glsl ? scripting::callShaderAt(text(), offset) : scripting::callAt(text(), offset);
     }
     if (!m_signature || !m_signature->entry) return;
     const scripting::ApiEntry& e = *m_signature->entry;
@@ -1243,7 +1290,7 @@ void CodeEditor::drawHover(Result& result, const ImVec2& origin, float textX, bo
         m_hoverOffset = offset;
         m_hoverSince = ImGui::GetTime();
     }
-    m_hoverSpan = scripting::resolveAt(text(), offset);
+    m_hoverSpan = resolve(offset);
     if (!m_hoverSpan) return;
 
     const bool ctrl = io.KeyCtrl && !io.KeyAlt;

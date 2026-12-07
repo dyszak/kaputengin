@@ -50,7 +50,8 @@ struct PartComponent {
     // niezakotwiczony spada i zderza sie z innymi. W edytorze domyslnie true, w Instance.new - false.
     bool anchored = true;
     bool canCollide = true;
-    // Miejsce na przyszly material (wlasny shader uzytkownika) - zob. docs/SHADERS.md.
+    // Material (obiekt z MaterialComponent) - wlasny shader; 0 = domyslny wyglad. Zob. docs/SHADERS.md.
+    UUID material{0};
 };
 
 // Skrypt Lua (jak Script w Roblox). Zwykle dziecko Partu - w skrypcie dostepny jako script.Parent.
@@ -58,6 +59,15 @@ struct PartComponent {
 struct ScriptComponent {
     std::string source;
     bool enabled = true;
+};
+
+// Material z wlasnym shaderem (docs/SHADERS.md): kod GLSL z funkcja surface(), wartosci parametrow
+// (linie `uniform` w kodzie) i stan renderowania. Party wskazuja go przez PartComponent::material.
+struct MaterialComponent {
+    std::string source;
+    std::map<std::string, glm::vec4> params; // wartosci ustawione w Wlasciwosciach / z Lua (reszta: domyslne z kodu)
+    bool transparent = false; // mieszanie alfa (Surface.alpha), rysowany po nieprzezroczystych
+    bool doubleSided = false; // bez odrzucania tylnych scian
 };
 
 // Wlasne dane obiektu (w Lua: obj.attrs.hp = 100). Zapisywane w scenie i kopiowane przy duplikowaniu.
@@ -72,6 +82,6 @@ struct AttributesComponent {
 };
 
 // Nazwa klasy jak w Roblox (Part / Script / Folder) - uzywana w edytorze i API Lua.
-enum class ObjectClass { Folder, Part, Script };
+enum class ObjectClass { Folder, Part, Script, Material };
 
 } // namespace kaput::scene

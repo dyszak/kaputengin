@@ -7,6 +7,7 @@
 #   scene/     scena: encje (EnTT), komponenty, hierarchia, zapis/odczyt JSON
 #   scripting/ skrypty Lua (Kaput Lua API), leksyka i baza wiedzy API dla edytora
 #   physics/   fizyka (Jolt): Party, teren, postac gracza, kontakty
+#   shader/    wlasne shadery uzytkownika: kompilacja GLSL w locie (glslang), shadery "surface"
 # =============================================================================
 add_library(kaput_core STATIC
     src/core/Log.cpp
@@ -24,12 +25,17 @@ add_library(kaput_core STATIC
     src/scripting/ScriptEngine.cpp
     src/scripting/LuaLexer.cpp
     src/scripting/ApiDocs.cpp
+    src/scripting/ShaderDocs.cpp
     src/physics/PhysicsWorld.cpp
+    src/shader/ShaderCompiler.cpp
+    src/shader/SurfaceShader.cpp
 )
 add_library(kaput::core ALIAS kaput_core)
 target_include_directories(kaput_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(kaput_core PUBLIC glm::glm Threads::Threads EnTT::EnTT nlohmann_json::nlohmann_json
-    PRIVATE kaput_lua Jolt)
+    PRIVATE kaput_lua Jolt glslang glslang-default-resource-limits)
+# shaders/common/frame.glsl wbudowany w program - ten sam plik dostaja shadery uzytkownika
+kaput_embed_text(kaput_core shaders/common/frame.glsl kFrameGlsl)
 # Vulkan: glebia w zakresie [0, 1] (uzywamy reverse-Z); gtx/* (decompose, quaternion).
 target_compile_definitions(kaput_core PUBLIC GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_ENABLE_EXPERIMENTAL)
 kaput_configure_target(kaput_core)

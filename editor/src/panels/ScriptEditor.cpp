@@ -2,10 +2,13 @@
 #include "widgets/CodeEditor.h"
 
 #include <kaput/scripting/LuaLexer.h>
+#include <kaput/shader/SurfaceShader.h>
 
 #include <imgui.h>
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -13,8 +16,9 @@
 namespace kaput::editor {
 namespace {
 
-// Stan zakladki skryptu (UI): edytor, ostatnio zsynchronizowany tekst, wyniki sprawdzania.
+// Stan zakladki skryptu albo materialu (UI): edytor, ostatnio zsynchronizowany tekst, wyniki sprawdzania.
 struct ScriptDocument {
+    bool material = false;       // kod GLSL materialu (inaczej skrypt Lua)
     CodeEditor editor;
     std::string synced;          // tekst, ktory edytor i ScriptComponent maja wspolny
     bool loaded = false;
@@ -24,7 +28,19 @@ struct ScriptDocument {
     std::optional<scripting::SyntaxError> syntax;
     std::optional<CodeEditor::Marker> runtime; // ostatni blad wykonania z Konsoli
     std::size_t logVersion = 0;
+    // material: kompilacja w tle (glslang, kilka-kilkanascie ms) -> znaczniki bledow w kodzie
+    std::future<std::vector<shader::CompileMessage>> compile;
+    std::vector<shader::CompileMessage> shaderErrors;
+    bool shaderChecked = false;
 };
+
+// Ile Partow uzywa materialu.
+int materialUsers(EditorContext& ctx, UUID material) {
+    int count = 0;
+    for (const auto [handle, part] : ctx.scene.registry().view<scene::PartComponent>().each())
+        if (part.material == material) ++count;
+    return count;
+}
 
 std::unordered_map<std::uint64_t, ScriptDocument>& documents() {
     static std::unordered_map<std::uint64_t, ScriptDocument> docs;
@@ -68,14 +84,19 @@ void drawScriptEditor(EditorContext& ctx, const ViewportRect& rect) {
 
     const UUID id = ctx.documents.activeScript;
     scene::Entity script = ctx.scene.findById(id);
-    if (!script || !script.has<scene::ScriptComponent>()) return;
+    if (!script) return;
+    const bool isMaterial = script.has<scene::MaterialComponent>();
+    if (!isMaterial && !script.has<scene::ScriptComponent>()) return;
     ScriptDocument& doc = docs[id.value()];
-    auto& component = script.get<scene::ScriptComponent>();
+    std::string& source =
+        isMaterial ? script.get<scene::MaterialComponent>().source : script.get<scene::ScriptComponent>().source;
 
     // Tekst zmieniony poza edytorem (cofanie sceny, wczytanie) -> przeladowanie.
-    if (!doc.loaded || component.source != doc.synced) {
-        doc.editor.setText(component.source);
-        doc.synced = component.source;
+    if (!doc.loaded || source != doc.synced || doc.material != isMaterial) {
+        doc.material = isMaterial;
+        doc.editor.setLanguage(isMaterial ? CodeEditor::Language::Glsl : CodeEditor::Language::Lua);
+        doc.editor.setText(source);
+        doc.synced = source;
         doc.loaded = true;
         doc.syntaxDirty = true;
         doc.editor.focus();
@@ -98,22 +119,50 @@ void drawScriptEditor(EditorContext& ctx, const ViewportRect& rect) {
 
     // --- pasek nad kodem ---
     ImGui::SetCursorPos(ImVec2(8.0f, 4.0f));
-    const scene::Entity parent = script.parent();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("self =");
-    ImGui::SameLine(0, 4);
-    if (parent) {
-        if (ImGui::SmallButton(parent.name().c_str())) {
-            ctx.select(parent);
+    if (isMaterial) {
+        auto& material = script.get<scene::MaterialComponent>();
+        if (ImGui::SmallButton("Parametry")) {
+            ctx.select(script);
             ctx.showScene();
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pokaż obiekt w scenie");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Wartości parametrów (linie `uniform`) we Właściwościach");
+        ImGui::SameLine(0, 16);
+        ImGui::TextDisabled("Używany przez %d Part(ów)", materialUsers(ctx, script.id()));
+        ImGui::SameLine(0, 16);
+        bool transparent = material.transparent;
+        if (ImGui::Checkbox("Przezroczysty", &transparent)) {
+            ctx.beginEdit();
+            material.transparent = transparent;
+            ctx.dirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mieszanie z tłem wg s.alpha (rysowany po nieprzezroczystych)");
+        ImGui::SameLine(0, 12);
+        bool doubleSided = material.doubleSided;
+        if (ImGui::Checkbox("Dwustronny", &doubleSided)) {
+            ctx.beginEdit();
+            material.doubleSided = doubleSided;
+            ctx.dirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rysuj także tylne ściany (bez odrzucania)");
     } else {
-        ImGui::TextDisabled("nil (skrypt sceny)");
+        auto& component = script.get<scene::ScriptComponent>();
+        const scene::Entity parent = script.parent();
+        ImGui::TextDisabled("self =");
+        ImGui::SameLine(0, 4);
+        if (parent) {
+            if (ImGui::SmallButton(parent.name().c_str())) {
+                ctx.select(parent);
+                ctx.showScene();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pokaż obiekt w scenie");
+        } else {
+            ImGui::TextDisabled("nil (skrypt sceny)");
+        }
+        ImGui::SameLine(0, 16);
+        if (ImGui::Checkbox("Włączony", &component.enabled)) ctx.dirty = true;
+        if (ImGui::IsItemActivated()) ctx.beginEdit();
     }
-    ImGui::SameLine(0, 16);
-    if (ImGui::Checkbox("Włączony", &component.enabled)) ctx.dirty = true;
-    if (ImGui::IsItemActivated()) ctx.beginEdit();
     ImGui::SameLine(0, 16);
     if (ImGui::SmallButton("Dokumentacja (F1)")) ctx.openDocs();
     if (ctx.playing) {
@@ -122,14 +171,30 @@ void drawScriptEditor(EditorContext& ctx, const ViewportRect& rect) {
     }
 
     // --- sprawdzanie skladni (po chwili bez pisania) i bledy wykonania ---
-    if (doc.syntaxDirty && ImGui::GetTime() - doc.changedAt > 0.3) {
-        doc.syntax = scripting::checkSyntax(doc.editor.text());
-        doc.syntaxDirty = false;
-    }
-    scanRuntimeErrors(ctx, doc, EditorContext::scriptChunkName(script));
     std::vector<CodeEditor::Marker> markers;
-    if (doc.syntax) markers.push_back({doc.syntax->line, "<- " + doc.syntax->message, true});
-    if (doc.runtime) markers.push_back(*doc.runtime);
+    if (isMaterial) {
+        // Kompilacja shadera w tle; renderer kompiluje ten sam kod osobno (hot reload w widoku 3D).
+        if (doc.compile.valid() && doc.compile.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            doc.shaderErrors = doc.compile.get();
+            doc.shaderChecked = true;
+        }
+        if (doc.syntaxDirty && !doc.compile.valid() && ImGui::GetTime() - doc.changedAt > 0.4) {
+            doc.compile = std::async(std::launch::async, [code = doc.editor.text()] {
+                return shader::compileSurfaceShader(code).errors;
+            });
+            doc.syntaxDirty = false;
+        }
+        for (const shader::CompileMessage& e : doc.shaderErrors)
+            if (e.line > 0) markers.push_back({e.line, "<- " + e.message, true});
+    } else {
+        if (doc.syntaxDirty && ImGui::GetTime() - doc.changedAt > 0.3) {
+            doc.syntax = scripting::checkSyntax(doc.editor.text());
+            doc.syntaxDirty = false;
+        }
+        scanRuntimeErrors(ctx, doc, EditorContext::scriptChunkName(script));
+        if (doc.syntax) markers.push_back({doc.syntax->line, "<- " + doc.syntax->message, true});
+        if (doc.runtime) markers.push_back(*doc.runtime);
+    }
     doc.editor.setMarkers(std::move(markers));
     doc.editor.setReadOnly(ctx.playing);
 
@@ -142,8 +207,8 @@ void drawScriptEditor(EditorContext& ctx, const ViewportRect& rect) {
             ctx.beginEdit(); // migawka sceny sprzed zmiany kodu (cofanie w edytorze sceny)
             doc.editing = true;
         }
-        component.source = doc.editor.text();
-        doc.synced = component.source;
+        source = doc.editor.text();
+        doc.synced = source;
         ctx.dirty = true;
         doc.syntaxDirty = true;
         doc.changedAt = ImGui::GetTime();
@@ -154,7 +219,23 @@ void drawScriptEditor(EditorContext& ctx, const ViewportRect& rect) {
 
     // --- pasek stanu ---
     ImGui::SetCursorPos(ImVec2(8.0f, ImGui::GetWindowHeight() - statusH + 2.0f));
-    if (doc.syntax) {
+    if (isMaterial) {
+        if (!doc.shaderErrors.empty()) {
+            const shader::CompileMessage& e = doc.shaderErrors.front();
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(240, 110, 100, 255));
+            std::string label = e.line > 0 ? "Błąd shadera, linia " + std::to_string(e.line) + ": " : "Błąd shadera: ";
+            label += e.message;
+            if (doc.shaderErrors.size() > 1) label += "  (+" + std::to_string(doc.shaderErrors.size() - 1) + ")";
+            if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_None, ImGui::CalcTextSize(label.c_str())) &&
+                e.line > 0)
+                doc.editor.gotoLine(e.line);
+            ImGui::PopStyleColor();
+        } else if (doc.compile.valid() || doc.syntaxDirty || !doc.shaderChecked) {
+            ImGui::TextDisabled("Kompilacja...");
+        } else {
+            ImGui::TextColored(ImVec4(0.45f, 0.8f, 0.45f, 1.0f), "Shader OK");
+        }
+    } else if (doc.syntax) {
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(240, 110, 100, 255));
         const std::string label = "Błąd składni, linia " + std::to_string(doc.syntax->line) + ": " + doc.syntax->message;
         if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_None, ImGui::CalcTextSize(label.c_str())))
@@ -170,8 +251,8 @@ void drawScriptEditor(EditorContext& ctx, const ViewportRect& rect) {
         ImGui::TextColored(ImVec4(0.45f, 0.8f, 0.45f, 1.0f), "Składnia OK");
     }
     ImGui::SameLine(0, 24);
-    ImGui::TextDisabled("Ln %d, Kol %d  |  %d linii  |  Lua 5.4", doc.editor.cursorLine(), doc.editor.cursorColumn(),
-                       doc.editor.lineCount());
+    ImGui::TextDisabled("Ln %d, Kol %d  |  %d linii  |  %s", doc.editor.cursorLine(), doc.editor.cursorColumn(),
+                       doc.editor.lineCount(), isMaterial ? "GLSL (shader materiału)" : "Lua 5.4");
     ImGui::SameLine(0, 24);
     ImGui::TextDisabled("Ctrl+Spacja podpowiedzi  ·  Ctrl+klik / F1 dokumentacja  ·  Ctrl+/ komentarz  ·  Ctrl+D duplikuj");
     ImGui::End();

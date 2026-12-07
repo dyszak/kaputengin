@@ -32,6 +32,7 @@ ImU32 iconColor(Entity e) {
     if (e.has<scene::ScriptComponent>()) {
         return e.get<scene::ScriptComponent>().enabled ? IM_COL32(170, 120, 240, 255) : IM_COL32(110, 100, 130, 255);
     }
+    if (e.has<scene::MaterialComponent>()) return IM_COL32(80, 205, 215, 255);
     return IM_COL32(230, 190, 80, 255); // Folder
 }
 
@@ -69,6 +70,7 @@ bool contextMenu(EditorContext& ctx, Entity e) {
         if (ImGui::BeginMenu("Wstaw do środka")) {
             if (ImGui::MenuItem("Skrypt")) ctx.insertScript(e);
             if (ImGui::MenuItem("Folder")) ctx.insertFolder(e);
+            if (e.has<scene::PartComponent>() && ImGui::MenuItem("Nowy materiał dla tego Partu")) ctx.insertMaterial(e);
             for (int i = 0; i < static_cast<int>(geometry::PrimitiveShape::Count); ++i) {
                 const auto shape = static_cast<geometry::PrimitiveShape>(i);
                 const std::string name(geometry::primitiveName(shape));
@@ -97,12 +99,12 @@ void drawEntityNode(EditorContext& ctx, Entity e) {
     // Odstep na ikonke; identyfikator ImGui = UUID (nazwy moga sie powtarzac).
     const std::string label = "      " + e.name() + "##" + std::to_string(e.id().value());
     const bool open = ImGui::TreeNodeEx(label.c_str(), flags);
-    drawIcon(ImGui::GetItemRectMin(), ImGui::GetTreeNodeToLabelSpacing(), iconColor(e), false);
+    drawIcon(ImGui::GetItemRectMin(), ImGui::GetTreeNodeToLabelSpacing(), iconColor(e), e.has<scene::MaterialComponent>());
 
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) ctx.select(e);
-    // Podwojne klikniecie: skrypt -> edytor kodu, inny obiekt -> kamera na obiekt.
+    // Podwojne klikniecie: skrypt / material -> edytor kodu, inny obiekt -> kamera na obiekt.
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !hasChildren) {
-        if (e.has<scene::ScriptComponent>()) ctx.openScript(e);
+        if (e.has<scene::ScriptComponent>() || e.has<scene::MaterialComponent>()) ctx.openScript(e);
         else ctx.focusSelection();
     }
 

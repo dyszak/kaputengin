@@ -1,7 +1,7 @@
 // Kaput Studio - edytor scen kaputengin.
 // Uzycie: kaputstudio [plik.kscene] [--play] [--script NAZWA]
 //   --play          od razu uruchamia tryb Graj (np. do szybkiego testu skryptow)
-//   --script NAZWA  otwiera zakladke skryptu o tej nazwie
+//   --script NAZWA  otwiera zakladke skryptu (albo materialu) o tej nazwie
 #include "EditorApp.h"
 
 #include <kaput/core/Log.h>

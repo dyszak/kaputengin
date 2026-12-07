@@ -7,7 +7,7 @@ namespace kaput {
 SceneRenderer::SceneRenderer(Renderer& renderer, JobSystem& jobs)
     : m_renderer(renderer), m_jobs(jobs),
       m_terrainRenderer(std::make_unique<TerrainRenderer>(renderer)),
-      m_meshRenderer(std::make_unique<MeshRenderer>(renderer)) {}
+      m_meshRenderer(std::make_unique<MeshRenderer>(renderer, jobs)) {}
 
 SceneRenderer::~SceneRenderer() {
     m_streamer.reset(); // najpierw czekamy na zadania w tle
@@ -73,6 +73,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_startTime).count();
     uniforms.time = glm::vec4(static_cast<float>(now), static_cast<float>(now - m_lastTime), 0.0f, 0.0f);
     m_lastTime = now;
+    uniforms.origin = glm::vec4(glm::vec3(m_origin.origin()), 0.0f);
     m_renderer.setFrameUniforms(uniforms);
     m_renderer.setClearColor(lighting.skyColor); // dziala od nastepnej klatki
 

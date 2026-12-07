@@ -2,6 +2,7 @@
 
 #include "kaput/core/Log.h"
 #include "kaput/physics/PhysicsWorld.h"
+#include "kaput/shader/SurfaceShader.h"
 
 #include <algorithm>
 #include <cctype>
@@ -452,6 +453,12 @@ scene::PartComponent& requirePart(lua_State* L, Entity e, std::string_view key) 
     return e.get<scene::PartComponent>();
 }
 
+scene::MaterialComponent& requireMaterial(lua_State* L, Entity e, std::string_view key) {
+    if (!e.has<scene::MaterialComponent>())
+        luaL_error(L, "'%s' maja tylko materialy (%s '%s' to %s)", key.data(), classOf(e), e.name().c_str(), classOf(e));
+    return e.get<scene::MaterialComponent>();
+}
+
 glm::dquat worldRotation(const glm::dmat4& world) {
     const glm::dmat3 m(glm::normalize(glm::dvec3(world[0])), glm::normalize(glm::dvec3(world[1])),
                        glm::normalize(glm::dvec3(world[2])));
@@ -612,6 +619,10 @@ int getField(lua_State* L, Entity e, std::string_view key) {
     else if (key == "angularVelocity") { requirePart(L, e, key); pushVec3(L, physics ? physics->angularVelocity(e.id()) : glm::dvec3(0.0)); }
     else if (key == "mass") { requirePart(L, e, key); lua_pushnumber(L, physics ? physics->mass(e.id()) : 0.0); }
     else if (key == "enabled" && e.has<scene::ScriptComponent>()) lua_pushboolean(L, e.get<scene::ScriptComponent>().enabled);
+    else if (key == "material") pushObject(L, scene.findById(requirePart(L, e, key).material));
+    else if (key == "source" && e.has<scene::MaterialComponent>()) lua_pushstring(L, e.get<scene::MaterialComponent>().source.c_str());
+    else if (key == "transparent" && e.has<scene::MaterialComponent>()) lua_pushboolean(L, e.get<scene::MaterialComponent>().transparent);
+    else if (key == "doubleSided" && e.has<scene::MaterialComponent>()) lua_pushboolean(L, e.get<scene::MaterialComponent>().doubleSided);
     else return 0;
     return 1;
 }
@@ -654,6 +665,20 @@ bool setField(lua_State* L, Entity e, std::string_view key, int idx) {
         if (physics) physics->setAngularVelocity(e.id(), checkVec3(L, idx));
     } else if (key == "enabled" && e.has<scene::ScriptComponent>()) {
         e.get<scene::ScriptComponent>().enabled = lua_toboolean(L, idx);
+    } else if (key == "material") {
+        UUID material{0};
+        if (!lua_isnil(L, idx)) {
+            const Entity m = checkObject(L, idx);
+            requireMaterial(L, m, "material");
+            material = m.id();
+        }
+        requirePart(L, e, key).material = material;
+    } else if (key == "source" && e.has<scene::MaterialComponent>()) {
+        e.get<scene::MaterialComponent>().source = luaL_checkstring(L, idx);
+    } else if (key == "transparent" && e.has<scene::MaterialComponent>()) {
+        e.get<scene::MaterialComponent>().transparent = lua_toboolean(L, idx);
+    } else if (key == "doubleSided" && e.has<scene::MaterialComponent>()) {
+        e.get<scene::MaterialComponent>().doubleSided = lua_toboolean(L, idx);
     } else {
         return false;
     }
@@ -838,6 +863,75 @@ int objOn(lua_State* L) {
     return 1;
 }
 
+// Parametry materialu (linie `uniform` w kodzie shadera): material:setParam("Speed", 2), material:param("Speed").
+const shader::ParamInfo& checkParam(lua_State* L, const scene::MaterialComponent& m, shader::SurfaceInfo& info,
+                                    std::string_view name) {
+    info = shader::parseSurfaceShader(m.source);
+    const shader::ParamInfo* p = info.find(name);
+    if (!p) {
+        std::string names;
+        for (const shader::ParamInfo& q : info.params) names += (names.empty() ? "" : ", ") + q.name;
+        luaL_error(L, "material nie ma parametru '%s' (%s)", std::string(name).c_str(), names.empty() ? "brak parametrow" : names.c_str());
+    }
+    return *p;
+}
+
+int objSetParam(lua_State* L) {
+    Entity e = checkObject(L, 1);
+    const std::string name = luaL_checkstring(L, 2);
+    auto& material = requireMaterial(L, e, "setParam");
+    shader::SurfaceInfo info;
+    const shader::ParamInfo& p = checkParam(L, material, info, name);
+    glm::vec4 v(0.0f);
+    switch (p.type) {
+    case shader::ParamType::Bool: v.x = lua_toboolean(L, 3) ? 1.0f : 0.0f; break;
+    case shader::ParamType::Float:
+    case shader::ParamType::Int: v.x = static_cast<float>(luaL_checknumber(L, 3)); break;
+    case shader::ParamType::Color: v = glm::vec4(checkColor(L, 3), 0.0f); break;
+    case shader::ParamType::Vec3: v = glm::vec4(glm::vec3(checkVec3(L, 3)), 0.0f); break;
+    case shader::ParamType::Vec2:
+    case shader::ParamType::Vec4: {
+        luaL_checktype(L, 3, LUA_TTABLE); // {x, y[, z, w]}
+        for (int i = 0; i < shader::paramComponents(p.type); ++i) {
+            lua_rawgeti(L, 3, i + 1);
+            v[i] = static_cast<float>(luaL_checknumber(L, -1));
+            lua_pop(L, 1);
+        }
+        break;
+    }
+    }
+    e.get<scene::MaterialComponent>().params[name] = v;
+    return 0;
+}
+
+int objParam(lua_State* L) {
+    Entity e = checkObject(L, 1);
+    const std::string name = luaL_checkstring(L, 2);
+    const auto& material = requireMaterial(L, e, "param");
+    shader::SurfaceInfo info;
+    const shader::ParamInfo& p = checkParam(L, material, info, name);
+    const auto it = material.params.find(name);
+    const glm::vec4 v = it != material.params.end() ? it->second : p.defaultValue;
+    switch (p.type) {
+    case shader::ParamType::Bool: lua_pushboolean(L, v.x != 0.0f); break;
+    case shader::ParamType::Float: lua_pushnumber(L, v.x); break;
+    case shader::ParamType::Int: lua_pushinteger(L, static_cast<lua_Integer>(std::lround(v.x))); break;
+    case shader::ParamType::Color: pushColor(L, glm::vec3(v)); break;
+    case shader::ParamType::Vec3: pushVec3(L, glm::dvec3(glm::vec3(v))); break;
+    case shader::ParamType::Vec2:
+    case shader::ParamType::Vec4: {
+        const int n = shader::paramComponents(p.type);
+        lua_createtable(L, n, 0);
+        for (int i = 0; i < n; ++i) {
+            lua_pushnumber(L, v[i]);
+            lua_rawseti(L, -2, i + 1);
+        }
+        break;
+    }
+    }
+    return 1;
+}
+
 const std::unordered_map<std::string_view, lua_CFunction>& objectMethods() {
     static const std::unordered_map<std::string_view, lua_CFunction> methods = {
         {"destroy", objDestroy},
@@ -854,6 +948,8 @@ const std::unordered_map<std::string_view, lua_CFunction>& objectMethods() {
         {"translate", objTranslate},
         {"rotate", objRotate},
         {"on", objOn},
+        {"setParam", objSetParam},
+        {"param", objParam},
     };
     return methods;
 }
@@ -933,7 +1029,7 @@ int sceneChildren(lua_State* L) {
     return 1;
 }
 
-int sceneCreate(lua_State* L) { // scene.create("Part" | "Folder", { wlasciwosci })
+int sceneCreate(lua_State* L) { // scene.create("Part" | "Folder" | "Material", { wlasciwosci })
     const std::string_view cls = luaL_checkstring(L, 1);
     scene::Scene& scene = impl(L).scene;
     Entity e;
@@ -943,8 +1039,10 @@ int sceneCreate(lua_State* L) { // scene.create("Part" | "Folder", { wlasciwosci
         e.get<scene::PartComponent>().anchored = false; // nowy Part podlega fizyce
     } else if (cls == "Folder") {
         e = scene.createEntity("Folder");
+    } else if (cls == "Material") {
+        e = scene.createMaterial("Material", std::string(shader::defaultMaterialSource()));
     } else {
-        return luaL_error(L, "scene.create: nieznana klasa '%s' (Part, Folder)", cls.data());
+        return luaL_error(L, "scene.create: nieznana klasa '%s' (Part, Folder, Material)", cls.data());
     }
     applyProps(L, e, 2);
     pushObject(L, e);

@@ -1,5 +1,7 @@
 #include "panels/Panels.h"
 
+#include <kaput/shader/SurfaceShader.h>
+
 #include <cstring>
 #include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
@@ -41,6 +43,103 @@ bool dragDouble3(EditorContext& ctx, const char* id, glm::dvec3& v, float speed,
                                             max > min ? &max : nullptr, "%.3f");
     trackEdit(ctx);
     return changed;
+}
+
+// Parametry z kodu materialu (linie `uniform`) - parsowanie tylko po zmianie kodu.
+const shader::SurfaceInfo& parsedMaterial(const std::string& source) {
+    static std::string cachedSource;
+    static shader::SurfaceInfo cachedInfo;
+    static bool valid = false;
+    if (!valid || source != cachedSource) {
+        cachedInfo = shader::parseSurfaceShader(source);
+        cachedSource = source;
+        valid = true;
+    }
+    return cachedInfo;
+}
+
+int materialUsers(EditorContext& ctx, UUID material) {
+    int count = 0;
+    for (const auto [handle, part] : ctx.scene.registry().view<scene::PartComponent>().each())
+        if (part.material == material) ++count;
+    return count;
+}
+
+// Material: kod, tryb mieszania i wartosci parametrow (jak w Lua mat:setParam).
+void materialProperties(EditorContext& ctx, Entity e) {
+    auto& material = e.get<scene::MaterialComponent>();
+    if (ImGui::CollapsingHeader("Materiał", ImGuiTreeNodeFlags_DefaultOpen) && beginTable("##material")) {
+        row("Shader");
+        if (ImGui::Button("Edytuj kod (GLSL)", ImVec2(-FLT_MIN, 0))) ctx.openScript(e);
+        row("Przezroczysty");
+        if (ImGui::Checkbox("##transparent", &material.transparent)) ctx.dirty = true;
+        trackEdit(ctx);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mieszanie z tłem wg s.alpha");
+        row("Dwustronny");
+        if (ImGui::Checkbox("##doublesided", &material.doubleSided)) ctx.dirty = true;
+        trackEdit(ctx);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rysuj także tylne ściany");
+        row("Używany przez");
+        ImGui::TextDisabled("%d Part(ów)", materialUsers(ctx, e.id()));
+        ImGui::EndTable();
+    }
+
+    const shader::SurfaceInfo& info = parsedMaterial(material.source);
+    if (ImGui::CollapsingHeader("Parametry", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (info.params.empty())
+            ImGui::TextDisabled("Brak parametrów. Dodaj w kodzie np.:\nuniform float Speed = 1.0; // opis");
+        if (!info.params.empty() && beginTable("##params")) {
+            for (const shader::ParamInfo& p : info.params) {
+                row(p.name.c_str());
+                ImGui::PushID(p.name.c_str());
+                const auto stored = material.params.find(p.name);
+                glm::vec4 value = stored != material.params.end() ? stored->second : p.defaultValue;
+                bool changed = false;
+                switch (p.type) {
+                case shader::ParamType::Float: changed = ImGui::DragFloat("##v", &value.x, 0.01f); break;
+                case shader::ParamType::Int: {
+                    int i = static_cast<int>(value.x);
+                    changed = ImGui::DragInt("##v", &i, 0.1f);
+                    value.x = static_cast<float>(i);
+                    break;
+                }
+                case shader::ParamType::Bool: {
+                    bool b = value.x != 0.0f;
+                    changed = ImGui::Checkbox("##v", &b);
+                    value.x = b ? 1.0f : 0.0f;
+                    break;
+                }
+                case shader::ParamType::Vec2: changed = ImGui::DragFloat2("##v", &value.x, 0.01f); break;
+                case shader::ParamType::Vec3: changed = ImGui::DragFloat3("##v", &value.x, 0.01f); break;
+                case shader::ParamType::Vec4: changed = ImGui::DragFloat4("##v", &value.x, 0.01f); break;
+                case shader::ParamType::Color:
+                    changed = ImGui::ColorEdit3("##v", &value.x, ImGuiColorEditFlags_Float);
+                    break;
+                }
+                trackEdit(ctx);
+                if (changed) {
+                    material.params[p.name] = value;
+                    ctx.dirty = true;
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+                    ImGui::SetTooltip("%s %s%s%s\nPPM: przywróć wartość z kodu", shader::paramTypeName(p.type),
+                                      p.name.c_str(), p.comment.empty() ? "" : "\n", p.comment.c_str());
+                if (ImGui::BeginPopupContextItem("##reset")) {
+                    if (ImGui::MenuItem("Przywróć wartość z kodu", nullptr, false, stored != material.params.end())) {
+                        ctx.beginEdit();
+                        material.params.erase(p.name);
+                        ctx.dirty = true;
+                    }
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        for (const shader::CompileMessage& err : info.errors)
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "Linia %d: %s", err.line, err.message.c_str());
+    }
+    ImGui::TextDisabled("Lua: mat:setParam(\"Nazwa\", wartość), part.material = mat");
 }
 
 // Wlasne dane obiektu (Lua: obj.attrs.nazwa) - edycja, usuwanie i dodawanie.
@@ -152,6 +251,12 @@ void entityProperties(EditorContext& ctx, Entity e) {
         return;
     }
 
+    if (e.has<scene::MaterialComponent>()) {
+        // Material to zasob (jak skrypt): bez polozenia, uzywany przez Party.
+        materialProperties(ctx, e);
+        return;
+    }
+
     if (ImGui::CollapsingHeader("Transformacja", ImGuiTreeNodeFlags_DefaultOpen) && beginTable("##transform")) {
         row("Pozycja");
         dragDouble3(ctx, "##pos", t.position, 0.1f);
@@ -183,7 +288,38 @@ void entityProperties(EditorContext& ctx, Entity e) {
         row("Kolor");
         ImGui::ColorEdit3("##color", &part.color.x, ImGuiColorEditFlags_Float);
         trackEdit(ctx);
+
+        row("Materiał");
+        const Entity current_material = ctx.scene.findById(part.material);
+        const std::string materialName = current_material ? current_material.name() : "(brak)";
+        UUID chosen = part.material;
+        bool create = false;
+        ImGui::SetNextItemWidth(current_material ? -ImGui::GetFrameHeight() * 2.2f : -FLT_MIN);
+        if (ImGui::BeginCombo("##material", materialName.c_str())) {
+            if (ImGui::Selectable("(brak) - zwykłe oświetlenie", !current_material)) chosen = UUID(0);
+            for (const auto handle : ctx.scene.registry().view<scene::MaterialComponent>()) {
+                const Entity m(handle, &ctx.scene);
+                ImGui::PushID(static_cast<int>(m.id().value()));
+                if (ImGui::Selectable(m.name().c_str(), m.id() == part.material)) chosen = m.id();
+                ImGui::PopID();
+            }
+            ImGui::Separator();
+            if (ImGui::Selectable("+ Nowy materiał...")) create = true;
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("Własny shader GLSL (kolor Partu trafia do s.albedo)");
+        if (current_material) {
+            ImGui::SameLine(0, 4);
+            if (ImGui::Button("Kod", ImVec2(-FLT_MIN, 0))) ctx.openScript(current_material);
+        }
+        if (chosen != part.material) {
+            ctx.beginEdit();
+            part.material = chosen;
+            ctx.dirty = true;
+        }
         ImGui::EndTable();
+        if (create) ctx.insertMaterial(e); // po EndTable: tworzenie encji moze przeniesc pule komponentow
     }
 
     if (e.has<scene::PartComponent>() && ImGui::CollapsingHeader("Fizyka", ImGuiTreeNodeFlags_DefaultOpen) &&

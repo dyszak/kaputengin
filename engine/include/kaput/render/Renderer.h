@@ -38,10 +38,11 @@ struct FrameUniforms {
     glm::vec4 sunDirection{0.4f, 0.8f, 0.3f, 0.35f}; // w = swiatlo otoczenia (ambient)
     glm::vec4 skyFog{0.62f, 0.75f, 0.90f, 1.0f / 2600.0f}; // rgb = niebo, a = gestosc mgly
     glm::vec4 time{0.0f}; // x = sekundy od startu, y = czas klatki (dt), zw = zarezerwowane
+    glm::vec4 origin{0.0f}; // xyz = floating origin (float - do efektow w shaderach, nie do pozycji)
     // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
     // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
-static_assert(sizeof(FrameUniforms) == 128, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+static_assert(sizeof(FrameUniforms) == 144, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
 
 struct RendererDesc {
     bool vsync = true;
@@ -77,6 +78,12 @@ public:
 
     // Tworzy bufor w pamieci GPU i kolejkuje kopie danych (wykona sie na poczatku najblizszej klatki).
     GpuBuffer createBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage);
+    // Bufor stale zmapowany w pamieci widocznej dla CPU (np. uniformy zmieniane co klatke - po jednym
+    // na klatke w locie). *mapped dostaje wskaznik do zapisu.
+    GpuBuffer createMappedBuffer(VkDeviceSize size, VkBufferUsageFlags usage, void** mapped);
+    void flushMappedBuffer(const GpuBuffer& buffer);
+    // Indeks biezacej klatki w locie (0..kFramesInFlight-1) - do wyboru zasobow per klatka.
+    [[nodiscard]] std::uint32_t frameIndex() const { return static_cast<std::uint32_t>(m_frameNumber % kFramesInFlight); }
     // Niszczy bufor dopiero, gdy GPU skonczy wszystkie klatki, ktore mogly go uzywac.
     void destroyBuffer(GpuBuffer& buffer);
     void deferDestroy(std::function<void()> fn);

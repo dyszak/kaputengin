@@ -1,6 +1,6 @@
 #pragma once
 
-// Edytor kodu Lua dla Kaput Studio (Dear ImGui): kolorowanie skladni, podpowiedzi API (autouzupelnianie),
+// Edytor kodu (Lua i GLSL) dla Kaput Studio (Dear ImGui): kolorowanie skladni, podpowiedzi API (autouzupelnianie),
 // podpowiedz sygnatury w nawiasach, dymki po najechaniu, Ctrl+klik / F1 -> dokumentacja, automatyczne
 // wciecia i "end", pary nawiasow, cofanie, znaczniki bledow. Analiza kodu: kaput/scripting/ApiDocs.h.
 
@@ -21,11 +21,14 @@ namespace kaput::editor {
 
 // Sygnatura funkcji z wyroznionym argumentem (podpowiedz w edytorze i panel dokumentacji).
 void drawSignature(std::string_view signature, int highlightArg = -1);
-// Kod Lua z kolorowaniem (tylko do odczytu) - przyklady w dokumentacji.
-void drawHighlightedCode(std::string_view code);
+// Kod Lua (albo GLSL) z kolorowaniem (tylko do odczytu) - przyklady w dokumentacji.
+void drawHighlightedCode(std::string_view code, bool glsl = false);
 
 class CodeEditor {
 public:
+    // Jezyk dokumentu: skrypty Lua albo shadery materialow (GLSL) - kolorowanie, podpowiedzi, dokumentacja.
+    enum class Language { Lua, Glsl };
+
     struct Marker {
         int line = 0; // 1..n
         std::string message;
@@ -44,6 +47,8 @@ public:
     void setText(std::string_view text);
     [[nodiscard]] const std::string& text() const; // caly tekst ('\n' miedzy liniami)
     void setReadOnly(bool readOnly) { m_readOnly = readOnly; }
+    void setLanguage(Language language);
+    [[nodiscard]] Language language() const { return m_language; }
     void setMarkers(std::vector<Marker> markers) { m_markers = std::move(markers); }
     void focus() { m_focusRequest = true; }
     void gotoLine(int line); // 1..n
@@ -100,6 +105,8 @@ private:
     void selectWord(Pos p);
 
     // --- podpowiedzi ---
+    [[nodiscard]] std::optional<scripting::ApiSpan> resolve(std::size_t offset) const;
+    [[nodiscard]] const char* commentPrefix() const { return m_language == Language::Glsl ? "//" : "--"; }
     void updateCompletion(bool explicitRequest);
     void acceptCompletion();
     void closeCompletion() { m_completionOpen = false; }
@@ -122,6 +129,7 @@ private:
     Pos m_cursor, m_anchor;
     int m_preferredCol = -1; // kolumna wizualna dla gora/dol
     bool m_readOnly = false;
+    Language m_language = Language::Lua;
     bool m_focusRequest = false;
     bool m_scrollToCursor = false;
     bool m_changedThisFrame = false;

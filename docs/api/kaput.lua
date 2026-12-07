@@ -133,7 +133,7 @@ function Connection:off() end
 ---@field speed number predkosc uderzenia (m/s)
 ---@field terrain boolean
 
----@alias ObjectClass "Part"|"Folder"|"Script"
+---@alias ObjectClass "Part"|"Folder"|"Script"|"Material"
 ---@alias Shape "block"|"sphere"|"cylinder"|"wedge"|"plane"
 ---@alias AttrValue number|boolean|string|vec3|color
 
@@ -157,6 +157,10 @@ function Connection:off() end
 ---@field angularVelocity vec3 Part, rad/s
 ---@field mass number Part, kg (tylko odczyt)
 ---@field enabled boolean Script
+---@field material Object? Part: material z wlasnym shaderem (nil = zwykle oswietlenie)
+---@field source string Material: kod GLSL (docs/SHADERS.md)
+---@field transparent boolean Material: mieszanie wg s.alpha
+---@field doubleSided boolean Material: rysuj tylne sciany
 local Object = {}
 ---@overload fun(self: Object, event: "touch", fn: fun(other: Object?, contact: Contact)): Connection
 ---@overload fun(self: Object, event: "touchEnd", fn: fun(other: Object?)): Connection
@@ -196,6 +200,14 @@ function Object:lookAt(target, up) end
 function Object:applyImpulse(impulse) end
 ---@param impulse vec3
 function Object:applyAngularImpulse(impulse) end
+--- Material: wartosc parametru `uniform` (number, boolean, color, vec3, {x,y} / {x,y,z,w}).
+---@param name string
+---@param value number|boolean|color|vec3|number[]
+function Object:setParam(name, value) end
+--- Material: aktualna wartosc parametru (domyslna z kodu, jesli nie ustawiono).
+---@param name string
+---@return number|boolean|color|vec3|number[]
+function Object:param(name) end
 
 ---@class RayHit
 ---@field object Object? nil = teren
@@ -216,7 +228,7 @@ function scene.find(path) end
 function scene.findAll(name) end
 ---@return Object[]
 function scene.children() end
----@param class "Part"|"Folder"
+---@param class "Part"|"Folder"|"Material"
 ---@param props? table
 ---@return Object
 function scene.create(class, props) end

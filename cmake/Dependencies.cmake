@@ -157,34 +157,53 @@ target_link_libraries(kaput_vma INTERFACE kaput_volk)
 target_compile_definitions(kaput_vma INTERFACE VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
 
 # --- Kompilator shaderow GLSL -> SPIR-V -------------------------------------
-# Jesli jest Vulkan SDK, uzyj jego glslangValidator; w przeciwnym razie zbuduj glslang ze zrodel.
+# glslang jest zawsze budowany ze zrodel jako biblioteka: silnik kompiluje w locie shadery
+# uzytkownika (materialy, docs/SHADERS.md). Shadery silnika kompiluje glslangValidator z Vulkan SDK
+# (jesli jest) albo zbudowany tu glslang-standalone.
+set(ENABLE_OPT               OFF CACHE BOOL "" FORCE)
+set(ENABLE_HLSL              OFF CACHE BOOL "" FORCE)
+set(ENABLE_SPVREMAPPER       OFF CACHE BOOL "" FORCE)
+set(ENABLE_GLSLANG_BINARIES  ON  CACHE BOOL "" FORCE)
+set(ENABLE_CTEST             OFF CACHE BOOL "" FORCE)
+set(GLSLANG_TESTS            OFF CACHE BOOL "" FORCE)
+set(GLSLANG_ENABLE_INSTALL   OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(glslang
+    GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
+    GIT_TAG        15.1.0
+    GIT_SHALLOW    TRUE
+    SYSTEM)
+FetchContent_MakeAvailable(glslang)
+
 find_program(KAPUT_GLSLANG_EXECUTABLE glslangValidator
     HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
-
 if(KAPUT_GLSLANG_EXECUTABLE)
     message(STATUS "kaputengin: using glslangValidator from ${KAPUT_GLSLANG_EXECUTABLE}")
     set(KAPUT_GLSLANG_COMMAND "${KAPUT_GLSLANG_EXECUTABLE}")
     set(KAPUT_GLSLANG_DEPENDS "")
 else()
-    message(STATUS "kaputengin: glslangValidator not found, building glslang from source")
-    set(ENABLE_OPT               OFF CACHE BOOL "" FORCE)
-    set(ENABLE_HLSL              OFF CACHE BOOL "" FORCE)
-    set(ENABLE_SPVREMAPPER       OFF CACHE BOOL "" FORCE)
-    set(ENABLE_GLSLANG_BINARIES  ON  CACHE BOOL "" FORCE)
-    set(ENABLE_CTEST             OFF CACHE BOOL "" FORCE)
-    set(GLSLANG_TESTS            OFF CACHE BOOL "" FORCE)
-    set(GLSLANG_ENABLE_INSTALL   OFF CACHE BOOL "" FORCE)
-
-    FetchContent_Declare(glslang
-        GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
-        GIT_TAG        15.1.0
-        GIT_SHALLOW    TRUE
-        SYSTEM)
-    FetchContent_MakeAvailable(glslang)
-
+    message(STATUS "kaputengin: glslangValidator not found, using glslang built from source")
     set(KAPUT_GLSLANG_COMMAND "$<TARGET_FILE:glslang-standalone>")
     set(KAPUT_GLSLANG_DEPENDS glslang-standalone)
 endif()
+
+# Wbudowuje plik tekstowy w naglowek C++: "common/frame.glsl" -> "embedded/frame.glsl.h"
+# z `inline constexpr std::string_view <var>`. Uzywane dla wspolnych plikow shaderow
+# (te same naglowki dostaja shadery silnika przy budowaniu i shadery uzytkownika w locie).
+set(KAPUT_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL "")
+function(kaput_embed_text target file var)
+    get_filename_component(name "${file}" NAME)
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded/${name}.h")
+    add_custom_command(
+        OUTPUT "${out}"
+        COMMAND ${CMAKE_COMMAND} "-DIN=${CMAKE_CURRENT_SOURCE_DIR}/${file}" "-DOUT=${out}" -DVAR=${var}
+                -P "${KAPUT_CMAKE_DIR}/EmbedText.cmake"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${file}" "${KAPUT_CMAKE_DIR}/EmbedText.cmake"
+        COMMENT "Embedding ${name}"
+        VERBATIM)
+    target_sources(${target} PRIVATE "${out}")
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+endfunction()
 
 # Kompiluje shadery do naglowkow C++ (tablice SPIR-V wbudowane w plik wykonywalny).
 # Plik "terrain.vert" -> naglowek "shaders/terrain.vert.h" z tablica kSpv_terrain_vert.
@@ -211,7 +230,7 @@ function(kaput_compile_shaders target)
     target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 endfunction()
 
-foreach(dep glfw glm kaput_volk kaput_imgui glslang glslang-standalone SPIRV GenericCodeGen MachineIndependent OSDependent)
+foreach(dep glfw glm kaput_volk kaput_imgui glslang glslang-standalone glslang-default-resource-limits SPIRV GenericCodeGen MachineIndependent OSDependent)
     if(TARGET ${dep})
         set_target_properties(${dep} PROPERTIES FOLDER "ThirdParty")
     endif()
