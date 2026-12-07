@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace kaput {
 
@@ -26,6 +27,10 @@ public:
     virtual void onRender(Engine&, const FrameContext& /*frame*/) {}
     // Wywolywane przed zniszczeniem renderera - tu zwalniaj zasoby GPU.
     virtual void onShutdown(Engine&) {}
+    // Utrata GPU (VK_ERROR_DEVICE_LOST, np. reset sterownika po zawieszonym shaderze). Zwolnij tu wszystkie
+    // swoje zasoby GPU i zwroc true - Engine odtworzy renderer i wywola onDeviceRestored. false = koniec programu.
+    virtual bool onDeviceLost(Engine&) { return false; }
+    virtual void onDeviceRestored(Engine&) {}
 };
 
 struct EngineConfig {
@@ -63,7 +68,11 @@ public:
     [[nodiscard]] std::uint64_t frameIndex() const { return m_frame; }
 
 private:
+    bool recoverDevice(Application& app, const char* reason);
+
     std::unique_ptr<Window> m_window;
+    RendererDesc m_rendererDesc;
+    std::vector<double> m_deviceLosses; // czasy utrat GPU (petla utrat = koniec)
     std::unique_ptr<Renderer> m_renderer;
     std::unique_ptr<ImGuiLayer> m_imgui;
     std::unique_ptr<JobSystem> m_jobs;

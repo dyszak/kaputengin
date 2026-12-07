@@ -52,6 +52,9 @@ public:
     // Wysokosc terenu w danym punkcie (brak, gdy teren wylaczony).
     [[nodiscard]] std::optional<double> terrainHeight(double x, double z) const;
     [[nodiscard]] const SceneRenderStats& stats() const { return m_stats; }
+    [[nodiscard]] MeshRenderer& meshes() { return *m_meshRenderer; }
+    // Folder, wzgledem ktorego szukamy tekstur materialow (zwykle folder pliku sceny).
+    void setAssetRoot(const std::filesystem::path& root) { m_meshRenderer->textures().setAssetRoot(root); }
 
 private:
     void rebuildTerrain(const scene::TerrainSettings& settings);

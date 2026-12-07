@@ -10,6 +10,7 @@ namespace kaput::geometry {
 struct Vertex {
     glm::vec3 position;
     glm::vec3 normal;
+    glm::vec2 uv{0.0f}; // wspolrzedne tekstury (prymitywy: 0..1 na scianie; teren: 0)
 };
 
 // Siatka po stronie CPU (przed wyslaniem na GPU).

@@ -23,15 +23,20 @@
 
 namespace kaput::shader {
 
-enum class ParamType { Float, Int, Bool, Vec2, Vec3, Vec4, Color };
+enum class ParamType { Float, Int, Bool, Vec2, Vec3, Vec4, Color, Texture };
+
+inline constexpr int kMaxTextures = 8;          // tekstur (sampler2D) na material: set 1, binding 1..8
+inline constexpr int kLoopBudget = 8192;        // iteracji petli na wywolanie shadera (ochrona przed TDR)
 
 [[nodiscard]] const char* paramTypeName(ParamType type); // jak w kodzie: "float", "color"...
-[[nodiscard]] int paramComponents(ParamType type);       // 1..4
+[[nodiscard]] int paramComponents(ParamType type);       // 1..4 (tekstura: 0 - nie ma jej w bloku UBO)
 
 struct ParamInfo {
     std::string name;
     ParamType type = ParamType::Float;
     glm::vec4 defaultValue{0.0f};
+    std::string defaultTexture; // sampler2D: sciezka z kodu ("" = biala tekstura)
+    int binding = 0;            // sampler2D: binding w set 1 (1..kMaxTextures)
     std::string comment;     // komentarz z konca linii (podpowiedz w Wlasciwosciach)
     int line = 0;
     std::uint32_t offset = 0; // std140
@@ -42,6 +47,8 @@ struct SurfaceInfo {
     std::uint32_t uniformSize = 0; // rozmiar bloku parametrow (0 = brak parametrow)
     bool hasSurface = false;
     bool hasVertex = false;
+    bool hasFragment = false;        // vec4 fragment(Surface s) - pelna kontrola koloru (bez oswietlenia silnika)
+    int textureCount = 0;
     std::vector<CompileMessage> errors; // bledy w liniach `uniform`
 
     [[nodiscard]] const ParamInfo* find(std::string_view name) const;
@@ -61,8 +68,13 @@ struct CompiledSurface {
 // Parsowanie + generowanie + kompilacja obu etapow (kilka-kilkanascie ms - wywoluj w tle).
 [[nodiscard]] CompiledSurface compileSurfaceShader(std::string_view source);
 
+// Wstawia licznik iteracji do warunkow petli for/while (kod uzytkownika; numery linii bez zmian).
+[[nodiscard]] std::string guardLoops(std::string_view code);
+
 // Dane bloku parametrow (std140): wartosci z `values` (po nazwie) albo domyslne z kodu.
-[[nodiscard]] std::vector<std::byte> packParams(const SurfaceInfo& info, const std::map<std::string, glm::vec4>& values);
+// `overrides` (np. wartosci ustawione na Parcie) maja pierwszenstwo przed `values` (wartosci materialu).
+[[nodiscard]] std::vector<std::byte> packParams(const SurfaceInfo& info, const std::map<std::string, glm::vec4>& values,
+                                                const std::map<std::string, glm::vec4>* overrides = nullptr);
 
 // Kod nowego materialu (szablon w edytorze).
 [[nodiscard]] std::string_view defaultMaterialSource();

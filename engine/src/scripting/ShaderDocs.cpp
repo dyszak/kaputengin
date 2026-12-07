@@ -30,12 +30,35 @@ const ApiEntry kShaderEntries[] = {
      "Opcjonalna funkcja: przesuwa wierzchołki w przestrzeni obiektu (falowanie, deformacje).",
      "Kod surface() nie trafia do etapu wierzchołków, więc można w nim używać discard.\n\n"
      "void vertex(inout Vertex v) {\n    v.position.y += sin(time * 2.0 + v.position.x * 4.0) * 0.05;\n}"},
+    {"glsl", "fragment", K::Function, "", "vec4", "vec4 fragment(Surface s)",
+     "Opcjonalna funkcja: pełna kontrola koloru piksela (zamiast oświetlenia i mgły silnika).",
+     "Gdy jest fragment(), surface() nie jest wymagane (jeśli jest, wykona się wcześniej). Zwracasz kolor "
+     "i krycie (a działa w materiale przezroczystym). Oświetlenie silnika możesz dołożyć sam: "
+     "applyLighting(...) i applyFog(...).\n\n"
+     "vec4 fragment(Surface s) {\n    float rim = 1.0 - abs(dot(s.normal, s.viewDir));\n"
+     "    return vec4(vec3(0.2, 0.9, 1.0) * rim, rim);\n}"},
     {"glsl", "uniform", K::Keyword, "", "", "uniform <typ> Nazwa = wartosc;   // opis",
      "Parametr materiału: pole w panelu Właściwości i material:setParam w Lua.",
-     "Typy: float, int, bool, vec2, vec3, vec4 oraz color (vec3 z próbnikiem koloru). Komentarz na końcu "
-     "linii jest podpowiedzią w Właściwościach. Jeden parametr na linię.\n\n"
+     "Typy: float, int, bool, vec2, vec3, vec4, color (vec3 z próbnikiem koloru) oraz sampler2D (tekstura, "
+     "ścieżka w cudzysłowie). Komentarz na końcu linii jest podpowiedzią w Właściwościach. Jeden parametr na "
+     "linię. Wartości można też ustawić osobno dla jednego Partu (part:setParam).\n\n"
      "uniform float Speed = 1.0;              // szybkość\nuniform color Tint = color(0.2, 0.6, 1.0);\n"
-     "uniform bool Pulse = true;"},
+     "uniform bool Pulse = true;\nuniform sampler2D Cegly = \"assets/textures/cegla.png\";"},
+    {"glsl", "sampler2D", K::Keyword, "", "", "uniform sampler2D Nazwa = \"sciezka/obraz.png\";",
+     "Tekstura z pliku (PNG, JPG, TGA, BMP) - najwyżej 8 na materiał.",
+     "Ścieżka względem folderu sceny (albo katalogu roboczego). Brak ścieżki albo pliku = biała tekstura. "
+     "Zmiana pliku na dysku odświeża teksturę w edytorze (hot reload). Inny obraz bez zmiany kodu: "
+     "Właściwości materiału albo material:setParam(\"Nazwa\", \"plik.png\").\n\n"
+     "uniform sampler2D Cegly = \"assets/textures/cegla.png\";\n"
+     "void surface(inout Surface s) {\n    s.albedo = texture(Cegly, s.tiledUv / 2.0).rgb;\n}"},
+    {"glsl", "texture", K::Function, "", "vec4", "vec4 texture(sampler2D tex, vec2 uv)",
+     "Kolor tekstury w punkcie uv (powtarzanie poza 0..1, filtrowanie z mipmapami).",
+     "s.albedo = texture(Cegly, s.uv).rgb;            // 0..1 na ścianie (rozciąga się)\n"
+     "s.albedo = texture(Cegly, s.tiledUv / 2.0).rgb; // co 2 m (powtarza się)"},
+    {"glsl", "triplanar", K::Function, "", "vec4", "vec4 triplanar(sampler2D tex, vec3 p, vec3 n)",
+     "Tekstura rzutowana z trzech osi - bez UV, bez szwów na dowolnych kształtach (Kaput).",
+     "p = pozycja (np. s.worldPos / 2.0 - tekstura co 2 m w świecie), n = normalna.\n\n"
+     "s.albedo = triplanar(Cegly, s.worldPos * 0.5, s.normal).rgb;"},
     {"glsl", "Surface", K::Module, "Surface", "", "struct Surface",
      "Dane powierzchni przekazywane do surface(s).", ""},
     {"glsl", "Vertex", K::Module, "Vertex", "", "struct Vertex", "Dane wierzchołka przekazywane do vertex(v).", ""},
@@ -112,12 +135,20 @@ const ApiEntry kShaderEntries[] = {
      "Pozycja w świecie (float: tysiące km od środka tracą dokładność - wtedy lepsze localPos).", ""},
     {"Surface", "localPos", K::Field, "vec3", "", "s.localPos: vec3",
      "Pozycja w przestrzeni obiektu, -0.5..0.5 - wzór przyklejony do obiektu.", ""},
+    {"Surface", "uv", K::Field, "vec2", "", "s.uv: vec2",
+     "Współrzędne tekstury 0..1 na każdej ścianie prymitywu (tekstura rozciąga się z rozmiarem Partu).", ""},
+    {"Surface", "tiledUv", K::Field, "vec2", "", "s.tiledUv: vec2",
+     "UV w metrach: rzut na ścianę z uwzględnieniem rozmiaru Partu - tekstura się powtarza, nie rozciąga.",
+     "s.albedo = texture(Cegly, s.tiledUv / 2.0).rgb; // jedna kopia tekstury na 2 m"},
+    {"Surface", "size", K::Field, "vec3", "", "s.size: vec3", "Rozmiar Partu w metrach.", ""},
+    {"Surface", "localNormal", K::Field, "vec3", "", "s.localNormal: vec3", "Normalna w przestrzeni obiektu.", ""},
     {"Surface", "viewDir", K::Field, "vec3", "", "s.viewDir: vec3", "Kierunek od powierzchni do kamery (efekty krawędzi, fresnel).",
      "float rim = 1.0 - max(dot(s.normal, s.viewDir), 0.0);\ns.emissive += vec3(0.3, 0.6, 1.0) * pow(rim, 3.0);"},
 
     // --- Vertex ---
     {"Vertex", "position", K::Field, "vec3", "", "v.position: vec3", "Pozycja wierzchołka w przestrzeni obiektu (-0.5..0.5).", ""},
     {"Vertex", "normal", K::Field, "vec3", "", "v.normal: vec3", "Normalna wierzchołka w przestrzeni obiektu.", ""},
+    {"Vertex", "uv", K::Field, "vec2", "", "v.uv: vec2", "Współrzędne tekstury wierzchołka (trafiają do s.uv).", ""},
 
     // --- frame ---
     {"frame", "viewProj", K::Field, "mat4", "", "frame.viewProj: mat4", "Macierz projekcja * widok (reverse-Z).", ""},
@@ -132,7 +163,7 @@ const ApiEntry kShaderEntries[] = {
 };
 
 const ApiType kShaderTypes[] = {
-    {"glsl", "Shader: funkcje i zmienne", "Kod materiału (GLSL): surface(), parametry uniform, funkcje wbudowane i biblioteka Kaput."},
+    {"glsl", "Shader: funkcje i zmienne", "Kod materiału (GLSL): surface() / fragment(), parametry uniform i tekstury, funkcje wbudowane i biblioteka Kaput."},
     {"Surface", "Shader: Surface", "Powierzchnia w funkcji surface(inout Surface s)."},
     {"Vertex", "Shader: Vertex", "Wierzchołek w funkcji vertex(inout Vertex v)."},
     {"frame", "Shader: frame", "Dane klatki (set 0) - wspólne dla shaderów silnika i materiałów."},
@@ -143,7 +174,7 @@ constexpr std::string_view kGlslKeywords[] = {
     "if",    "else",  "for",      "while",  "do",    "return", "break", "continue", "discard",
     "const", "in",    "out",      "inout",  "void",  "struct", "true",  "false",    "uniform",
     "float", "int",   "uint",     "bool",   "vec2",  "vec3",   "vec4",  "ivec2",    "ivec3",
-    "mat2",  "mat3",  "mat4",     "switch", "case",  "color"}; // color = vec3 (typ parametrow Kaput)
+    "mat2",  "mat3",  "mat4",     "switch", "case",  "color", "sampler2D"}; // color = vec3 (typ parametrow Kaput)
 
 const ApiEntry* findShaderMember(std::string_view owner, std::string_view name) {
     for (const ApiEntry& e : kShaderEntries)

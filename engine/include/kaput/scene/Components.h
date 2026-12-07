@@ -52,6 +52,8 @@ struct PartComponent {
     bool canCollide = true;
     // Material (obiekt z MaterialComponent) - wlasny shader; 0 = domyslny wyglad. Zob. docs/SHADERS.md.
     UUID material{0};
+    // Wartosci parametrow materialu tylko dla tego Partu (pierwszenstwo przed wartosciami materialu).
+    std::map<std::string, glm::vec4> materialParams;
 };
 
 // Skrypt Lua (jak Script w Roblox). Zwykle dziecko Partu - w skrypcie dostepny jako script.Parent.
@@ -66,6 +68,7 @@ struct ScriptComponent {
 struct MaterialComponent {
     std::string source;
     std::map<std::string, glm::vec4> params; // wartosci ustawione w Wlasciwosciach / z Lua (reszta: domyslne z kodu)
+    std::map<std::string, std::string> textures; // sampler2D: sciezki ustawione poza kodem (reszta: z kodu)
     bool transparent = false; // mieszanie alfa (Surface.alpha), rysowany po nieprzezroczystych
     bool doubleSided = false; // bez odrzucania tylnych scian
 };

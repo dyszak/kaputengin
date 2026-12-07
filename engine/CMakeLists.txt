@@ -13,6 +13,8 @@ add_library(kaput_core STATIC
     src/core/Log.cpp
     src/core/JobSystem.cpp
     src/core/UUID.cpp
+    src/core/Image.cpp
+    src/core/StbImageImpl.cpp
     src/math/Frustum.cpp
     src/math/Ray.cpp
     src/geometry/Primitives.cpp
@@ -33,7 +35,7 @@ add_library(kaput_core STATIC
 add_library(kaput::core ALIAS kaput_core)
 target_include_directories(kaput_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(kaput_core PUBLIC glm::glm Threads::Threads EnTT::EnTT nlohmann_json::nlohmann_json
-    PRIVATE kaput_lua Jolt glslang glslang-default-resource-limits)
+    PRIVATE kaput_lua Jolt glslang glslang-default-resource-limits kaput_stb)
 # shaders/common/frame.glsl wbudowany w program - ten sam plik dostaja shadery uzytkownika
 kaput_embed_text(kaput_core shaders/common/frame.glsl kFrameGlsl)
 # Vulkan: glebia w zakresie [0, 1] (uzywamy reverse-Z); gtx/* (decompose, quaternion).
@@ -62,6 +64,7 @@ add_library(kaput STATIC
     src/render/Renderer.cpp
     src/render/TerrainRenderer.cpp
     src/render/MeshRenderer.cpp
+    src/render/TextureCache.cpp
     src/render/SceneRenderer.cpp
     src/camera/FlyCamera.cpp
     src/ui/ImGuiLayer.cpp
@@ -79,9 +82,9 @@ kaput_compile_shaders(kaput
     shaders/mesh.frag
 )
 
-# Implementacja VMA to kod zewnetrzny - bez ostrzezen.
+# Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.
 if(MSVC)
-    set_source_files_properties(src/render/vk/VmaImpl.cpp PROPERTIES COMPILE_OPTIONS "/w")
+    set_source_files_properties(src/render/vk/VmaImpl.cpp src/core/StbImageImpl.cpp PROPERTIES COMPILE_OPTIONS "/w")
 else()
-    set_source_files_properties(src/render/vk/VmaImpl.cpp PROPERTIES COMPILE_OPTIONS "-w")
+    set_source_files_properties(src/render/vk/VmaImpl.cpp src/core/StbImageImpl.cpp PROPERTIES COMPILE_OPTIONS "-w")
 endif()

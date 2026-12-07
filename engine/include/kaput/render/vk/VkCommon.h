@@ -6,7 +6,16 @@
 
 #include <vk_mem_alloc.h>
 
+#include <stdexcept>
+
 namespace kaput::vk {
+
+// Utrata urzadzenia (VK_ERROR_DEVICE_LOST): np. reset sterownika po zbyt dlugiej pracy GPU (TDR) - zwykle
+// przez shader z petla bez konca. Engine lapie ten wyjatek i odtwarza renderer (docs/SHADERS.md).
+class DeviceLostError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 [[noreturn]] void fail(VkResult result, const char* expression, const char* file, int line);
 const char* resultString(VkResult result);

@@ -144,6 +144,11 @@ struct EditorContext {
     scene::Entity insertScript(scene::Entity parent = {});
     // Nowy material w folderze "Materialy" (tworzony w razie potrzeby); zaznaczony Part dostaje ten material.
     scene::Entity insertMaterial(scene::Entity forPart = {});
+    // Biblioteka materialow (*.kmat): folder "materials" projektu + wbudowane assets/materials.
+    [[nodiscard]] std::vector<std::filesystem::path> materialLibrary() const;
+    scene::Entity importMaterial(const std::filesystem::path& file, scene::Entity forPart = {});
+    bool exportMaterial(scene::Entity material); // -> <folder projektu>/materials/<nazwa>.kmat
+    [[nodiscard]] std::filesystem::path projectRoot() const; // folder sceny albo katalog roboczy
     // Zakladka z kodem skryptu albo materialu (line > 0: przejdz do linii).
     void openScript(scene::Entity script, int line = 0);
     void closeScript(UUID script);

@@ -1146,7 +1146,7 @@ void CodeEditor::drawText(ImDrawList* dl, const ImVec2& origin, float textX, int
                 col = (word == "nil" || word == "true" || word == "false") ? kColConstant : kColKeyword;
                 if (glsl && word != "true" && word != "false" && (word.find("vec") != std::string_view::npos ||
                     word.find("mat") != std::string_view::npos || word == "float" || word == "int" ||
-                    word == "uint" || word == "bool" || word == "void" || word == "color"))
+                    word == "uint" || word == "bool" || word == "void" || word == "color" || word == "sampler2D"))
                     col = kColApi; // typy
                 break;
             case TokenKind::Number: col = kColNumber; break;

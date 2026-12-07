@@ -75,6 +75,11 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
         if (ImGui::MenuItem("Graj (postać)", "F5", false, !ctx.playing)) ctx.startPlay(PlayMode::Play);
         if (ImGui::MenuItem("Uruchom (bez postaci)", "F8", false, !ctx.playing)) ctx.startPlay(PlayMode::Run);
         if (ImGui::MenuItem("Stop", "Shift+F5", false, ctx.playing)) ctx.stopPlay();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Symuluj utratę GPU (TDR)"))
+            ctx.engine->renderer().simulateDeviceLost(); // sprawdza odtwarzanie renderera (docs/SHADERS.md)
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Tak zachowa się edytor, gdy shader zawiesi kartę graficzną:\nrenderer zostanie odtworzony, a podejrzane materiały wyłączone.");
         ImGui::EndMenu();
     }
 

@@ -1,0 +1,8 @@
+{
+  "kmat": 1,
+  "name": "Fala",
+  "source": "// Fala: deformacja wierzchołków (vertex) + kolor zależny od wysokości.\nuniform float Amplitude = 0.12; // siła falowania\nuniform float Frequency = 9.0;  // liczba fal na wysokość\nuniform color Tint = color(0.35, 0.85, 1.0);\n\nvoid vertex(inout Vertex v) {\n    v.position.xz *= 1.0 + Amplitude * sin(v.position.y * Frequency - time * 3.0);\n}\n\nvoid surface(inout Surface s) {\n    float band = sin(s.localPos.y * Frequency - time * 3.0) * 0.5 + 0.5;\n    s.albedo *= mix(vec3(1.0), Tint, band);\n    s.emissive = Tint * band * 0.25;\n}\n",
+  "params": {},
+  "transparent": false,
+  "doubleSided": false
+}

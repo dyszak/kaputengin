@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <imgui.h>
+#include <imgui_internal.h> // WithinFrameScope (przerwana klatka po utracie GPU)
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 // ImGuizmo wymaga wczesniejszego imgui.h.
@@ -50,7 +51,7 @@ void loadFonts(float size) {
 } // namespace
 
 ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, const ImGuiLayerDesc& desc)
-    : m_renderer(renderer), m_iniFile(desc.iniFile), m_colorFormat(renderer.colorFormat()) {
+    : m_renderer(&renderer), m_iniFile(desc.iniFile), m_colorFormat(renderer.colorFormat()) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -62,7 +63,12 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, const ImGuiLayerDesc&
     loadFonts(desc.fontSize);
 
     ImGui_ImplGlfw_InitForVulkan(window.handle(), true);
+    initVulkan();
+}
 
+void ImGuiLayer::initVulkan() {
+    Renderer& renderer = *m_renderer;
+    m_colorFormat = renderer.colorFormat();
     const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64};
     const VkDescriptorPoolCreateInfo poolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -97,12 +103,25 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, const ImGuiLayerDesc&
     ImGui_ImplVulkan_Init(&info);
 }
 
-ImGuiLayer::~ImGuiLayer() {
-    m_renderer.waitIdle();
+void ImGuiLayer::releaseGpu() {
+    // Klatka UI mogla zostac przerwana w polowie (wyjatek z renderera) - domykamy ja.
+    if (ImGui::GetCurrentContext()->WithinFrameScope) ImGui::EndFrame();
     ImGui_ImplVulkan_Shutdown();
+    vkDestroyDescriptorPool(m_renderer->device(), m_pool, nullptr);
+    m_pool = VK_NULL_HANDLE;
+}
+
+void ImGuiLayer::restoreGpu(Renderer& renderer) {
+    m_renderer = &renderer;
+    initVulkan();
+}
+
+ImGuiLayer::~ImGuiLayer() {
+    m_renderer->waitIdle();
+    if (m_pool) ImGui_ImplVulkan_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
-    vkDestroyDescriptorPool(m_renderer.device(), m_pool, nullptr);
+    if (m_pool) vkDestroyDescriptorPool(m_renderer->device(), m_pool, nullptr);
 }
 
 void ImGuiLayer::beginFrame() {

@@ -3,6 +3,7 @@
 #include "kaput/core/Log.h"
 #include "kaput/platform/Window.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -46,6 +47,21 @@ Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) 
     m_depthFormat = pickDepthFormat(m_context->physicalDevice());
     createFrames();
     createSwapchainResources();
+
+    const float anisotropy = std::min(m_context->maxAnisotropy(), 8.0f);
+    const VkSamplerCreateInfo samplerInfo{
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_LINEAR,
+        .minFilter = VK_FILTER_LINEAR,
+        .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        .anisotropyEnable = anisotropy > 1.0f ? VK_TRUE : VK_FALSE,
+        .maxAnisotropy = std::max(anisotropy, 1.0f),
+        .maxLod = VK_LOD_CLAMP_NONE,
+    };
+    KAPUT_VK_CHECK(vkCreateSampler(m_context->device(), &samplerInfo, nullptr, &m_sampler));
 }
 
 Renderer::~Renderer() {
@@ -54,7 +70,10 @@ Renderer::~Renderer() {
 
     for (auto& u : m_pendingUploads) vmaDestroyBuffer(m_context->allocator(), u.staging.buffer, u.staging.allocation);
     m_pendingUploads.clear();
+    for (auto& u : m_pendingImages) vmaDestroyBuffer(m_context->allocator(), u.staging.buffer, u.staging.allocation);
+    m_pendingImages.clear();
     flushDeletions(true);
+    vkDestroySampler(dev, m_sampler, nullptr);
 
     destroySwapchainResources();
     for (auto& f : m_frames) {
@@ -212,6 +231,11 @@ bool Renderer::recreateSwapchain() {
 
 FrameContext* Renderer::beginFrame() {
     if (m_inFrame) throw std::logic_error("Renderer::beginFrame called twice");
+    if (m_simulateDeviceLost) {
+        m_simulateDeviceLost = false;
+        log::error("Symulacja utraty urzadzenia GPU (VK_ERROR_DEVICE_LOST)");
+        throw vk::DeviceLostError("simulated VK_ERROR_DEVICE_LOST");
+    }
 
     const glm::ivec2 size = m_window.framebufferSize();
     if (size.x <= 0 || size.y <= 0) return nullptr;
@@ -412,7 +436,124 @@ void Renderer::flushMappedBuffer(const GpuBuffer& buffer) {
     if (buffer) vmaFlushAllocation(m_context->allocator(), buffer.allocation, 0, buffer.size);
 }
 
+GpuTexture Renderer::createTexture(const std::uint8_t* rgba, std::uint32_t width, std::uint32_t height) {
+    VmaAllocator allocator = m_context->allocator();
+    const VkDeviceSize size = static_cast<VkDeviceSize>(width) * height * 4;
+    GpuTexture tex;
+    tex.width = width;
+    tex.height = height;
+    tex.mipLevels = 1;
+    for (std::uint32_t s = std::max(width, height); s > 1; s /= 2) ++tex.mipLevels;
+
+    GpuBuffer staging;
+    staging.size = size;
+    const VkBufferCreateInfo stagingInfo{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                         .size = size,
+                                         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    VmaAllocationCreateInfo stagingAlloc{};
+    stagingAlloc.usage = VMA_MEMORY_USAGE_AUTO;
+    stagingAlloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo mapped{};
+    KAPUT_VK_CHECK(vmaCreateBuffer(allocator, &stagingInfo, &stagingAlloc, &staging.buffer, &staging.allocation, &mapped));
+    std::memcpy(mapped.pMappedData, rgba, static_cast<std::size_t>(size));
+    KAPUT_VK_CHECK(vmaFlushAllocation(allocator, staging.allocation, 0, size));
+
+    const VkImageCreateInfo imageInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .extent = {width, height, 1},
+        .mipLevels = tex.mipLevels,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    VmaAllocationCreateInfo alloc{};
+    alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    KAPUT_VK_CHECK(vmaCreateImage(allocator, &imageInfo, &alloc, &tex.image, &tex.allocation, nullptr));
+    const VkImageViewCreateInfo viewInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = tex.image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, tex.mipLevels, 0, 1},
+    };
+    KAPUT_VK_CHECK(vkCreateImageView(m_context->device(), &viewInfo, nullptr, &tex.view));
+    m_pendingImages.push_back({staging, tex.image, width, height, tex.mipLevels});
+    return tex;
+}
+
+void Renderer::destroyTexture(GpuTexture& texture) {
+    if (!texture) return;
+    VkDevice dev = m_context->device();
+    VmaAllocator allocator = m_context->allocator();
+    const VkImage image = texture.image;
+    const VmaAllocation allocation = texture.allocation;
+    const VkImageView view = texture.view;
+    // Obraz moze jeszcze czekac na wyslanie (utworzony i od razu usuniety) - wtedy wyrzucamy upload.
+    std::erase_if(m_pendingImages, [&](PendingImageUpload& u) {
+        if (u.image != image) return false;
+        destroyBuffer(u.staging);
+        return true;
+    });
+    deferDestroy([dev, allocator, image, allocation, view] {
+        vkDestroyImageView(dev, view, nullptr);
+        vmaDestroyImage(allocator, image, allocation);
+    });
+    texture = {};
+}
+
 void Renderer::recordUploads(VkCommandBuffer cmd) {
+    // Tekstury: kopia do mip 0, kolejne poziomy przez blit (polowienie), na koncu SHADER_READ_ONLY.
+    for (auto& u : m_pendingImages) {
+        auto barrier = [&](std::uint32_t mip, std::uint32_t count, VkImageLayout from, VkImageLayout to,
+                           VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
+                           VkAccessFlags2 dstAccess) {
+            VkImageMemoryBarrier2 b = imageBarrier(u.image, VK_IMAGE_ASPECT_COLOR_BIT, from, to, srcStage, srcAccess,
+                                                   dstStage, dstAccess);
+            b.subresourceRange.baseMipLevel = mip;
+            b.subresourceRange.levelCount = count;
+            const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                                       .imageMemoryBarrierCount = 1,
+                                       .pImageMemoryBarriers = &b};
+            vkCmdPipelineBarrier2(cmd, &dep);
+        };
+        constexpr VkPipelineStageFlags2 kCopy = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        constexpr VkPipelineStageFlags2 kShaders =
+            VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        barrier(0, u.mipLevels, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_2_NONE, 0, kCopy, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        const VkBufferImageCopy region{
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .imageExtent = {u.width, u.height, 1},
+        };
+        vkCmdCopyBufferToImage(cmd, u.staging.buffer, u.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        auto w = static_cast<std::int32_t>(u.width), h = static_cast<std::int32_t>(u.height);
+        for (std::uint32_t mip = 1; mip < u.mipLevels; ++mip) {
+            barrier(mip - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kCopy,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT, kCopy, VK_ACCESS_2_TRANSFER_READ_BIT);
+            const std::int32_t nw = std::max(w / 2, 1), nh = std::max(h / 2, 1);
+            const VkImageBlit blit{
+                .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip - 1, 0, 1},
+                .srcOffsets = {{0, 0, 0}, {w, h, 1}},
+                .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, 1},
+                .dstOffsets = {{0, 0, 0}, {nw, nh, 1}},
+            };
+            vkCmdBlitImage(cmd, u.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, u.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+            barrier(mip - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kCopy,
+                    VK_ACCESS_2_TRANSFER_READ_BIT, kShaders, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            w = nw;
+            h = nh;
+        }
+        barrier(u.mipLevels - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                kCopy, VK_ACCESS_2_TRANSFER_WRITE_BIT, kShaders, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        destroyBuffer(u.staging);
+    }
+    m_pendingImages.clear();
+
     if (m_pendingUploads.empty()) return;
 
     for (auto& u : m_pendingUploads) {

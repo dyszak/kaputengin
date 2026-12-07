@@ -57,6 +57,15 @@ void EditorApp::onGui(Engine& engine) {
     // Czas gry: fizyka, kontakty (touch/touchEnd), skrypty (wait, update), postac i kamera gracza.
     m_ctx.updatePlay(engine.deltaTime());
 
+    // Tekstury materialow: sciezki wzgledem folderu sceny (potem katalog roboczy).
+    std::error_code ec;
+    const std::filesystem::path root =
+        m_ctx.scenePath.empty() ? std::filesystem::current_path(ec) : m_ctx.scenePath.parent_path();
+    if (root != m_assetRoot) {
+        m_assetRoot = root;
+        m_ctx.sceneRenderer->setAssetRoot(root);
+    }
+
     // Streaming terenu i floating origin dla aktualnej pozycji kamery (po ruchu w tej klatce).
     m_ctx.sceneRenderer->update(m_ctx.scene, m_ctx.camera.position);
 
@@ -79,6 +88,22 @@ void EditorApp::onShutdown(Engine&) {
     if (m_ctx.dirty) log::warn("Zamknieto edytor z niezapisanymi zmianami");
     log::removeSink(m_logSink);
     m_ctx.sceneRenderer.reset();
+}
+
+bool EditorApp::onDeviceLost(Engine&) {
+    // Scena jest w pamieci CPU - tracimy tylko zasoby GPU. Shadery, ktore mogly zawiesic karte, wylaczamy.
+    if (m_ctx.sceneRenderer) {
+        for (const std::string& name : m_ctx.sceneRenderer->meshes().blockSuspectMaterials())
+            log::error("[Shader] {}: wylaczony po utracie GPU - popraw kod (np. petle); wlaczy sie po zmianie kodu",
+                       name);
+    }
+    m_ctx.sceneRenderer.reset();
+    return true;
+}
+
+void EditorApp::onDeviceRestored(Engine& engine) {
+    m_ctx.sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
+    m_assetRoot.clear(); // ustawimy w nastepnym onUpdate
 }
 
 ViewportRect EditorApp::drawDockSpace(float toolbarHeight) {

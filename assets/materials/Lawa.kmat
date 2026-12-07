@@ -1,0 +1,8 @@
+{
+  "kmat": 1,
+  "name": "Lawa",
+  "source": "// Lawa: płynący szum i świecenie. Wartości parametrów zmienisz we Właściwościach.\nuniform color Hot = color(1.0, 0.55, 0.1);    // najgorętsze miejsca\nuniform color Cold = color(0.22, 0.05, 0.02); // zastygła skorupa\nuniform float Speed = 0.25;                   // tempo płynięcia\nuniform float Scale = 3.0;                    // wielkość plam\n\nvoid surface(inout Surface s) {\n    float n = fbm(s.localPos * Scale + vec3(0.0, time * Speed, time * Speed * 0.5));\n    float heat = smoothstep(0.42, 0.72, n);\n    s.albedo = mix(Cold, Hot, heat);\n    s.emissive = Hot * heat * 1.6;\n}\n",
+  "params": {},
+  "transparent": false,
+  "doubleSided": false
+}

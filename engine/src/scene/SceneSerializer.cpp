@@ -14,6 +14,43 @@ using nlohmann::json;
 json vec3ToJson(const glm::dvec3& v) { return json::array({v.x, v.y, v.z}); }
 json vec3ToJson(const glm::vec3& v) { return json::array({v.x, v.y, v.z}); }
 
+json paramsToJson(const std::map<std::string, glm::vec4>& params) {
+    json out = json::object();
+    for (const auto& [name, v] : params) out[name] = json::array({v.x, v.y, v.z, v.w});
+    return out;
+}
+
+std::map<std::string, glm::vec4> paramsFromJson(const json& j) {
+    std::map<std::string, glm::vec4> out;
+    if (!j.is_object()) return out;
+    for (const auto& [name, v] : j.items()) {
+        if (!v.is_array() || v.size() != 4 || !v[0].is_number()) continue;
+        out[name] = glm::vec4(v[0].get<float>(), v[1].get<float>(), v[2].get<float>(), v[3].get<float>());
+    }
+    return out;
+}
+
+json materialToJson(const MaterialComponent& material) {
+    json m = {{"source", material.source},
+              {"params", paramsToJson(material.params)},
+              {"transparent", material.transparent},
+              {"doubleSided", material.doubleSided}};
+    if (!material.textures.empty()) m["textures"] = material.textures;
+    return m;
+}
+
+MaterialComponent materialFromJson(const json& m) {
+    MaterialComponent material;
+    material.source = m.value("source", std::string());
+    material.transparent = m.value("transparent", false);
+    material.doubleSided = m.value("doubleSided", false);
+    material.params = paramsFromJson(m.value("params", json::object()));
+    if (const auto t = m.find("textures"); t != m.end() && t->is_object())
+        for (const auto& [name, path] : t->items())
+            if (path.is_string()) material.textures[name] = path.get<std::string>();
+    return material;
+}
+
 template <class V>
 V vec3FromJson(const json& j, const V& fallback) {
     if (!j.is_array() || j.size() != 3) return fallback;
@@ -66,18 +103,12 @@ void writeEntity(const Scene& scene, entt::entity handle, json& out) {
             {"canCollide", part->canCollide},
         };
         if (part->material.valid()) e["part"]["material"] = part->material.value();
+        if (!part->materialParams.empty()) e["part"]["materialParams"] = paramsToJson(part->materialParams);
     }
     if (const auto* script = reg.try_get<ScriptComponent>(handle)) {
         e["script"] = {{"source", script->source}, {"enabled", script->enabled}};
     }
-    if (const auto* material = reg.try_get<MaterialComponent>(handle)) {
-        json params = json::object();
-        for (const auto& [name, v] : material->params) params[name] = json::array({v.x, v.y, v.z, v.w});
-        e["material"] = {{"source", material->source},
-                         {"params", std::move(params)},
-                         {"transparent", material->transparent},
-                         {"doubleSided", material->doubleSided}};
-    }
+    if (const auto* material = reg.try_get<MaterialComponent>(handle)) e["material"] = materialToJson(*material);
     if (const auto* attrs = reg.try_get<AttributesComponent>(handle); attrs && !attrs->values.empty()) {
         json a = json::object();
         for (const auto& [name, value] : attrs->values) a[name] = attributeToJson(value);
@@ -192,6 +223,7 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 part.anchored = p->value("anchored", true);
                 part.canCollide = p->value("canCollide", true);
                 part.material = UUID(p->value("material", std::uint64_t{0}));
+                part.materialParams = paramsFromJson(p->value("materialParams", json::object()));
                 entity.add<PartComponent>(part);
             }
             if (const auto sc = e.find("script"); sc != e.end()) {
@@ -200,18 +232,8 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 script.enabled = sc->value("enabled", true);
                 entity.add<ScriptComponent>(script);
             }
-            if (const auto m = e.find("material"); m != e.end() && m->is_object()) {
-                MaterialComponent material;
-                material.source = m->value("source", std::string());
-                material.transparent = m->value("transparent", false);
-                material.doubleSided = m->value("doubleSided", false);
-                const json params = m->value("params", json::object());
-                for (const auto& [name, v] : params.items()) {
-                    if (!v.is_array() || v.size() != 4) continue;
-                    material.params[name] = glm::vec4(v[0].get<float>(), v[1].get<float>(), v[2].get<float>(), v[3].get<float>());
-                }
-                entity.add<MaterialComponent>(std::move(material));
-            }
+            if (const auto m = e.find("material"); m != e.end() && m->is_object())
+                entity.add<MaterialComponent>(materialFromJson(*m));
             if (const auto a = e.find("attrs"); a != e.end() && a->is_object()) {
                 AttributesComponent attrs;
                 for (const auto& [name, value] : a->items())
@@ -247,6 +269,25 @@ bool SceneSerializer::loadFromFile(Scene& scene, const std::filesystem::path& pa
     std::stringstream buffer;
     buffer << file.rdbuf();
     return fromJson(scene, buffer.str(), error);
+}
+
+std::string SceneSerializer::materialToKmat(const std::string& name, const MaterialComponent& material) {
+    json j = materialToJson(material);
+    j["kmat"] = 1; // wersja formatu pliku materialu
+    j["name"] = name;
+    return j.dump(2);
+}
+
+bool SceneSerializer::materialFromKmat(const std::string& text, std::string& name, MaterialComponent& material,
+                                       std::string* error) {
+    const json j = json::parse(text, nullptr, false);
+    if (j.is_discarded() || !j.is_object() || !j.contains("source")) {
+        if (error) *error = "to nie jest plik materialu (.kmat)";
+        return false;
+    }
+    name = j.value("name", std::string("Material"));
+    material = materialFromJson(j);
+    return true;
 }
 
 } // namespace kaput::scene

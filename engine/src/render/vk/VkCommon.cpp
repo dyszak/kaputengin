@@ -44,6 +44,7 @@ void fail(VkResult result, const char* expression, const char* file, int line) {
     const std::string message = std::format("Vulkan call failed: {} -> {} ({}) ({}:{})", expression,
                                             resultString(result), static_cast<int>(result), file, line);
     log::error("{}", message);
+    if (result == VK_ERROR_DEVICE_LOST) throw DeviceLostError(message);
     throw std::runtime_error(message);
 }
 

@@ -9,6 +9,9 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <iterator>
+#include <filesystem>
+#include <fstream>
 #include <cmath>
 #include <cstdlib>
 #include <string_view>
@@ -197,23 +200,95 @@ Entity EditorContext::insertScript(Entity parent) {
     return e;
 }
 
-Entity EditorContext::insertMaterial(Entity forPart) {
-    beginEdit();
-    // Folder "Materialy" w korzeniu - wspolne miejsce na materialy (w Lua: scene.find("Materialy/Nazwa")).
-    Entity folder;
+namespace {
+// Folder "Materialy" w korzeniu (tworzony w razie potrzeby) i wolna nazwa w nim.
+Entity materialsFolder(scene::Scene& scene) {
     for (const entt::entity root : scene.roots()) {
         const Entity e(root, &scene);
-        if (e.name() == "Materialy" && e.objectClass() == scene::ObjectClass::Folder) folder = e;
+        if (e.name() == "Materialy" && e.objectClass() == scene::ObjectClass::Folder) return e;
     }
-    if (!folder) folder = scene.createEntity("Materialy");
-    std::string name = "Material";
+    return scene.createEntity("Materialy");
+}
+
+std::string uniqueChildName(scene::Scene& scene, Entity folder, const std::string& base) {
+    std::string name = base;
     for (int n = 2;; ++n) {
         bool taken = false;
         for (const entt::entity child : folder.children())
             if (Entity(child, &scene).name() == name) taken = true;
-        if (!taken) break;
-        name = "Material" + std::to_string(n);
+        if (!taken) return name;
+        name = base + std::to_string(n);
     }
+}
+} // namespace
+
+std::filesystem::path EditorContext::projectRoot() const {
+    std::error_code ec;
+    return scenePath.empty() ? std::filesystem::current_path(ec) : scenePath.parent_path();
+}
+
+std::vector<std::filesystem::path> EditorContext::materialLibrary() const {
+    std::vector<std::filesystem::path> files;
+    std::error_code ec;
+    std::vector<std::filesystem::path> dirs{projectRoot() / "materials", std::filesystem::current_path(ec) / "assets" / "materials"};
+    for (const auto& dir : dirs) {
+        for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".kmat" &&
+                std::find(files.begin(), files.end(), it->path()) == files.end())
+                files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end(),
+              [](const auto& a, const auto& b) { return a.filename() < b.filename(); });
+    return files;
+}
+
+Entity EditorContext::importMaterial(const std::filesystem::path& file, Entity forPart) {
+    std::ifstream in(file, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string name, error;
+    scene::MaterialComponent component;
+    if (!in || !scene::SceneSerializer::materialFromKmat(text, name, component, &error)) {
+        const std::u8string fileName = file.filename().u8string();
+        log::error("Nie mozna wczytac materialu {}: {}", std::string(fileName.begin(), fileName.end()),
+                   error.empty() ? "blad odczytu" : error);
+        return {};
+    }
+    beginEdit();
+    Entity folder = materialsFolder(scene);
+    Entity material = scene.createMaterial(uniqueChildName(scene, folder, name), component.source, folder);
+    material.get<scene::MaterialComponent>() = std::move(component);
+    if (forPart && forPart.has<scene::PartComponent>()) {
+        forPart.get<scene::PartComponent>().material = material.id();
+        log::info("Material {} z biblioteki przypisany do {}", material.name(), forPart.name());
+    } else {
+        select(material);
+        log::info("Wstawiono material {} z biblioteki", material.name());
+    }
+    return material;
+}
+
+bool EditorContext::exportMaterial(Entity material) {
+    if (!material || !material.has<scene::MaterialComponent>()) return false;
+    const std::filesystem::path dir = projectRoot() / "materials";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string name = material.name() + ".kmat";
+    const std::filesystem::path file = dir / std::filesystem::path(std::u8string(name.begin(), name.end()));
+    std::ofstream out(file, std::ios::binary);
+    out << scene::SceneSerializer::materialToKmat(material.name(), material.get<scene::MaterialComponent>());
+    if (!out) {
+        log::error("Nie mozna zapisac materials/{}", name);
+        return false;
+    }
+    log::info("Zapisano material w bibliotece: materials/{}", name);
+    return true;
+}
+
+Entity EditorContext::insertMaterial(Entity forPart) {
+    beginEdit();
+    // Folder "Materialy" w korzeniu - wspolne miejsce na materialy (w Lua: scene.find("Materialy/Nazwa")).
+    Entity folder = materialsFolder(scene);
+    const std::string name = uniqueChildName(scene, folder, "Material");
     Entity material = scene.createMaterial(name, std::string(shader::defaultMaterialSource()), folder);
     if (forPart && forPart.has<scene::PartComponent>()) {
         forPart.get<scene::PartComponent>().material = material.id();
@@ -544,10 +619,12 @@ void EditorContext::loadDemoScene() {
     Entity house = scene.createEntity("Domek");
     house.transform().position = base;
     const glm::vec3 wall{0.86f, 0.80f, 0.70f};
-    addPart("Podloga", PrimitiveShape::Block, house, {0.0, 0.5, 0.0}, {14.0, 1.0, 12.0}, {0.45f, 0.42f, 0.40f});
-    addPart("Sciana", PrimitiveShape::Block, house, {0.0, 4.0, -5.5}, {14.0, 6.0, 1.0}, wall);
-    addPart("Sciana", PrimitiveShape::Block, house, {-6.5, 4.0, 0.0}, {1.0, 6.0, 10.0}, wall);
-    addPart("Sciana", PrimitiveShape::Block, house, {6.5, 4.0, 0.0}, {1.0, 6.0, 10.0}, wall);
+    Entity floor = addPart("Podloga", PrimitiveShape::Block, house, {0.0, 0.5, 0.0}, {14.0, 1.0, 12.0}, {0.62f, 0.45f, 0.30f});
+    Entity walls[] = {
+        addPart("Sciana", PrimitiveShape::Block, house, {0.0, 4.0, -5.5}, {14.0, 6.0, 1.0}, wall),
+        addPart("Sciana", PrimitiveShape::Block, house, {-6.5, 4.0, 0.0}, {1.0, 6.0, 10.0}, wall),
+        addPart("Sciana", PrimitiveShape::Block, house, {6.5, 4.0, 0.0}, {1.0, 6.0, 10.0}, wall),
+    };
     // Klin ma wysoka sciane od +Z, wiec obie polowki dachu "patrza" wysoka strona do srodka.
     addPart("Dach", PrimitiveShape::Wedge, house, {0.0, 8.5, -2.75}, {14.0, 3.0, 6.5}, {0.70f, 0.22f, 0.18f});
     addPart("Dach", PrimitiveShape::Wedge, house, {0.0, 8.5, 2.75}, {14.0, 3.0, 6.5}, {0.70f, 0.22f, 0.18f}, 180.0);
@@ -592,6 +669,31 @@ void surface(inout Surface s) {
 )glsl", materials);
     ball.get<scene::PartComponent>().material = lava.id();
     pillar.get<scene::PartComponent>().material = wave.id();
+
+    // Materialy z wbudowanej biblioteki (assets/materials/*.kmat): tekstury i wlasny fragment().
+    auto libraryMaterial = [&](const char* name) -> Entity {
+        std::error_code ec;
+        std::ifstream in(std::filesystem::current_path(ec) / "assets" / "materials" / (std::string(name) + ".kmat"),
+                         std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string materialName;
+        scene::MaterialComponent component;
+        if (!in || !scene::SceneSerializer::materialFromKmat(text, materialName, component)) return {};
+        Entity m = scene.createMaterial(materialName, component.source, materials);
+        m.get<scene::MaterialComponent>() = std::move(component);
+        return m;
+    };
+    if (Entity brick = libraryMaterial("Cegla")) {
+        for (Entity& w : walls) w.get<scene::PartComponent>().material = brick.id();
+        // Ta sama cegla, inny odcien tylko dla jednej sciany (Wlasciwosci -> Parametry materialu (ten Part)).
+        walls[0].get<scene::PartComponent>().materialParams["Odcien"] = glm::vec4(0.85f, 0.95f, 1.15f, 0.0f);
+    }
+    if (Entity planks = libraryMaterial("Deski")) floor.get<scene::PartComponent>().material = planks.id();
+    if (Entity hologram = libraryMaterial("Hologram")) {
+        Entity holo = addPart("Hologram", PrimitiveShape::Sphere, props, {-7.0, 3.5, 0.0}, glm::dvec3(3.5),
+                              {0.2f, 0.9f, 1.0f});
+        holo.get<scene::PartComponent>().material = hologram.id();
+    }
 
     // Fizyka: tu pojawia sie gracz (Graj, F5), obok stos skrzyn (anchored = false) i przycisk z touch.
     addPart("SpawnLocation", PrimitiveShape::Block, {}, base + glm::dvec3(0.0, 0.5, 16.0), {6.0, 1.0, 6.0},

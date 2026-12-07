@@ -1,6 +1,8 @@
 #include "panels/Panels.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <vector>
 #include <imgui.h>
 #include <string>
 
@@ -60,6 +62,28 @@ void drawToolbox(EditorContext& ctx, bool* open) {
             }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", item.description);
+    }
+
+    // Gotowe materialy (*.kmat): folder "materials" projektu i wbudowane assets/materials (docs/SHADERS.md).
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Biblioteka materiałów", ImGuiTreeNodeFlags_DefaultOpen)) {
+        static std::vector<std::filesystem::path> library;
+        static double scannedAt = -100.0;
+        if (ImGui::GetTime() - scannedAt > 2.0) {
+            library = ctx.materialLibrary();
+            scannedAt = ImGui::GetTime();
+        }
+        if (library.empty()) ImGui::TextDisabled("Brak plików .kmat");
+        const scene::Entity selected = ctx.selection();
+        for (const std::filesystem::path& file : library) {
+            const std::u8string stem = file.stem().u8string();
+            const std::string label(stem.begin(), stem.end());
+            if (ImGui::Selectable(label.c_str())) ctx.importMaterial(file, selected);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+                ImGui::SetTooltip("Wstaw materiał do folderu Materialy%s",
+                                  selected && selected.has<scene::PartComponent>() ? " i przypisz zaznaczonemu Partowi" : "");
+        }
+        ImGui::TextDisabled("Własne: Właściwości materiału → Zapisz w bibliotece");
     }
 
     ImGui::End();

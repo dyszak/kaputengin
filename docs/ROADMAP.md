@@ -22,12 +22,12 @@
 
 ## Następne kroki (w kolejności)
 
-1. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
-   materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.
-2. **Shadery, ciąg dalszy** – tekstury i UV, parametry per Part, przetrwanie TDR (odtworzenie urządzenia),
+1. **Shadery, ciąg dalszy** – tekstury i UV, parametry per Part, przetrwanie TDR (odtworzenie urządzenia),
    pełne shadery (własny fragment), biblioteka materiałów (import/eksport).
+2. **Grafika** – MSAA, cienie (CSM), tekstury terenu (splatting), woda, niebo/atmosfera, PBR.
 3. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
-4. **Grafika** – MSAA, cienie (CSM), tekstury terenu (splatting), woda, niebo/atmosfera, PBR.
-5. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
+4. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
+5. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
+   materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.
 6. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.
 7. Audio, sieć (multiplayer) – później.

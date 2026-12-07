@@ -1,4 +1,5 @@
 ﻿// Testy logiki silnika (bez okna i GPU). Uruchamiane przez CTest.
+#include <kaput/core/Image.h>
 #include <kaput/core/JobSystem.h>
 #include <kaput/core/Log.h>
 #include <kaput/geometry/Primitives.h>
@@ -16,7 +17,11 @@
 #include <kaput/world/TerrainGenerator.h>
 #include <kaput/world/WorldStreamer.h>
 
+#include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -913,6 +918,186 @@ void shaderCompletion() {
     CHECK(!hasItem(completeAt("smoothst", 8), "smoothstep"));
 }
 
+// Shadery, ciag dalszy: tekstury, fragment(), straznik petli, parametry per Part, biblioteka .kmat, obrazy, UV.
+void shaderFeatures() {
+    using namespace kaput::shader;
+
+    // Straznik petli: warunki for/while dostaja licznik, reszta kodu (i numery linii) bez zmian.
+    const std::string loops = "for (int i = 0; i < n; ++i) x += f(i);\n"
+                              "while (true) { // while (komentarz)\n"
+                              "}\n"
+                              "for (;;) {}\n"
+                              "do { y++; } while (y < 3);\n"
+                              "float forest = 1.0; /* for (a;b;c) */\n";
+    const std::string guarded = guardLoops(loops);
+    CHECK(guarded.find("for (int i = 0;( i < n) && kaputLoop(); ++i)") != std::string::npos);
+    CHECK(guarded.find("while ((true) && kaputLoop())") != std::string::npos);
+    CHECK(guarded.find("for (; kaputLoop();)") != std::string::npos);
+    CHECK(guarded.find("while ((y < 3) && kaputLoop());") != std::string::npos);
+    CHECK(guarded.find("// while (komentarz)") != std::string::npos);
+    CHECK(guarded.find("/* for (a;b;c) */") != std::string::npos);
+    CHECK(guarded.find("float forest") != std::string::npos);
+    CHECK(std::count(guarded.begin(), guarded.end(), '\n') == std::count(loops.begin(), loops.end(), '\n'));
+
+    // Petla bez konca w shaderze kompiluje sie (licznik ja przerwie na GPU).
+    const CompiledSurface endless =
+        compileSurfaceShader("void surface(inout Surface s) {\n    float x = 0.0;\n    while (true) { x += 1.0; }\n"
+                             "    s.albedo = vec3(x);\n}\n");
+    CHECK(endless.ok());
+
+    // Tekstury: sampler2D z domyslna sciezka, binding 1.., poza blokiem UBO.
+    const std::string texSrc = "uniform sampler2D Albedo = \"assets/textures/cegla.png\"; // cegla\n"
+                               "uniform float Scale = 2.0;\n"
+                               "uniform sampler2D Mask;\n"
+                               "void surface(inout Surface s) {\n"
+                               "    s.albedo = texture(Albedo, s.tiledUv / Scale).rgb * texture(Mask, s.uv).r;\n"
+                               "    s.albedo += triplanar(Mask, s.worldPos, s.normal).rgb * 0.1;\n"
+                               "}\n";
+    const SurfaceInfo texInfo = parseSurfaceShader(texSrc);
+    CHECK(texInfo.errors.empty() && texInfo.textureCount == 2);
+    CHECK(texInfo.find("Albedo")->type == ParamType::Texture && texInfo.find("Albedo")->binding == 1);
+    CHECK(texInfo.find("Albedo")->defaultTexture == "assets/textures/cegla.png");
+    CHECK(texInfo.find("Mask")->binding == 2 && texInfo.find("Mask")->defaultTexture.empty());
+    CHECK(texInfo.find("Scale")->offset == 0 && texInfo.uniformSize == 16);
+    const CompiledSurface texCompiled = compileSurfaceShader(texSrc);
+    if (!texCompiled.ok())
+        for (const auto& e : texCompiled.errors) std::printf("    %d: %s\n", e.line, e.message.c_str());
+    CHECK(texCompiled.ok());
+    CHECK(!parseSurfaceShader("uniform sampler2D A = cegla.png;\n").errors.empty()); // bez cudzyslowu
+    std::string many;
+    for (int i = 0; i <= kMaxTextures; ++i) many += "uniform sampler2D T" + std::to_string(i) + ";\n";
+    CHECK(parseSurfaceShader(many).errors.size() == 1); // jedna za duzo
+
+    // fragment(): pelny kolor, surface() nie jest wtedy wymagane; vertex() moze uzywac UV.
+    const std::string fragSrc = "uniform color Tint = color(0, 1, 1);\n"
+                                "void vertex(inout Vertex v) { v.position += v.normal * 0.01 * v.uv.x; }\n"
+                                "vec4 fragment(Surface s) {\n"
+                                "    for (int i = 0; i < 4; ++i) s.albedo *= 0.9;\n"
+                                "    return vec4(Tint * s.albedo, 0.5);\n"
+                                "}\n";
+    const SurfaceInfo fragInfo = parseSurfaceShader(fragSrc);
+    CHECK(fragInfo.hasFragment && !fragInfo.hasSurface && fragInfo.hasVertex);
+    const CompiledSurface fragCompiled = compileSurfaceShader(fragSrc);
+    if (!fragCompiled.ok())
+        for (const auto& e : fragCompiled.errors) std::printf("    %d: %s\n", e.line, e.message.c_str());
+    CHECK(fragCompiled.ok());
+    CHECK(!compileSurfaceShader("uniform float A = 1.0;\n").ok()); // ani surface, ani fragment
+
+    // Parametry per Part maja pierwszenstwo przed wartosciami materialu.
+    const SurfaceInfo pInfo = parseSurfaceShader("uniform float A = 1.0;\nuniform float B = 2.0;\nvoid surface(inout Surface s) {}\n");
+    const std::map<std::string, glm::vec4> matValues{{"A", glm::vec4(5.0f)}};
+    const std::map<std::string, glm::vec4> partValues{{"B", glm::vec4(7.0f)}};
+    const auto packed = packParams(pInfo, matValues, &partValues);
+    float a = 0.0f, b = 0.0f;
+    std::memcpy(&a, packed.data(), 4);
+    std::memcpy(&b, packed.data() + 4, 4);
+    CHECK(a == 5.0f && b == 7.0f);
+
+    // Wbudowana biblioteka materialow kompiluje sie bez bledow.
+    int libraryCount = 0;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(KAPUT_SOURCE_DIR "/assets/materials", ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::ifstream in(it->path(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string name;
+        scene::MaterialComponent material;
+        CHECK(scene::SceneSerializer::materialFromKmat(text, name, material));
+        const CompiledSurface compiled = compileSurfaceShader(material.source);
+        if (!compiled.ok())
+            for (const auto& e : compiled.errors) std::printf("    %s:%d: %s\n", name.c_str(), e.line, e.message.c_str());
+        CHECK(compiled.ok());
+        // tekstury z kodu istnieja w repozytorium
+        for (const ParamInfo& p : compiled.info.params)
+            if (p.type == ParamType::Texture && !p.defaultTexture.empty())
+                CHECK(std::filesystem::exists(std::string(KAPUT_SOURCE_DIR "/") + p.defaultTexture));
+        ++libraryCount;
+    }
+    CHECK(libraryCount >= 5);
+}
+
+// Zapis materialow: tekstury, wartosci per Part, plik .kmat; Lua part:setParam; obrazy; UV prymitywow.
+void materialData() {
+    scene::Scene s;
+    auto folder = s.createEntity("Materialy");
+    auto brick = s.createMaterial("Cegla",
+                                  "uniform sampler2D Tex = \"a.png\";\nuniform float Scale = 2.0;\n"
+                                  "uniform color Tint = color(1);\nvoid surface(inout Surface s) {}\n",
+                                  folder);
+    brick.get<scene::MaterialComponent>().textures["Tex"] = "b.png";
+    auto wall = s.createPart("Sciana", geometry::PrimitiveShape::Block);
+    wall.get<scene::PartComponent>().material = brick.id();
+    wall.get<scene::PartComponent>().materialParams["Scale"] = glm::vec4(4.0f, 0, 0, 0);
+
+    const std::string json = scene::SceneSerializer::toJson(s);
+    scene::Scene loaded;
+    CHECK(scene::SceneSerializer::fromJson(loaded, json));
+    CHECK(loaded.findById(brick.id()).get<scene::MaterialComponent>().textures.at("Tex") == "b.png");
+    CHECK(loaded.findById(wall.id()).get<scene::PartComponent>().materialParams.at("Scale").x == 4.0f);
+    CHECK(scene::SceneSerializer::toJson(loaded) == json);
+
+    // .kmat: nazwa + kod + wartosci + tekstury
+    const std::string kmat = scene::SceneSerializer::materialToKmat("Cegla", brick.get<scene::MaterialComponent>());
+    std::string name;
+    scene::MaterialComponent back;
+    CHECK(scene::SceneSerializer::materialFromKmat(kmat, name, back) && name == "Cegla");
+    CHECK(back.source == brick.get<scene::MaterialComponent>().source && back.textures.at("Tex") == "b.png");
+    CHECK(!scene::SceneSerializer::materialFromKmat("{\"x\": 1}", name, back));
+    CHECK(!scene::SceneSerializer::materialFromKmat("nie json", name, back));
+
+    scripting::ScriptEngine engine(s);
+    const bool ok = engine.run(R"lua(
+        local sciana = scene.find("Sciana")
+        local cegla = scene.find("Materialy/Cegla")
+        assert(sciana:param("Scale") == 4)           -- wartosc tylko dla tego Partu
+        assert(cegla:param("Scale") == 2)            -- material: domyslna z kodu
+        sciana:setParam("Tint", color(1, 0, 0))
+        assert(sciana:param("Tint") == color(1, 0, 0) and cegla:param("Tint") == color(1, 1, 1))
+        sciana:setParam("Scale", nil)                -- nil = jak w materiale
+        cegla:setParam("Scale", 3)
+        assert(sciana:param("Scale") == 3)
+        assert(cegla:param("Tex") == "b.png")
+        cegla:setParam("Tex", "c.png")
+        assert(not pcall(function() sciana:setParam("Tex", "d.png") end)) -- tekstury tylko na materiale
+        cegla:setParam("Tex", nil)
+        assert(cegla:param("Tex") == "a.png")
+        local goly = scene.create("Part", { name = "Goly" })
+        assert(not pcall(function() goly:setParam("Scale", 1) end)) -- Part bez materialu
+    )lua", "materialData");
+    if (!ok) std::printf("    %s\n", engine.lastError().c_str());
+    CHECK(ok);
+    CHECK(wall.get<scene::PartComponent>().materialParams.count("Scale") == 0);
+    CHECK(wall.get<scene::PartComponent>().materialParams.at("Tint").y == 0.0f);
+
+    // Obraz TGA 2x2 (bez kompresji, BGR, wiersze od dolu): wynik RGBA, wiersz 0 = dol obrazu.
+    std::vector<std::uint8_t> tga(18, 0);
+    tga[2] = 2;   // truecolor
+    tga[12] = 2;  // szerokosc
+    tga[14] = 2;  // wysokosc
+    tga[16] = 24; // bitow na piksel
+    const std::uint8_t pixels[] = {0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255}; // dol: czerwony, zielony; gora: niebieski, bialy
+    tga.insert(tga.end(), std::begin(pixels), std::end(pixels));
+    const auto image = decodeImage(tga);
+    CHECK(image && image->width == 2 && image->height == 2 && image->rgba.size() == 16);
+    if (image) {
+        CHECK(image->rgba[0] == 255 && image->rgba[1] == 0 && image->rgba[3] == 255); // (0,0) czerwony
+        CHECK(image->rgba[8] == 0 && image->rgba[10] == 255);                         // (0,1) niebieski
+    }
+    CHECK(!decodeImage(std::vector<std::uint8_t>{1, 2, 3}));
+    CHECK(isImageFile("a/B.PNG") && isImageFile("x.jpeg") && !isImageFile("x.kmat"));
+
+    // UV prymitywow w zakresie 0..1
+    for (int i = 0; i < static_cast<int>(geometry::PrimitiveShape::Count); ++i) {
+        const auto mesh = geometry::makePrimitive(static_cast<geometry::PrimitiveShape>(i));
+        glm::vec2 lo(1.0f), hi(0.0f);
+        for (const auto& v : mesh.vertices) {
+            lo = glm::min(lo, v.uv);
+            hi = glm::max(hi, v.uv);
+        }
+        CHECK(lo.x >= -1e-4f && lo.y >= -1e-4f && hi.x <= 1.0001f && hi.y <= 1.0001f && hi.x > 0.9f && hi.y > 0.9f);
+    }
+}
+
 int main() {
     log::setMinLevel(log::Level::Warn);
 
@@ -928,7 +1113,8 @@ int main() {
         {"luaLexer", luaLexer},             {"apiDocs", apiDocs},
         {"apiCompletion", apiCompletion},       {"asyncLog", asyncLog},
         {"surfaceShader", surfaceShader},     {"materials", materials},
-        {"shaderCompletion", shaderCompletion},
+        {"shaderCompletion", shaderCompletion}, {"shaderFeatures", shaderFeatures},
+        {"materialData", materialData},
     };
 
     for (const auto& t : tests) {

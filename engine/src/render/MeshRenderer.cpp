@@ -4,11 +4,13 @@
 #include "kaput/render/vk/Pipeline.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
 #include <limits>
+#include <unordered_set>
 
 #include "shaders/mesh.frag.h"
 #include "shaders/mesh.vert.h"
@@ -25,18 +27,34 @@ static_assert(sizeof(MeshPush) <= 128, "push constants: budzet 128 B (docs/SHADE
 constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 const glm::vec4 kSelectionColor{0.10f, 0.65f, 1.0f, 2.0f}; // a > 1.5 = bez oswietlenia
 constexpr std::uint32_t kMaxMaterials = 256;
+constexpr VkDeviceSize kMinParamBuffer = 64 * 1024;
+constexpr double kSuspectSeconds = 15.0; // shader zbudowany tyle sekund przed TDR jest podejrzany
 
 const std::array<VkVertexInputBindingDescription, 1> kBindings{{
     {0, sizeof(geometry::Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
 }};
-const std::array<VkVertexInputAttributeDescription, 2> kAttributes{{
+const std::array<VkVertexInputAttributeDescription, 3> kAttributes{{
     {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(geometry::Vertex, position))},
     {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(geometry::Vertex, normal))},
+    {2, 0, VK_FORMAT_R32G32_SFLOAT, static_cast<std::uint32_t>(offsetof(geometry::Vertex, uv))},
 }};
+
+double nowSeconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Zrodla shaderow wylaczone po utracie GPU - wspolne dla wszystkich rendererow (przezywa odtworzenie).
+std::unordered_set<std::size_t>& blockedSources() {
+    static std::unordered_set<std::size_t> blocked;
+    return blocked;
+}
+
+std::size_t sourceHash(const std::string& source) { return std::hash<std::string>{}(source) | 1u; } // 0 = "brak"
 
 } // namespace
 
-MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs) : m_renderer(renderer), m_jobs(jobs) {
+MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs)
+    : m_renderer(renderer), m_jobs(jobs), m_textures(std::make_unique<TextureCache>(renderer, jobs)) {
     VkDevice dev = renderer.device();
 
     for (std::size_t i = 0; i < m_meshes.size(); ++i) {
@@ -48,18 +66,25 @@ MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs) : m_renderer(ren
         m_meshes[i].indexCount = static_cast<std::uint32_t>(data.indices.size());
     }
 
-    // set 1: parametry materialu (zarezerwowany dla materialow - docs/SHADERS.md)
-    const VkDescriptorSetLayoutBinding materialBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kPushStages, nullptr};
+    // set 1 (materialy - docs/SHADERS.md): 0 = parametry (UBO dynamiczny), 1..8 = tekstury
+    std::array<VkDescriptorSetLayoutBinding, 1 + shader::kMaxTextures> bindings{};
+    bindings[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, kPushStages, nullptr};
+    for (std::uint32_t i = 1; i < bindings.size(); ++i)
+        bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, kPushStages, nullptr};
     const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-                                                  .bindingCount = 1,
-                                                  .pBindings = &materialBinding};
+                                                  .bindingCount = static_cast<std::uint32_t>(bindings.size()),
+                                                  .pBindings = bindings.data()};
     KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &setInfo, nullptr, &m_materialSetLayout));
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kMaxMaterials * Renderer::kFramesInFlight};
+    constexpr std::uint32_t kSets = kMaxMaterials * Renderer::kFramesInFlight;
+    const std::array<VkDescriptorPoolSize, 2> poolSizes{{
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSets},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets * shader::kMaxTextures},
+    }};
     const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                                               .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-                                              .maxSets = kMaxMaterials * Renderer::kFramesInFlight,
-                                              .poolSizeCount = 1,
-                                              .pPoolSizes = &poolSize};
+                                              .maxSets = kSets,
+                                              .poolSizeCount = static_cast<std::uint32_t>(poolSizes.size()),
+                                              .pPoolSizes = poolSizes.data()};
     KAPUT_VK_CHECK(vkCreateDescriptorPool(dev, &poolInfo, nullptr, &m_materialPool));
 
     const std::array<VkDescriptorSetLayout, 2> setLayouts{renderer.frameSetLayout(), m_materialSetLayout};
@@ -99,6 +124,8 @@ MeshRenderer::~MeshRenderer() {
         m_renderer.destroyBuffer(m.vertices);
         m_renderer.destroyBuffer(m.indices);
     }
+    for (GpuBuffer& b : m_params) m_renderer.destroyBuffer(b);
+    m_textures.reset();
     m_renderer.waitIdle(); // zasoby materialow niszczone sa z opoznieniem - wypuszczamy je teraz
     VkDevice dev = m_renderer.device();
     if (m_outlinePipeline) vkDestroyPipeline(dev, m_outlinePipeline, nullptr);
@@ -117,49 +144,29 @@ void MeshRenderer::releaseMaterial(GpuMaterial& m) {
         m_renderer.deferDestroy([dev, p] { vkDestroyPipeline(dev, p, nullptr); });
         m.pipeline = VK_NULL_HANDLE;
     }
-    for (std::size_t i = 0; i < m.ubo.size(); ++i) {
-        m_renderer.destroyBuffer(m.ubo[i]);
-        if (m.sets[i]) {
-            VkDescriptorSet set = m.sets[i];
-            VkDescriptorPool pool = m_materialPool;
-            m_renderer.deferDestroy([dev, pool, set] { vkFreeDescriptorSets(dev, pool, 1, &set); });
-            m.sets[i] = VK_NULL_HANDLE;
-        }
+    for (VkDescriptorSet& set : m.sets) {
+        if (!set) continue;
+        VkDescriptorSet s = set;
+        VkDescriptorPool pool = m_materialPool;
+        m_renderer.deferDestroy([dev, pool, s] { vkFreeDescriptorSets(dev, pool, 1, &s); });
+        set = VK_NULL_HANDLE;
     }
-    m.uboSize = 0;
 }
 
-void MeshRenderer::ensureUniforms(GpuMaterial& m) {
-    const std::uint32_t size = m.info.uniformSize;
-    if (size == 0 || size <= m.uboSize) return;
-    VkDevice dev = m_renderer.device();
-    for (std::size_t i = 0; i < m.ubo.size(); ++i) {
-        m_renderer.destroyBuffer(m.ubo[i]);
-        m.ubo[i] = m_renderer.createMappedBuffer(size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &m.uboMapped[i]);
-        if (!m.sets[i]) {
-            const VkDescriptorSetAllocateInfo alloc{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-                                                    .descriptorPool = m_materialPool,
-                                                    .descriptorSetCount = 1,
-                                                    .pSetLayouts = &m_materialSetLayout};
-            if (vkAllocateDescriptorSets(dev, &alloc, &m.sets[i]) != VK_SUCCESS) {
-                log::error("[Shader] {}: za duzo materialow (limit {})", m.name, kMaxMaterials);
-                m.sets[i] = VK_NULL_HANDLE;
-                continue;
-            }
-        } else {
-            // Zestaw moze byc jeszcze uzywany przez GPU w poprzedniej klatce - czekamy, zanim go nadpiszemy.
-            m_renderer.waitIdle();
+bool MeshRenderer::ensureSets(GpuMaterial& m) {
+    for (VkDescriptorSet& set : m.sets) {
+        if (set) continue;
+        const VkDescriptorSetAllocateInfo alloc{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                                .descriptorPool = m_materialPool,
+                                                .descriptorSetCount = 1,
+                                                .pSetLayouts = &m_materialSetLayout};
+        if (vkAllocateDescriptorSets(m_renderer.device(), &alloc, &set) != VK_SUCCESS) {
+            log::error("[Shader] {}: za duzo materialow (limit {})", m.name, kMaxMaterials);
+            set = VK_NULL_HANDLE;
+            return false;
         }
-        const VkDescriptorBufferInfo bufferInfo{m.ubo[i].buffer, 0, size};
-        const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                                         .dstSet = m.sets[i],
-                                         .dstBinding = 0,
-                                         .descriptorCount = 1,
-                                         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                                         .pBufferInfo = &bufferInfo};
-        vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
     }
-    m.uboSize = size;
+    return true;
 }
 
 void MeshRenderer::buildPipeline(GpuMaterial& m) {
@@ -185,26 +192,36 @@ void MeshRenderer::buildPipeline(GpuMaterial& m) {
 }
 
 void MeshRenderer::updateMaterials(scene::Scene& scene) {
-    for (auto& [id, m] : m_materials) m.seen = false;
+    for (auto& [id, m] : m_materials) {
+        m.seen = false;
+        m.component = nullptr;
+    }
+    const auto& blocked = blockedSources();
 
     for (auto [handle, material] : scene.registry().view<scene::MaterialComponent>().each()) {
         const scene::Entity e(handle, &scene);
         GpuMaterial& m = m_materials[e.id().value()];
         m.seen = true;
         m.name = e.name();
-        const std::size_t hash = std::hash<std::string>{}(material.source) | 1u; // 0 = "brak"
+        m.component = &material;
+        const std::size_t hash = sourceHash(material.source);
+        m.sourceHash = hash;
 
         // Wynik kompilacji z tla -> pipeline (wywolania Vulkan tylko w watku glownym).
         if (m.job && m.job->done.load(std::memory_order_acquire)) {
             std::shared_ptr<CompileJob> job = std::move(m.job);
-            if (job->result.ok()) {
+            if (blocked.contains(job->hash)) {
+                // zablokowany w trakcie kompilacji - wynik ignorujemy
+            } else if (job->result.ok()) {
                 m.info = std::move(job->result.info);
                 m.vertexSpirv = std::move(job->result.vertex);
                 m.fragmentSpirv = std::move(job->result.fragment);
                 m.transparent = material.transparent;
                 m.doubleSided = material.doubleSided;
-                buildPipeline(m);
-                ensureUniforms(m);
+                if (ensureSets(m)) {
+                    buildPipeline(m);
+                    m.pipelineTime = nowSeconds();
+                }
                 if (m.failedHash) log::info("[Shader] {}: skompilowano", m.name);
                 m.compiledHash = job->hash;
                 m.failedHash = 0;
@@ -215,6 +232,13 @@ void MeshRenderer::updateMaterials(scene::Scene& scene) {
                     else log::error("[Shader] {}: {}", m.name, msg.message);
                 }
             }
+        }
+        // Zablokowany po utracie GPU: wyglad domyslny, dopoki kod sie nie zmieni.
+        if (blocked.contains(hash)) {
+            if (m.pipeline) releaseMaterial(m);
+            m.compiledHash = 0;
+            ++m_stats.blockedMaterials;
+            continue;
         }
         // Nowe albo zmienione zrodlo -> kompilacja w tle (jedna naraz na material).
         if (!m.job && hash != m.compiledHash && hash != m.failedHash) {
@@ -233,15 +257,6 @@ void MeshRenderer::updateMaterials(scene::Scene& scene) {
             m.doubleSided = material.doubleSided;
             buildPipeline(m);
         }
-        // Parametry co klatke (zmiany z Lua i Wlasciwosci dzialaja od razu).
-        if (m.pipeline && m.uboSize > 0) {
-            const std::uint32_t frame = m_renderer.frameIndex();
-            if (m.uboMapped[frame]) {
-                const std::vector<std::byte> data = shader::packParams(m.info, material.params);
-                std::memcpy(m.uboMapped[frame], data.data(), data.size());
-                m_renderer.flushMappedBuffer(m.ubo[frame]);
-            }
-        }
         if (m.pipeline) ++m_stats.materials;
         if (m.job) ++m_stats.compilingMaterials;
     }
@@ -255,6 +270,71 @@ void MeshRenderer::updateMaterials(scene::Scene& scene) {
         releaseMaterial(it->second);
         it = m_materials.erase(it);
     }
+}
+
+std::vector<std::string> MeshRenderer::blockSuspectMaterials() {
+    const double now = nowSeconds();
+    std::vector<GpuMaterial*> suspects;
+    for (auto& [id, m] : m_materials)
+        if (m.pipeline && now - m.pipelineTime < kSuspectSeconds) suspects.push_back(&m);
+    if (suspects.empty()) // nic nowego - podejrzane sa wszystkie wlasne shadery (np. parametr z Lua)
+        for (auto& [id, m] : m_materials)
+            if (m.pipeline) suspects.push_back(&m);
+    std::vector<std::string> names;
+    for (GpuMaterial* m : suspects) {
+        blockedSources().insert(m->compiledHash);
+        names.push_back(m->name);
+    }
+    return names;
+}
+
+// ------------------------------------------------------------------ parametry i tekstury
+
+void MeshRenderer::ensureParamCapacity(std::uint32_t frame, VkDeviceSize bytes) {
+    if (m_params[frame] && m_params[frame].size >= bytes) return;
+    // Bufor tej klatki byl ostatnio uzyty kFramesInFlight klatek temu (fence odczekany) - mozna go wymienic.
+    m_renderer.destroyBuffer(m_params[frame]);
+    const VkDeviceSize size = std::max(kMinParamBuffer, bytes + bytes / 2);
+    m_params[frame] = m_renderer.createMappedBuffer(size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &m_paramsMapped[frame]);
+}
+
+std::uint32_t MeshRenderer::writeParams(std::uint32_t frame, const std::vector<std::byte>& data) {
+    if (data.empty()) return 0;
+    const VkDeviceSize align = m_renderer.context().uniformAlignment();
+    const VkDeviceSize offset = (m_paramsUsed + align - 1) / align * align;
+    std::memcpy(static_cast<std::byte*>(m_paramsMapped[frame]) + offset, data.data(), data.size());
+    m_paramsUsed = offset + data.size();
+    return static_cast<std::uint32_t>(offset);
+}
+
+void MeshRenderer::writeDescriptors(GpuMaterial& m, std::uint32_t frame) {
+    const VkDescriptorBufferInfo bufferInfo{m_params[frame].buffer, 0,
+                                            std::max<VkDeviceSize>(m.info.uniformSize, 16)};
+    std::array<VkDescriptorImageInfo, shader::kMaxTextures> images{};
+    for (std::size_t i = 0; i < images.size(); ++i)
+        images[i] = {m_renderer.sampler(), m_textures->white(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    for (const shader::ParamInfo& p : m.info.params) {
+        if (p.type != shader::ParamType::Texture || p.binding < 1 || p.binding > shader::kMaxTextures) continue;
+        std::string path = p.defaultTexture;
+        if (m.component)
+            if (const auto it = m.component->textures.find(p.name); it != m.component->textures.end()) path = it->second;
+        images[static_cast<std::size_t>(p.binding - 1)].imageView = m_textures->view(path);
+    }
+    std::array<VkWriteDescriptorSet, 2> writes{{
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+         .dstSet = m.sets[frame],
+         .dstBinding = 0,
+         .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+         .pBufferInfo = &bufferInfo},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+         .dstSet = m.sets[frame],
+         .dstBinding = 1,
+         .descriptorCount = static_cast<std::uint32_t>(images.size()), // kolejne bindingi 1..8
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .pImageInfo = images.data()},
+    }};
+    vkUpdateDescriptorSets(m_renderer.device(), static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
 // ------------------------------------------------------------------ rysowanie
@@ -271,6 +351,7 @@ void MeshRenderer::draw(VkCommandBuffer cmd, const GpuMesh& mesh, const glm::mat
 void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const Frustum& frustum,
                           const world::WorldPos& floatingOrigin, entt::entity selected, bool wireframe) {
     m_stats = {};
+    m_textures->update();
     updateMaterials(scene);
 
     VkCommandBuffer cmd = frame.cmd;
@@ -303,12 +384,14 @@ void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const 
         GpuMaterial* material = nullptr;
         if (part.material.valid() && !wire) {
             const auto it = m_materials.find(part.material.value());
-            if (it != m_materials.end() && it->second.pipeline &&
-                (it->second.info.uniformSize == 0 || it->second.sets[frameIndex]))
+            if (it != m_materials.end() && it->second.pipeline && it->second.sets[frameIndex])
                 material = &it->second;
         }
         const float distance = glm::length(glm::vec3(model[3])); // kamera ~ w poczatku przestrzeni renderowania
-        m_draws.push_back({&mesh, model, glm::vec4(part.color, 1.0f), material, distance});
+        const auto* overrides = material && !part.materialParams.empty() && material->info.uniformSize > 0
+                                    ? &part.materialParams
+                                    : nullptr;
+        m_draws.push_back({&mesh, model, glm::vec4(part.color, 1.0f), material, overrides, distance});
         ++m_stats.drawnParts;
 
         if (handle == selected) {
@@ -316,6 +399,29 @@ void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const 
             selectedMesh = &mesh;
         }
     }
+
+    // Parametry: blok na material + blok na kazdy Part z wlasnymi wartosciami (UBO dynamiczny klatki).
+    const VkDeviceSize align = m_renderer.context().uniformAlignment();
+    VkDeviceSize needed = align;
+    for (const auto& [id, m] : m_materials)
+        if (m.pipeline) needed += (m.info.uniformSize + align) / align * align;
+    for (const DrawItem& d : m_draws)
+        if (d.overrides) needed += (d.material->info.uniformSize + align) / align * align;
+    ensureParamCapacity(frameIndex, needed);
+    m_paramsUsed = 0;
+    for (auto& [id, m] : m_materials) {
+        if (!m.pipeline || !m.component || !m.sets[frameIndex]) continue;
+        m.offset = writeParams(frameIndex, shader::packParams(m.info, m.component->params));
+        writeDescriptors(m, frameIndex);
+    }
+    for (DrawItem& d : m_draws) {
+        if (!d.material) continue;
+        d.offset = d.overrides ? writeParams(frameIndex, shader::packParams(d.material->info,
+                                                                            d.material->component->params, d.overrides))
+                               : d.material->offset;
+    }
+    m_renderer.flushMappedBuffer(m_params[frameIndex]);
+    m_stats.textures = m_textures->loadedCount();
 
     // Kolejnosc: domyslne i nieprzezroczyste materialy (grupowane po pipeline), potem przezroczyste
     // od najdalszych.
@@ -334,9 +440,9 @@ void MeshRenderer::render(const FrameContext& frame, scene::Scene& scene, const 
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
         }
-        if (d.material && d.material->info.uniformSize > 0) {
+        if (d.material) {
             const VkDescriptorSet materialSet = d.material->sets[frameIndex];
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 1, 1, &materialSet, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 1, 1, &materialSet, 1, &d.offset);
         }
         draw(cmd, *d.mesh, d.model, d.color);
     }

@@ -19,6 +19,11 @@ public:
 
     static bool saveToFile(const Scene& scene, const std::filesystem::path& path, std::string* error = nullptr);
     static bool loadFromFile(Scene& scene, const std::filesystem::path& path, std::string* error = nullptr);
+
+    // Biblioteka materialow: plik *.kmat (JSON) z jednym materialem - docs/SHADERS.md.
+    [[nodiscard]] static std::string materialToKmat(const std::string& name, const MaterialComponent& material);
+    static bool materialFromKmat(const std::string& text, std::string& name, MaterialComponent& material,
+                                 std::string* error = nullptr);
 };
 
 } // namespace kaput::scene

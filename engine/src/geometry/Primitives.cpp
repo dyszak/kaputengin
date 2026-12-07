@@ -19,7 +19,18 @@ void addFace(MeshData& mesh, std::vector<glm::vec3> points, const glm::vec3& out
         n = -n;
     }
     const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
-    for (const auto& p : points) mesh.vertices.push_back({p, n});
+    // UV: rzut na dwie osie sciany (prawoskretnie wzgledem normalnej - tekstura nie jest odbita), 0..1.
+    const glm::vec3 t1 = glm::normalize(points[1] - points[0]);
+    const glm::vec3 t2 = glm::cross(n, t1);
+    glm::vec2 lo(1e30f), hi(-1e30f);
+    for (const auto& p : points) {
+        const glm::vec2 q(glm::dot(p, t1), glm::dot(p, t2));
+        lo = glm::min(lo, q);
+        hi = glm::max(hi, q);
+    }
+    const glm::vec2 extent = glm::max(hi - lo, glm::vec2(1e-6f));
+    for (const auto& p : points)
+        mesh.vertices.push_back({p, n, (glm::vec2(glm::dot(p, t1), glm::dot(p, t2)) - lo) / extent});
     for (std::uint32_t i = 1; i + 1 < points.size(); ++i) {
         mesh.indices.insert(mesh.indices.end(), {base, base + i, base + i + 1});
     }
@@ -116,7 +127,9 @@ MeshData makeSphere(int slices, int stacks) {
         for (int sl = 0; sl <= slices; ++sl) {
             const float phi = 2.0f * kPi * static_cast<float>(sl) / static_cast<float>(slices);
             const glm::vec3 n(std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi));
-            mesh.vertices.push_back({n * 0.5f, n});
+            mesh.vertices.push_back({n * 0.5f, n,
+                                     {static_cast<float>(sl) / static_cast<float>(slices),
+                                      1.0f - static_cast<float>(st) / static_cast<float>(stacks)}});
         }
     }
     const auto row = static_cast<std::uint32_t>(slices + 1);
@@ -138,8 +151,9 @@ MeshData makeCylinder(int slices) {
     for (int i = 0; i <= slices; ++i) {
         const float a = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(slices);
         const glm::vec3 n(std::cos(a), 0.0f, std::sin(a));
-        mesh.vertices.push_back({glm::vec3(n.x * h, -h, n.z * h), n});
-        mesh.vertices.push_back({glm::vec3(n.x * h, h, n.z * h), n});
+        const float u = static_cast<float>(i) / static_cast<float>(slices);
+        mesh.vertices.push_back({glm::vec3(n.x * h, -h, n.z * h), n, {u, 0.0f}});
+        mesh.vertices.push_back({glm::vec3(n.x * h, h, n.z * h), n, {u, 1.0f}});
     }
     for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(slices); ++i) {
         const std::uint32_t b0 = i * 2, t0 = b0 + 1, b1 = b0 + 2, t1 = b0 + 3;

@@ -864,24 +864,52 @@ int objOn(lua_State* L) {
 }
 
 // Parametry materialu (linie `uniform` w kodzie shadera): material:setParam("Speed", 2), material:param("Speed").
-const shader::ParamInfo& checkParam(lua_State* L, const scene::MaterialComponent& m, shader::SurfaceInfo& info,
-                                    std::string_view name) {
-    info = shader::parseSurfaceShader(m.source);
-    const shader::ParamInfo* p = info.find(name);
-    if (!p) {
-        std::string names;
-        for (const shader::ParamInfo& q : info.params) names += (names.empty() ? "" : ", ") + q.name;
-        luaL_error(L, "material nie ma parametru '%s' (%s)", std::string(name).c_str(), names.empty() ? "brak parametrow" : names.c_str());
+// Na Parcie z materialem: part:setParam("Speed", 5) - wartosc tylko dla tego Partu (nil = jak w materiale).
+struct ParamTarget {
+    scene::MaterialComponent* material = nullptr;
+    scene::PartComponent* part = nullptr; // != nullptr: wartosc per Part
+    shader::SurfaceInfo info;
+    const shader::ParamInfo* param = nullptr;
+};
+
+ParamTarget checkParam(lua_State* L, Entity e, const std::string& name, const char* method) {
+    ParamTarget t;
+    if (e.has<scene::MaterialComponent>()) {
+        t.material = &e.get<scene::MaterialComponent>();
+    } else if (e.has<scene::PartComponent>()) {
+        t.part = &e.get<scene::PartComponent>();
+        Entity m = impl(L).scene.findById(t.part->material);
+        if (!m || !m.has<scene::MaterialComponent>())
+            luaL_error(L, "%s: Part '%s' nie ma materialu (part.material)", method, e.name().c_str());
+        t.material = &m.get<scene::MaterialComponent>();
+    } else {
+        luaL_error(L, "%s: tylko Material albo Part z materialem (%s '%s')", method, classOf(e), e.name().c_str());
     }
-    return *p;
+    t.info = shader::parseSurfaceShader(t.material->source);
+    t.param = t.info.find(name);
+    if (!t.param) {
+        std::string names;
+        for (const shader::ParamInfo& q : t.info.params) names += (names.empty() ? "" : ", ") + q.name;
+        luaL_error(L, "material nie ma parametru '%s' (%s)", name.c_str(), names.empty() ? "brak parametrow" : names.c_str());
+    }
+    return t;
 }
 
 int objSetParam(lua_State* L) {
     Entity e = checkObject(L, 1);
     const std::string name = luaL_checkstring(L, 2);
-    auto& material = requireMaterial(L, e, "setParam");
-    shader::SurfaceInfo info;
-    const shader::ParamInfo& p = checkParam(L, material, info, name);
+    ParamTarget t = checkParam(L, e, name, "setParam");
+    const shader::ParamInfo& p = *t.param;
+    if (p.type == shader::ParamType::Texture) {
+        if (t.part) luaL_error(L, "setParam: tekstury ustawia sie na materiale, nie na Parcie");
+        if (lua_isnil(L, 3)) t.material->textures.erase(name);
+        else t.material->textures[name] = luaL_checkstring(L, 3);
+        return 0;
+    }
+    if (t.part && lua_isnil(L, 3)) { // nil = wartosc z materialu
+        t.part->materialParams.erase(name);
+        return 0;
+    }
     glm::vec4 v(0.0f);
     switch (p.type) {
     case shader::ParamType::Bool: v.x = lua_toboolean(L, 3) ? 1.0f : 0.0f; break;
@@ -899,19 +927,27 @@ int objSetParam(lua_State* L) {
         }
         break;
     }
+    case shader::ParamType::Texture: break;
     }
-    e.get<scene::MaterialComponent>().params[name] = v;
+    if (t.part) t.part->materialParams[name] = v;
+    else t.material->params[name] = v;
     return 0;
 }
 
 int objParam(lua_State* L) {
     Entity e = checkObject(L, 1);
     const std::string name = luaL_checkstring(L, 2);
-    const auto& material = requireMaterial(L, e, "param");
-    shader::SurfaceInfo info;
-    const shader::ParamInfo& p = checkParam(L, material, info, name);
-    const auto it = material.params.find(name);
-    const glm::vec4 v = it != material.params.end() ? it->second : p.defaultValue;
+    const ParamTarget t = checkParam(L, e, name, "param");
+    const shader::ParamInfo& p = *t.param;
+    if (p.type == shader::ParamType::Texture) {
+        const auto it = t.material->textures.find(name);
+        lua_pushstring(L, (it != t.material->textures.end() ? it->second : p.defaultTexture).c_str());
+        return 1;
+    }
+    glm::vec4 v = p.defaultValue;
+    if (const auto it = t.material->params.find(name); it != t.material->params.end()) v = it->second;
+    if (t.part)
+        if (const auto it = t.part->materialParams.find(name); it != t.part->materialParams.end()) v = it->second;
     switch (p.type) {
     case shader::ParamType::Bool: lua_pushboolean(L, v.x != 0.0f); break;
     case shader::ParamType::Float: lua_pushnumber(L, v.x); break;
@@ -928,6 +964,7 @@ int objParam(lua_State* L) {
         }
         break;
     }
+    case shader::ParamType::Texture: break;
     }
     return 1;
 }

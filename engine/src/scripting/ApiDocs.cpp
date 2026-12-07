@@ -145,13 +145,15 @@ const ApiEntry kEntries[] = {
      "Part: materiał z własnym shaderem (obiekt klasy Material) albo nil = wygląd domyślny.",
      "local lawa = scene.find(\"Materialy/Lawa\")\nself.material = lawa\n\n-- powrót do zwykłego koloru\nself.material = nil"},
     {"Object", "setParam", K::Method, "", "", "material:setParam(name: string, value)",
-     "Materiał: ustawia parametr shadera (linia uniform w kodzie). Zmiana widoczna od następnej klatki.",
+     "Materiał albo Part z materiałem: ustawia parametr shadera (linia uniform w kodzie).",
      "Typ wartości zależy od parametru: float/int - liczba, bool - true/false, color - color, vec3 - vec3,\n"
-     "vec2/vec4 - tabela {x, y[, z, w]}.\n\n"
+     "vec2/vec4 - tabela {x, y[, z, w]}, sampler2D - ścieżka obrazu (tylko na materiale).\n"
+     "Na Parcie wartość dotyczy tylko tego Partu (nil = jak w materiale).\n\n"
+     "self:setParam(\"Tint\", color(1, 0, 0)) -- tylko ten Part\n"
      "local lawa = scene.find(\"Materialy/Lawa\")\nscene.on(\"update\", function()\n"
      "    lawa:setParam(\"Speed\", 1 + math.sin(time.now))\nend)"},
     {"Object", "param", K::Method, "", "", "material:param(name: string) -> value",
-     "Materiał: aktualna wartość parametru shadera (ustawiona albo domyślna z kodu).", ""},
+     "Materiał albo Part z materiałem: aktualna wartość parametru (Part > materiał > domyślna z kodu).", ""},
     {"Object", "source", K::Field, "string", "", "material.source: string",
      "Materiał: kod GLSL shadera. Zmiana z Lua kompiluje się w tle, do tego czasu działa poprzednia wersja.", ""},
     {"Object", "transparent", K::Field, "boolean", "", "material.transparent: boolean",

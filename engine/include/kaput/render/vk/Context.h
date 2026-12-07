@@ -34,6 +34,8 @@ public:
 
     [[nodiscard]] const std::string& gpuName() const { return m_gpuName; }
     [[nodiscard]] bool wireframeSupported() const { return m_wireframeSupported; }
+    [[nodiscard]] float maxAnisotropy() const { return m_maxAnisotropy; } // 0 = anizotropia niedostepna
+    [[nodiscard]] VkDeviceSize uniformAlignment() const { return m_uniformAlignment; }
     [[nodiscard]] bool validationEnabled() const { return m_validation; }
 
 private:
@@ -53,6 +55,8 @@ private:
 
     std::string m_gpuName;
     bool m_wireframeSupported = false;
+    float m_maxAnisotropy = 0.0f;
+    VkDeviceSize m_uniformAlignment = 256;
     bool m_validation = false;
 };
 

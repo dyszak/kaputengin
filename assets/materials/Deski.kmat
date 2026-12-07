@@ -1,0 +1,8 @@
+{
+  "kmat": 1,
+  "name": "Deski",
+  "source": "// Deski z tekstury, z kolorem Partu jako odcieniem (zmień kolor Partu - zmienia się drewno).\nuniform sampler2D Tekstura = \"assets/textures/deski.png\";\nuniform float Skala = 1.5;          // metrów na jedną kopię tekstury\nuniform float WplywKoloru = 0.5;    // 0 = sama tekstura, 1 = mocno zabarwiona kolorem Partu\n\nvoid surface(inout Surface s) {\n    vec3 drewno = texture(Tekstura, s.tiledUv / Skala).rgb;\n    s.albedo = mix(drewno, drewno * s.albedo * 1.6, WplywKoloru);\n}\n",
+  "params": {},
+  "transparent": false,
+  "doubleSided": false
+}

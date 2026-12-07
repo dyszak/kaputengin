@@ -110,7 +110,15 @@ FetchContent_Declare(jolt
     SOURCE_SUBDIR  Build
     SYSTEM)
 
-FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo lua jolt)
+# --- Obrazy: stb_image (tekstury materialow) ---------------------------------
+FetchContent_Declare(stb
+    URL https://github.com/nothings/stb/archive/6b5799bae8a1fe3792691ef4b72ae26434c3e799.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR  _no_cmake) # tylko naglowki
+
+FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo lua jolt stb)
+add_library(kaput_stb INTERFACE)
+target_include_directories(kaput_stb SYSTEM INTERFACE ${stb_SOURCE_DIR})
 if(TARGET Jolt)
     set_target_properties(Jolt PROPERTIES FOLDER "ThirdParty")
     target_compile_options(Jolt PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)

@@ -33,6 +33,8 @@ public:
     void onGui(Engine& engine) override;
     void onRender(Engine& engine, const FrameContext& frame) override;
     void onShutdown(Engine& engine) override;
+    bool onDeviceLost(Engine& engine) override;
+    void onDeviceRestored(Engine& engine) override;
 
 private:
     ViewportRect drawDockSpace(float toolbarHeight);
@@ -45,6 +47,7 @@ private:
     std::string m_startupScript;
     bool m_autoPlay = false;
     std::string m_title;
+    std::filesystem::path m_assetRoot; // folder tekstur materialow (folder sceny albo katalog roboczy)
     int m_logSink = -1;
 };
 

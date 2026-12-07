@@ -30,6 +30,11 @@ public:
     void render(VkCommandBuffer cmd); // zamyka klatke UI i nagrywa jej rysowanie
     void discardFrame();              // zamyka klatke UI bez rysowania (np. okno zminimalizowane)
 
+    // Utrata GPU: backend Vulkan jest niszczony i tworzony od nowa na nowym rendererze; kontekst ImGui
+    // (uklad paneli, stan okien) zostaje.
+    void releaseGpu();
+    void restoreGpu(Renderer& renderer);
+
     // true, gdy mysz/klawiatura sa nad UI (gra/edytor powinny je wtedy ignorowac).
     [[nodiscard]] bool wantsMouse() const;
     [[nodiscard]] bool wantsKeyboard() const;
@@ -40,7 +45,9 @@ public:
 private:
     void applyStyle();
 
-    Renderer& m_renderer;
+    void initVulkan();
+
+    Renderer* m_renderer;
     std::string m_iniFile;
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
     VkFormat m_colorFormat = VK_FORMAT_UNDEFINED;

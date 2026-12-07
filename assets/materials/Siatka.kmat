@@ -1,0 +1,8 @@
+{
+  "kmat": 1,
+  "name": "Siatka",
+  "source": "// Siatka w metrach (bez tekstury) - przydatna do podłóg i makiet.\nuniform color Tlo = color(0.25, 0.27, 0.30);\nuniform color Linie = color(0.85, 0.88, 0.95);\nuniform float Rozstaw = 1.0;  // metrów między liniami\nuniform float Grubosc = 0.03; // grubość linii w metrach\n\nvoid surface(inout Surface s) {\n    vec2 g = abs(fract(s.tiledUv / Rozstaw - 0.5) - 0.5) * Rozstaw;\n    float linia = 1.0 - smoothstep(Grubosc, Grubosc + 0.02, min(g.x, g.y));\n    s.albedo = mix(Tlo, Linie, linia);\n}\n",
+  "params": {},
+  "transparent": false,
+  "doubleSided": false
+}

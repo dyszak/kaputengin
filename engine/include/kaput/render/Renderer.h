@@ -24,6 +24,16 @@ struct GpuBuffer {
     explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
 };
 
+// Tekstura 2D RGBA8 z mipmapami (shadery: layout SHADER_READ_ONLY_OPTIMAL).
+struct GpuTexture {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    VkImageView view = VK_NULL_HANDLE;
+    std::uint32_t width = 0, height = 0, mipLevels = 1;
+
+    explicit operator bool() const { return image != VK_NULL_HANDLE; }
+};
+
 // Dane biezacej klatki przekazywane do kodu rysujacego.
 struct FrameContext {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -84,11 +94,18 @@ public:
     void flushMappedBuffer(const GpuBuffer& buffer);
     // Indeks biezacej klatki w locie (0..kFramesInFlight-1) - do wyboru zasobow per klatka.
     [[nodiscard]] std::uint32_t frameIndex() const { return static_cast<std::uint32_t>(m_frameNumber % kFramesInFlight); }
+    // Tekstura RGBA8 (UNORM - jak swapchain) z mipmapami liczonymi na GPU; gotowa od najblizszej klatki.
+    GpuTexture createTexture(const std::uint8_t* rgba, std::uint32_t width, std::uint32_t height);
+    void destroyTexture(GpuTexture& texture);
+    // Wspolny sampler: liniowy z mipmapami, powtarzanie (REPEAT), anizotropia, jesli GPU ja ma.
+    [[nodiscard]] VkSampler sampler() const { return m_sampler; }
     // Niszczy bufor dopiero, gdy GPU skonczy wszystkie klatki, ktore mogly go uzywac.
     void destroyBuffer(GpuBuffer& buffer);
     void deferDestroy(std::function<void()> fn);
 
     void waitIdle();
+    // Test odtwarzania po utracie GPU: nastepna klatka zglosi vk::DeviceLostError (menu Test w edytorze).
+    void simulateDeviceLost() { m_simulateDeviceLost = true; }
 
     [[nodiscard]] vk::Context& context() { return *m_context; }
     [[nodiscard]] VkDevice device() const { return m_context->device(); }
@@ -110,6 +127,11 @@ private:
         GpuBuffer staging;
         VkBuffer destination;
         VkDeviceSize size;
+    };
+    struct PendingImageUpload {
+        GpuBuffer staging;
+        VkImage image;
+        std::uint32_t width, height, mipLevels;
     };
     struct Deletion {
         std::uint64_t frame;
@@ -138,6 +160,9 @@ private:
     VkImageView m_depthView = VK_NULL_HANDLE;
 
     std::vector<PendingUpload> m_pendingUploads;
+    std::vector<PendingImageUpload> m_pendingImages;
+    VkSampler m_sampler = VK_NULL_HANDLE;
+    bool m_simulateDeviceLost = false;
     std::deque<Deletion> m_deletions;
 
     glm::vec3 m_clearColor{0.0f};

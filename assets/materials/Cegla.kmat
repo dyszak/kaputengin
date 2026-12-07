@@ -1,0 +1,8 @@
+{
+  "kmat": 1,
+  "name": "Cegla",
+  "source": "// Cegły z tekstury. s.tiledUv to UV w metrach: tekstura powtarza się co Skala m,\n// zamiast rozciągać się na dużych Partach.\nuniform sampler2D Tekstura = \"assets/textures/cegla.png\";\nuniform float Skala = 2.0;                   // metrów na jedną kopię tekstury\nuniform color Odcien = color(1.0, 1.0, 1.0); // mnożnik koloru (np. inny dla jednego Partu)\n\nvoid surface(inout Surface s) {\n    s.albedo = texture(Tekstura, s.tiledUv / Skala).rgb * Odcien;\n}\n",
+  "params": {},
+  "transparent": false,
+  "doubleSided": false
+}

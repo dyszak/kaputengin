@@ -1,8 +1,11 @@
 #include "panels/Panels.h"
 
+#include <kaput/core/Image.h>
 #include <kaput/shader/SurfaceShader.h>
 
+#include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
 #include <string>
@@ -65,6 +68,99 @@ int materialUsers(EditorContext& ctx, UUID material) {
     return count;
 }
 
+// Pole wartosci parametru materialu (bez tekstur). true = zmiana.
+bool paramValueWidget(const shader::ParamInfo& p, glm::vec4& value) {
+    switch (p.type) {
+    case shader::ParamType::Float: return ImGui::DragFloat("##v", &value.x, 0.01f);
+    case shader::ParamType::Int: {
+        int i = static_cast<int>(value.x);
+        const bool changed = ImGui::DragInt("##v", &i, 0.1f);
+        value.x = static_cast<float>(i);
+        return changed;
+    }
+    case shader::ParamType::Bool: {
+        bool b = value.x != 0.0f;
+        const bool changed = ImGui::Checkbox("##v", &b);
+        value.x = b ? 1.0f : 0.0f;
+        return changed;
+    }
+    case shader::ParamType::Vec2: return ImGui::DragFloat2("##v", &value.x, 0.01f);
+    case shader::ParamType::Vec3: return ImGui::DragFloat3("##v", &value.x, 0.01f);
+    case shader::ParamType::Vec4: return ImGui::DragFloat4("##v", &value.x, 0.01f);
+    case shader::ParamType::Color: return ImGui::ColorEdit3("##v", &value.x, ImGuiColorEditFlags_Float);
+    case shader::ParamType::Texture: return false;
+    }
+    return false;
+}
+
+void paramTooltip(const shader::ParamInfo& p) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+        ImGui::SetTooltip("%s %s%s%s\nPPM: przywróć wartość z kodu", shader::paramTypeName(p.type), p.name.c_str(),
+                          p.comment.empty() ? "" : "\n", p.comment.c_str());
+}
+
+// Pliki obrazow w folderze projektu (sciezki wzgledne, '/') - lista odswiezana co kilka sekund.
+const std::vector<std::string>& imageFiles(EditorContext& ctx) {
+    static std::vector<std::string> files;
+    static double scannedAt = -100.0;
+    static std::filesystem::path scannedRoot;
+    std::error_code ec;
+    const std::filesystem::path root =
+        ctx.scenePath.empty() ? std::filesystem::current_path(ec) : ctx.scenePath.parent_path();
+    if (ImGui::GetTime() - scannedAt < 3.0 && root == scannedRoot) return files;
+    scannedAt = ImGui::GetTime();
+    scannedRoot = root;
+    files.clear();
+    std::filesystem::recursive_directory_iterator it(root, std::filesystem::directory_options::skip_permission_denied, ec);
+    for (; !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (it->is_directory(ec)) {
+            // bez katalogow budowania i ukrytych
+            if (name.starts_with(".") || name == "build" || name == "out" || name == "_deps" || it.depth() > 4)
+                it.disable_recursion_pending();
+            continue;
+        }
+        if (!isImageFile(it->path())) continue;
+        const std::u8string rel = std::filesystem::relative(it->path(), root, ec).generic_u8string();
+        files.emplace_back(rel.begin(), rel.end());
+        if (files.size() >= 300) break;
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+// Tekstura: sciezka (wpisywana) + lista obrazow z folderu projektu. true = zmiana.
+bool textureWidget(EditorContext& ctx, std::string& path) {
+    bool changed = false;
+    const float button = ImGui::GetFrameHeight();
+    ImGui::SetNextItemWidth(-button - ImGui::GetStyle().ItemSpacing.x);
+    char buf[260];
+    std::strncpy(buf, path.c_str(), sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    if (ImGui::InputTextWithHint("##path", "(biała)", buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue)) {
+        path = buf;
+        changed = true;
+    }
+    ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
+    if (ImGui::Button("...", ImVec2(button, 0))) ImGui::OpenPopup("##images");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Wybierz obraz z folderu projektu (PNG, JPG, TGA, BMP)");
+    if (ImGui::BeginPopup("##images")) {
+        if (ImGui::Selectable("(biała)", path.empty())) {
+            path.clear();
+            changed = true;
+        }
+        const auto& files = imageFiles(ctx);
+        if (files.empty()) ImGui::TextDisabled("Brak obrazów w folderze projektu");
+        for (const std::string& f : files)
+            if (ImGui::Selectable(f.c_str(), f == path)) {
+                path = f;
+                changed = true;
+            }
+        ImGui::EndPopup();
+    }
+    return changed;
+}
+
 // Material: kod, tryb mieszania i wartosci parametrow (jak w Lua mat:setParam).
 void materialProperties(EditorContext& ctx, Entity e) {
     auto& material = e.get<scene::MaterialComponent>();
@@ -81,49 +177,52 @@ void materialProperties(EditorContext& ctx, Entity e) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rysuj także tylne ściany");
         row("Używany przez");
         ImGui::TextDisabled("%d Part(ów)", materialUsers(ctx, e.id()));
+        row("Biblioteka");
+        if (ImGui::Button("Zapisz w bibliotece", ImVec2(-FLT_MIN, 0))) ctx.exportMaterial(e);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Zapisuje materiał do materials/%s.kmat (folder projektu) - pojawi się w panelu Wstaw",
+                              e.name().c_str());
         ImGui::EndTable();
     }
 
     const shader::SurfaceInfo& info = parsedMaterial(material.source);
     if (ImGui::CollapsingHeader("Parametry", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (info.params.empty())
-            ImGui::TextDisabled("Brak parametrów. Dodaj w kodzie np.:\nuniform float Speed = 1.0; // opis");
+            ImGui::TextDisabled("Brak parametrów. Dodaj w kodzie np.:\nuniform float Speed = 1.0; // opis\nuniform sampler2D Tekstura = \"assets/textures/cegla.png\";");
         if (!info.params.empty() && beginTable("##params")) {
             for (const shader::ParamInfo& p : info.params) {
                 row(p.name.c_str());
                 ImGui::PushID(p.name.c_str());
+                if (p.type == shader::ParamType::Texture) {
+                    const auto stored = material.textures.find(p.name);
+                    std::string path = stored != material.textures.end() ? stored->second : p.defaultTexture;
+                    if (textureWidget(ctx, path)) {
+                        ctx.beginEdit();
+                        if (path == p.defaultTexture) material.textures.erase(p.name);
+                        else material.textures[p.name] = path;
+                        ctx.dirty = true;
+                    }
+                    paramTooltip(p);
+                    if (ImGui::BeginPopupContextItem("##reset")) {
+                        if (ImGui::MenuItem("Przywróć teksturę z kodu", nullptr, false, stored != material.textures.end())) {
+                            ctx.beginEdit();
+                            material.textures.erase(p.name);
+                            ctx.dirty = true;
+                        }
+                        ImGui::EndPopup();
+                    }
+                    ImGui::PopID();
+                    continue;
+                }
                 const auto stored = material.params.find(p.name);
                 glm::vec4 value = stored != material.params.end() ? stored->second : p.defaultValue;
-                bool changed = false;
-                switch (p.type) {
-                case shader::ParamType::Float: changed = ImGui::DragFloat("##v", &value.x, 0.01f); break;
-                case shader::ParamType::Int: {
-                    int i = static_cast<int>(value.x);
-                    changed = ImGui::DragInt("##v", &i, 0.1f);
-                    value.x = static_cast<float>(i);
-                    break;
-                }
-                case shader::ParamType::Bool: {
-                    bool b = value.x != 0.0f;
-                    changed = ImGui::Checkbox("##v", &b);
-                    value.x = b ? 1.0f : 0.0f;
-                    break;
-                }
-                case shader::ParamType::Vec2: changed = ImGui::DragFloat2("##v", &value.x, 0.01f); break;
-                case shader::ParamType::Vec3: changed = ImGui::DragFloat3("##v", &value.x, 0.01f); break;
-                case shader::ParamType::Vec4: changed = ImGui::DragFloat4("##v", &value.x, 0.01f); break;
-                case shader::ParamType::Color:
-                    changed = ImGui::ColorEdit3("##v", &value.x, ImGuiColorEditFlags_Float);
-                    break;
-                }
+                const bool changed = paramValueWidget(p, value);
                 trackEdit(ctx);
                 if (changed) {
                     material.params[p.name] = value;
                     ctx.dirty = true;
                 }
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-                    ImGui::SetTooltip("%s %s%s%s\nPPM: przywróć wartość z kodu", shader::paramTypeName(p.type),
-                                      p.name.c_str(), p.comment.empty() ? "" : "\n", p.comment.c_str());
+                paramTooltip(p);
                 if (ImGui::BeginPopupContextItem("##reset")) {
                     if (ImGui::MenuItem("Przywróć wartość z kodu", nullptr, false, stored != material.params.end())) {
                         ctx.beginEdit();
@@ -320,6 +419,55 @@ void entityProperties(EditorContext& ctx, Entity e) {
         }
         ImGui::EndTable();
         if (create) ctx.insertMaterial(e); // po EndTable: tworzenie encji moze przeniesc pule komponentow
+    }
+
+    // Parametry materialu tylko dla tego Partu (Lua: part:setParam) - np. inny kolor tej samej lawy.
+    if (e.has<scene::PartComponent>()) {
+        auto& part = e.get<scene::PartComponent>();
+        const Entity materialEntity = ctx.scene.findById(part.material);
+        if (materialEntity && materialEntity.has<scene::MaterialComponent>()) {
+            const auto& material = materialEntity.get<scene::MaterialComponent>();
+            const shader::SurfaceInfo& info = parsedMaterial(material.source);
+            const bool any = std::any_of(info.params.begin(), info.params.end(),
+                                         [](const shader::ParamInfo& p) { return p.type != shader::ParamType::Texture; });
+            if (any && ImGui::CollapsingHeader("Parametry materiału (ten Part)") && beginTable("##partparams")) {
+                for (const shader::ParamInfo& p : info.params) {
+                    if (p.type == shader::ParamType::Texture) continue;
+                    const auto own = part.materialParams.find(p.name);
+                    const bool overridden = own != part.materialParams.end();
+                    glm::vec4 value = p.defaultValue;
+                    if (const auto it = material.params.find(p.name); it != material.params.end()) value = it->second;
+                    if (overridden) value = own->second;
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    if (overridden) ImGui::TextColored(ImVec4(0.45f, 0.75f, 1.0f, 1.0f), "%s *", p.name.c_str());
+                    else ImGui::TextDisabled("%s", p.name.c_str());
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    ImGui::PushID(p.name.c_str());
+                    const bool changed = paramValueWidget(p, value);
+                    trackEdit(ctx);
+                    if (changed) {
+                        part.materialParams[p.name] = value;
+                        ctx.dirty = true;
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+                        ImGui::SetTooltip("%s\nSzary = wartość z materiału, niebieski * = tylko ten Part.\nPPM: jak w materiale",
+                                          p.comment.empty() ? p.name.c_str() : p.comment.c_str());
+                    if (ImGui::BeginPopupContextItem("##reset")) {
+                        if (ImGui::MenuItem("Jak w materiale", nullptr, false, overridden)) {
+                            ctx.beginEdit();
+                            part.materialParams.erase(p.name);
+                            ctx.dirty = true;
+                        }
+                        ImGui::EndPopup();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+        }
     }
 
     if (e.has<scene::PartComponent>() && ImGui::CollapsingHeader("Fizyka", ImGuiTreeNodeFlags_DefaultOpen) &&
