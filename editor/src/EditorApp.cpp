@@ -13,6 +13,15 @@ void EditorApp::onInit(Engine& engine) {
 
     m_ctx.sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
     if (m_startupScene.empty() || !m_ctx.openScene(m_startupScene)) m_ctx.loadDemoScene();
+    if (!m_startupScript.empty()) {
+        for (const entt::entity handle : m_ctx.scene.registry().view<scene::ScriptComponent>()) {
+            const scene::Entity e(handle, &m_ctx.scene);
+            if (e.name() == m_startupScript) {
+                m_ctx.openScript(e);
+                break;
+            }
+        }
+    }
     if (m_autoPlay) m_ctx.startPlay();
     log::info("Kaput Studio gotowe. PPM - rozgladanie, WASD - ruch, LPM - zaznaczanie");
 }
@@ -22,14 +31,24 @@ void EditorApp::onUpdate(Engine&, double) {}
 void EditorApp::onGui(Engine& engine) {
     drawMenuBar(m_ctx, m_panels);
     const float toolbarHeight = drawToolbar(m_ctx);
-    const ViewportRect viewport = drawDockSpace(toolbarHeight);
+    const ViewportRect central = drawDockSpace(toolbarHeight);
+    const ViewportRect document = drawDocumentTabs(m_ctx, central);
 
     if (m_panels.toolbox) drawToolbox(m_ctx, &m_panels.toolbox);
     if (m_panels.explorer) drawExplorer(m_ctx, &m_panels.explorer);
     if (m_panels.properties) drawProperties(m_ctx, &m_panels.properties);
     if (m_panels.output) drawOutput(m_ctx, &m_panels.output);
-    drawScriptEditor(m_ctx);
-    drawViewport(m_ctx, viewport, m_viewport);
+    switch (m_ctx.documents.active) {
+    case DocumentKind::Scene: drawViewport(m_ctx, document, m_viewport); break;
+    case DocumentKind::Script:
+        m_viewport = {};
+        drawScriptEditor(m_ctx, document);
+        break;
+    case DocumentKind::Docs:
+        m_viewport = {};
+        drawApiReference(m_ctx, document);
+        break;
+    }
 
     drawFileDialogs(m_ctx);
     handleShortcuts(m_ctx);

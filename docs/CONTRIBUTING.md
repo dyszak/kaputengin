@@ -69,7 +69,9 @@ z Roblox – lepiej krótko i spójnie. Wszystko w `engine/src/scripting/ScriptE
    czytelny błąd).
 7. Test w `tests/engine_tests.cpp` (`luaScripts`, `luaPhysics`, `deleteDuringPlay`).
 8. Dokumentacja w trzech miejscach naraz: [SCRIPTING.md](SCRIPTING.md), definicje typów
-   [api/kaput.lua](api/kaput.lua) i ściągawka `kCheatSheet` w `editor/src/panels/ScriptEditor.cpp`.
+   [api/kaput.lua](api/kaput.lua) i wpis w `engine/src/scripting/ApiDocs.cpp` (sygnatura, opis, przykład, typ wyniku –
+   z niego korzystają podpowiedzi, dymki i zakładka Dokumentacja API). Test `apiDocs` sprawdza, że każdy wpis
+   istnieje w Lua i że moduły nie mają nieopisanych funkcji.
 
 ## Testy
 

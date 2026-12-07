@@ -5,7 +5,7 @@
 #   geometry/  siatki CPU, prymitywy (blok, kula, walec...)
 #   world/     otwarty swiat: teren, chunki, streaming, floating origin
 #   scene/     scena: encje (EnTT), komponenty, hierarchia, zapis/odczyt JSON
-#   scripting/ skrypty Lua (API w stylu Roblox)
+#   scripting/ skrypty Lua (Kaput Lua API), leksyka i baza wiedzy API dla edytora
 #   physics/   fizyka (Jolt): Party, teren, postac gracza, kontakty
 # =============================================================================
 add_library(kaput_core STATIC
@@ -22,6 +22,8 @@ add_library(kaput_core STATIC
     src/scene/Scene.cpp
     src/scene/SceneSerializer.cpp
     src/scripting/ScriptEngine.cpp
+    src/scripting/LuaLexer.cpp
+    src/scripting/ApiDocs.cpp
     src/physics/PhysicsWorld.cpp
 )
 add_library(kaput::core ALIAS kaput_core)

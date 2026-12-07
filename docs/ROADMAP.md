@@ -11,7 +11,9 @@
 - [x] Skrypty Lua 5.4, tryb Graj/Stop, edytor kodu
 - [x] Własne Kaput Lua API: `vec3`/`quat`/`color`, `obj:on("touch")` z punktem i siłą uderzenia, `touchEnd`,
       `destroy`, `delay`/`every` z `:off()`, `scene.find("a/b")`, `scene.raycast`, atrybuty obiektów, `player`, `input`;
-      definicje typów dla VS Code (`docs/api/kaput.lua`), ściągawka w edytorze
+      definicje typów dla VS Code (`docs/api/kaput.lua`)
+- [x] Edytor kodu: zakładki Scena/skrypty/Dokumentacja, kolorowanie, podpowiedzi API, sygnatury, sprawdzanie składni,
+      Ctrl+klik → dokumentacja, automatyczne `end` i wcięcia
 - [x] Przygotowanie pod własne shadery: stabilny blok FrameUniforms z czasem, zarezerwowany set 1 (zob. SHADERS.md)
 - [x] Fizyka Jolt (double precision): `Anchored`/`CanCollide`, kolizje terenu per chunk, kontakty, prędkość,
       impulsy, raycast; postać gracza (WASD, skok, kamera z trzeciej osoby) w trybie Graj, tryb Uruchom bez postaci

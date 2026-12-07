@@ -13,8 +13,6 @@ inline constexpr const char* kExplorerWindow = "Eksplorator###Explorer";
 inline constexpr const char* kPropertiesWindow = "Właściwości###Properties";
 inline constexpr const char* kToolboxWindow = "Wstaw###Toolbox";
 inline constexpr const char* kOutputWindow = "Konsola###Output";
-// Edytor kodu: tytul zmienia sie z nazwa skryptu, staly jest tylko identyfikator.
-inline constexpr const char* kScriptEditorWindow = "###ScriptEditor";
 
 struct PanelVisibility {
     bool explorer = true;
@@ -32,14 +30,19 @@ void drawExplorer(EditorContext& ctx, bool* open);
 void drawProperties(EditorContext& ctx, bool* open);
 void drawToolbox(EditorContext& ctx, bool* open);
 void drawOutput(EditorContext& ctx, bool* open);
-// Edytor kodu otwartego skryptu (ctx.openScriptId); zamyka sie sam, gdy nic nie jest otwarte.
-void drawScriptEditor(EditorContext& ctx);
-
-// Widok 3D: klikanie (picking), gizmo, kamera, nakladka ze statystykami.
-// rect = obszar srodkowego wezla dokowania (tam, gdzie widac scene).
 struct ViewportRect {
     float x = 0, y = 0, width = 0, height = 0;
 };
+
+// Pasek zakladek nad srodkiem okna (Scena | skrypty | Dokumentacja API). Zwraca obszar pod paskiem.
+ViewportRect drawDocumentTabs(EditorContext& ctx, const ViewportRect& central);
+// Zakladka skryptu: edytor kodu (kolorowanie, podpowiedzi, Ctrl+klik -> dokumentacja) w obszarze rect.
+void drawScriptEditor(EditorContext& ctx, const ViewportRect& rect);
+// Zakladka Dokumentacja API: spis, wyszukiwarka, opis wpisu ctx.documents.docsEntry.
+void drawApiReference(EditorContext& ctx, const ViewportRect& rect);
+
+// Widok 3D: klikanie (picking), gizmo, kamera, nakladka ze statystykami.
+// rect = obszar pod paskiem zakladek (tam, gdzie widac scene).
 struct ViewportState {
     bool hovered = false;
     bool looking = false; // PPM - rozgladanie sie

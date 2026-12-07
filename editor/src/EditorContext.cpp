@@ -195,8 +195,70 @@ Entity EditorContext::insertScript(Entity parent) {
     return e;
 }
 
-void EditorContext::openScript(Entity script) {
-    if (script && script.has<scene::ScriptComponent>()) openScriptId = script.id();
+void EditorContext::openScript(Entity script, int line) {
+    if (!script || !script.has<scene::ScriptComponent>()) return;
+    const UUID id = script.id();
+    if (std::find(documents.scripts.begin(), documents.scripts.end(), id) == documents.scripts.end())
+        documents.scripts.push_back(id);
+    documents.active = DocumentKind::Script;
+    documents.activeScript = id;
+    documents.selectFrames = 3;
+    documents.gotoLine = line;
+}
+
+void EditorContext::closeScript(UUID script) {
+    auto& list = documents.scripts;
+    const auto it = std::find(list.begin(), list.end(), script);
+    if (it == list.end()) return;
+    const auto index = static_cast<std::size_t>(it - list.begin());
+    list.erase(it);
+    if (documents.active == DocumentKind::Script && documents.activeScript == script) {
+        // jak w przegladarce: sasiednia zakladka, a bez skryptow - scena
+        if (!list.empty()) documents.activeScript = list[std::min(index, list.size() - 1)];
+        else documents.active = DocumentKind::Scene;
+        documents.selectFrames = 3;
+    }
+}
+
+void EditorContext::openDocs(std::string_view entryId) {
+    documents.docsOpen = true;
+    documents.active = DocumentKind::Docs;
+    documents.selectFrames = 3;
+    documents.docsEntry = std::string(entryId);
+    ++documents.docsRequest;
+}
+
+void EditorContext::showScene() {
+    documents.active = DocumentKind::Scene;
+    documents.selectFrames = 3;
+}
+
+std::string EditorContext::scriptChunkName(Entity script) {
+    const Entity parent = script.parent();
+    return (parent ? parent.name() + "." : std::string()) + script.name();
+}
+
+bool EditorContext::openScriptFromLog(std::string_view text) {
+    const std::size_t tag = text.find("[Lua] ");
+    if (tag == std::string_view::npos) return false;
+    const std::string_view rest = text.substr(tag + 6);
+    // "Chunk:linia:" - nazwa moze zawierac dwukropek tylko w teorii, bierzemy pierwszy z numerem za nim
+    for (std::size_t colon = rest.find(':'); colon != std::string_view::npos; colon = rest.find(':', colon + 1)) {
+        std::size_t end = colon + 1;
+        int line = 0;
+        while (end < rest.size() && rest[end] >= '0' && rest[end] <= '9') line = line * 10 + (rest[end++] - '0');
+        if (end == colon + 1 || end >= rest.size() || rest[end] != ':') continue;
+        const std::string_view chunk = rest.substr(0, colon);
+        for (const entt::entity handle : scene.registry().view<scene::ScriptComponent>()) {
+            const Entity e(handle, &scene);
+            if (scriptChunkName(e) == chunk) {
+                openScript(e, line);
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
 }
 
 void EditorContext::deleteSelection() {

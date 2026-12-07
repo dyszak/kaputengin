@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace kaput {
@@ -71,6 +72,19 @@ struct PlayerCamera {
     double distance = 12.0;
 };
 
+// Zakladki w srodkowej czesci okna (pasek nad widokiem 3D).
+enum class DocumentKind { Scene, Script, Docs };
+struct Documents {
+    std::vector<UUID> scripts;           // otwarte skrypty (kolejnosc zakladek)
+    bool docsOpen = false;
+    DocumentKind active = DocumentKind::Scene;
+    UUID activeScript{0};
+    int selectFrames = 0;                // >0: zakladka `active` ma zostac wybrana w pasku (programowo)
+    std::string docsEntry;               // apiId wpisu pokazywanego w dokumentacji ("" = spis tresci)
+    unsigned docsRequest = 0;            // licznik prosb o pokazanie wpisu (panel dokumentacji reaguje na zmiane)
+    int gotoLine = 0;                    // przejdz do linii w aktywnym skrypcie (0 = nie)
+};
+
 struct EditorContext {
     Engine* engine = nullptr;
     scene::Scene scene;
@@ -102,8 +116,8 @@ struct EditorContext {
     bool playerJump = false;
     double playerFacing = 0.0;  // obrot postaci (radiany wokol Y) - w strone ruchu
 
-    // Skrypt otwarty w panelu edytora kodu (0 = zaden).
-    UUID openScriptId{0};
+    // Zakladki dokumentow nad widokiem: Scena, otwarte skrypty, Dokumentacja API.
+    Documents documents;
 
     UndoStack undo;
     std::filesystem::path scenePath; // pusta = scena jeszcze niezapisana
@@ -128,7 +142,14 @@ struct EditorContext {
     scene::Entity insertPart(geometry::PrimitiveShape shape, scene::Entity parent = {});
     scene::Entity insertFolder(scene::Entity parent = {});
     scene::Entity insertScript(scene::Entity parent = {});
-    void openScript(scene::Entity script);
+    void openScript(scene::Entity script, int line = 0); // zakladka z kodem (line > 0: przejdz do linii)
+    void closeScript(UUID script);
+    void openDocs(std::string_view entryId = {});         // zakladka Dokumentacja API (apiId wpisu)
+    void showScene();
+    // "[Lua] Rodzic.Skrypt:12: ..." -> otwiera ten skrypt w linii 12. Zwraca false, gdy to nie blad skryptu.
+    bool openScriptFromLog(std::string_view logText);
+    // Nazwa skryptu w komunikatach Lua: "Rodzic.Skrypt" (jak w ScriptEngine::start).
+    [[nodiscard]] static std::string scriptChunkName(scene::Entity script);
     void deleteSelection();
     void duplicateSelection();
     void focusSelection(); // kamera na zaznaczony obiekt (klawisz F)

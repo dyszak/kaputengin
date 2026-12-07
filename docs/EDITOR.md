@@ -20,7 +20,9 @@ Układ paneli zapisuje się w `kaputstudio.ini` w katalogu roboczym (Widok → P
 | Właściwości | `panels/Properties.cpp` | nazwa, transformacja (pozycja, obrót w stopniach, rozmiar), kształt i kolor Partu, Atrybuty (własne dane obiektu), ustawienia oświetlenia, terenu, fizyki i gracza |
 | Wstaw | `panels/Toolbox.cpp` | Blok, Kula, Walec, Klin, Płyta, Folder – wstawiane przed kamerą, do zaznaczonego Folderu |
 | Konsola | `panels/Output.cpp` | logi silnika i edytora (także `print` z Lua), filtr, poziomy |
-| Edytor kodu | `panels/ScriptEditor.cpp` | kod skryptu Lua (czcionka o stałej szerokości, Tab), obok ściągawka API (przycisk **API**); w trakcie gry tylko do odczytu |
+| Zakładki | `panels/Documents.cpp` | pasek nad widokiem: **Scena**, otwarte skrypty, **Dokumentacja API**; `+` nowy skrypt, `?` dokumentacja, Ctrl+W / środkowy przycisk myszy zamyka |
+| Edytor kodu | `panels/ScriptEditor.cpp` + `widgets/CodeEditor.cpp` | zakładka skryptu: kolorowanie składni, podpowiedzi, sygnatury, sprawdzanie składni na bieżąco, błędy wykonania przy linii; w trakcie gry tylko do odczytu |
+| Dokumentacja API | `panels/ApiReference.cpp` | spis i wyszukiwarka Kaput Lua API, opis, przykłady z kolorowaniem, linki do typów |
 | Widok 3D | `panels/Viewport.cpp` | kamera, zaznaczanie kliknięciem (raycast), gizmo (ImGuizmo), statystyki |
 
 Wspólny stan wszystkich paneli to `EditorContext` (`editor/src/EditorContext.h`): scena, zaznaczenie (jako UUID),
@@ -63,6 +65,35 @@ narzędzie, przyciąganie, cofanie, ścieżka pliku.
   Nakładka widoku pokazuje liczbę ciał, aktywne ciała, chunki kolizji terenu i pozycję gracza.
 - Szybki test z linii poleceń: `kaputstudio.exe scena.kscene --play`.
 - API skryptów (Kaput Lua API): [SCRIPTING.md](SCRIPTING.md), podpowiedzi dla VS Code: [api/kaput.lua](api/kaput.lua).
+
+## Edytor kodu
+
+Skrypt otwiera się w **zakładce** nad widokiem (podwójne kliknięcie w Eksploratorze, „Edytuj kod” we Właściwościach,
+Wstaw → Skrypt albo `+` na pasku zakładek). Zakładka **Scena** wraca do widoku 3D; gra działa dalej także wtedy,
+gdy patrzysz na kod.
+
+| Skrót | Działanie |
+|---|---|
+| pisanie | podpowiedzi API po literze, `.`, `:` i w `"..."` (nazwy zdarzeń, klawiszy, klas); obok opis zaznaczonej pozycji |
+| Ctrl+Spacja | podpowiedzi na żądanie |
+| Enter / Tab | wstaw podpowiedź (funkcja dostaje `()` z kursorem w środku) |
+| Ctrl+klik, F1, F12 | dokumentacja funkcji / pola pod kursorem (zakładka **Dokumentacja API**) |
+| najechanie myszą | dymek z sygnaturą i opisem; z wciśniętym Ctrl nazwa staje się linkiem |
+| Ctrl+/ | komentarz w zaznaczonych liniach |
+| Ctrl+D, Ctrl+X bez zaznaczenia | duplikuj / wytnij linię |
+| Tab / Shift+Tab | wcięcie zaznaczonych linii |
+| Ctrl+Z / Ctrl+Y | cofanie w kodzie (osobne od cofania sceny) |
+
+Edytor sam domyka nawiasy i cudzysłowy, po Enterze za `then` / `do` / `function(...)` dopisuje `end` (także
+`end)` dla `scene.on("update", function(dt)`), a po `repeat` – `until`. Wpisane `end` / `else` wyrównuje do bloku.
+W nawiasach wywołania nad kursorem widać sygnaturę z wyróżnionym argumentem. Składnia jest sprawdzana na bieżąco
+(falka i komunikat przy linii, pasek stanu na dole – kliknięcie przenosi do linii). Błędy wykonania z Konsoli
+podświetlają linię w kodzie; kliknięcie błędu `[Lua] ...` w Konsoli otwiera skrypt w tej linii.
+
+Podpowiedzi i dokumentacja korzystają z bazy `engine/src/scripting/ApiDocs.cpp` (typy zmiennych są zgadywane
+z przypisań, np. `local p = scene.find(...)` → obiekt, oraz z nazw parametrów `other`, `contact`, `hit`).
+
+Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładkę skryptu o tej nazwie.
 
 ## Cofanie
 

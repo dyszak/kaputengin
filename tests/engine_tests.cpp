@@ -1,4 +1,4 @@
-// Testy logiki silnika (bez okna i GPU). Uruchamiane przez CTest.
+﻿// Testy logiki silnika (bez okna i GPU). Uruchamiane przez CTest.
 #include <kaput/core/JobSystem.h>
 #include <kaput/core/Log.h>
 #include <kaput/geometry/Primitives.h>
@@ -7,6 +7,8 @@
 #include <kaput/physics/PhysicsWorld.h>
 #include <kaput/scene/Scene.h>
 #include <kaput/scene/SceneSerializer.h>
+#include <kaput/scripting/ApiDocs.h>
+#include <kaput/scripting/LuaLexer.h>
 #include <kaput/scripting/ScriptEngine.h>
 #include <kaput/world/ChunkMesher.h>
 #include <kaput/world/FloatingOrigin.h>
@@ -19,6 +21,7 @@
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -608,6 +611,134 @@ void sceneSettingsSerialization() {
 }
 
 } // namespace
+void luaLexer() {
+    using scripting::TokenKind;
+    scripting::LexState st;
+    std::vector<scripting::Token> t;
+    scripting::tokenizeLine(R"(local s = "hi" .. x -- koniec)", st, t);
+    std::vector<TokenKind> kinds;
+    for (const auto& tok : t)
+        if (tok.kind != TokenKind::Whitespace) kinds.push_back(tok.kind);
+    CHECK((kinds == std::vector<TokenKind>{TokenKind::Keyword, TokenKind::Identifier, TokenKind::Operator,
+                                           TokenKind::String, TokenKind::Operator, TokenKind::Identifier,
+                                           TokenKind::Comment}));
+    // dlugi komentarz przez kilka linii
+    scripting::tokenizeLine("x = 1 --[[ start", st, t);
+    CHECK(st.longLevel == 0 && st.longComment && t.back().kind == TokenKind::Comment);
+    scripting::tokenizeLine("srodek", st, t);
+    CHECK(t.size() == 1 && t[0].kind == TokenKind::Comment);
+    scripting::tokenizeLine("]] y = 0x1F", st, t);
+    CHECK(st.longLevel == -1 && t.front().kind == TokenKind::Comment && t.back().kind == TokenKind::Number);
+
+    CHECK(!scripting::checkSyntax("local a = 1\nif a then print(a) end"));
+    const auto err = scripting::checkSyntax("local a = 1\nif a then\n");
+    CHECK(err && err->line == 3 && !err->message.empty());
+    const auto err2 = scripting::checkSyntax("local a = 1\nlocal = 2");
+    CHECK(err2 && err2->line == 2);
+}
+
+// Wszystko, co opisuje dokumentacja edytora (ApiDocs), istnieje w Lua - i odwrotnie dla modulow.
+void apiDocs() {
+    using scripting::ApiKind;
+    std::string code = "local o = scene.create('Part')\nlocal v = vec3(1, 2, 3)\nlocal q = quat.euler(0, 90, 0)\n"
+                       "local c = color(1, 0, 0)\nlocal cn = every(1, function() end)\n";
+    const std::unordered_set<std::string_view> skipOwners = {"Player", "Contact", "RayHit"};
+    const std::unordered_set<std::string> mayBeNil = {"self", "script", "player", "Object.parent", "Object.enabled"};
+    std::unordered_map<std::string, std::string> documented; // owner -> lista nazw w Lua
+    for (const scripting::ApiEntry& e : scripting::apiEntries()) {
+        CHECK(!e.signature.empty() && !e.summary.empty());
+        CHECK(scripting::findApi(scripting::apiId(e)) == &e);
+        if (e.kind == ApiKind::Event) continue;
+        documented[std::string(e.owner)] += "[\"" + std::string(e.name) + "\"]=true,";
+        if (skipOwners.contains(e.owner) || mayBeNil.contains(std::string(e.owner) + "." + std::string(e.name)) ||
+            mayBeNil.contains(std::string(e.name)))
+            continue;
+        static const std::unordered_map<std::string_view, std::string_view> receiver = {
+            {"Object", "o"}, {"vec3", "v"}, {"vec3lib", "vec3"}, {"quat", "q"}, {"quatlib", "quat"},
+            {"color", "c"},  {"colorlib", "color"}, {"Connection", "cn"}};
+        std::string expr;
+        if (e.owner.empty()) expr = std::string(e.name);
+        else {
+            auto it = receiver.find(e.owner);
+            expr = std::string(it != receiver.end() ? it->second : e.owner) + "." + std::string(e.name);
+        }
+        code += "assert(" + expr + " ~= nil, 'brak w Lua: " + expr + "')\n";
+    }
+    auto set = [&](std::string_view owner) { return "{" + documented[std::string(owner)] + "}"; };
+    code += "local function same(t, doc, what) for k in pairs(t) do assert(doc[k], 'brak w dokumentacji: ' .. what .. '.' .. k) end end\n";
+    code += "same(scene, " + set("scene") + ", 'scene')\nsame(input, " + set("input") + ", 'input')\n";
+    code += "same(log, " + set("log") + ", 'log')\nsame(time, " + set("time") + ", 'time')\n";
+    code += "same(vec3, " + set("vec3lib") + ", 'vec3')\nsame(quat, " + set("quatlib") + ", 'quat')\n";
+    code += "same(color, " + set("colorlib") + ", 'color')\n";
+    // globalne: wszystko poza rzadko uzywana reszta biblioteki standardowej Lua
+    code += "local base = {_G=true,_VERSION=true,collectgarbage=true,load=true,rawequal=true,rawget=true,rawlen=true,"
+            "rawset=true,xpcall=true,warn=true}\n";
+    code += "local g = " + set("") + "\nfor k in pairs(_G) do assert(g[k] or base[k], 'brak w dokumentacji: ' .. k) end\n";
+
+    scene::Scene s;
+    scripting::ScriptEngine engine(s);
+    const bool ok = engine.run(code, "apiDocs");
+    if (!ok) std::printf("    %s\n", engine.lastError().c_str());
+    CHECK(ok);
+}
+
+bool hasItem(const scripting::Completion& c, std::string_view label) {
+    for (const auto& item : c.items)
+        if (item.label == label) return true;
+    return false;
+}
+
+void apiCompletion() {
+    using scripting::completeAt;
+    auto at = [](std::string_view text) { return completeAt(text, text.size()); };
+
+    auto c = at("scene.fi");
+    CHECK(c.replaceFrom == 6 && hasItem(c, "find") && hasItem(c, "findAll") && !hasItem(c, "create"));
+    c = at("self:de");
+    CHECK(hasItem(c, "destroy") && hasItem(c, "descendants") && !hasItem(c, "position"));
+    c = at("self.pos");
+    CHECK(hasItem(c, "position") && !hasItem(c, "destroy"));
+    c = at("local v = vec3(1, 2, 3)\nv.");
+    CHECK(hasItem(c, "normalized") && hasItem(c, "x") && !hasItem(c, "dot"));
+    c = at("local p = scene.find(\"a\"):clone()\np:cl");
+    CHECK(hasItem(c, "clone"));
+    c = at("for _, kid in ipairs(scene.findAll(\"x\")) do\n  kid:isD");
+    CHECK(hasItem(c, "isDescendantOf"));
+    c = at("self:on(\"to");
+    CHECK(c.inString && c.items.size() >= 2 && c.items[0].label == "touch" && c.items[1].label == "touchEnd");
+    c = at("scene.on(\"");
+    CHECK(c.inString && hasItem(c, "update"));
+    c = at("if input.down(\"sp");
+    CHECK(hasItem(c, "space"));
+    c = at("self:on(\"touch\", function(other, contact)\n  log.info(contact.sp");
+    CHECK(hasItem(c, "speed"));
+    c = at("lo");
+    CHECK(hasItem(c, "local") && hasItem(c, "log"));
+    c = at("-- scene.fi");
+    CHECK(c.items.empty());
+    c = at("wa");
+    CHECK(!c.items.empty() && c.items.front().label == "wait");
+
+    const std::string_view code = "local hit = scene.raycast(self.position, vec3.down, 10)\nself:on(\"touch\", fn)";
+    auto r = scripting::resolveAt(code, code.find("raycast") + 2);
+    CHECK(r && scripting::apiId(*r->entry) == "scene.raycast");
+    r = scripting::resolveAt(code, code.find("down") + 1);
+    CHECK(r && scripting::apiId(*r->entry) == "vec3.down");
+    r = scripting::resolveAt(code, code.find("position") + 1);
+    CHECK(r && scripting::apiId(*r->entry) == "Object.position");
+    r = scripting::resolveAt(code, code.find("touch") + 1);
+    CHECK(r && scripting::apiId(*r->entry) == "Object@touch");
+    CHECK(!scripting::resolveAt(code, code.find("hit") + 1));
+
+    const std::string_view call = "scene.raycast(self.position, vec3.down, ";
+    auto info = scripting::callAt(call, call.size());
+    CHECK(info && scripting::apiId(*info->entry) == "scene.raycast" && info->argument == 2);
+    const std::string_view inTable = "scene.create(\"Part\", { position = vec3(1, 2, 3), ";
+    info = scripting::callAt(inTable, inTable.size());
+    CHECK(info && scripting::apiId(*info->entry) == "scene.create" && info->argument == 1);
+    CHECK(scripting::expressionType("", "scene.find('a'):child('b').position.normalized", 0) == "vec3");
+}
+
 int main() {
     log::setMinLevel(log::Level::Warn);
 
@@ -620,6 +751,8 @@ int main() {
         {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
         {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},
         {"deleteDuringPlay", deleteDuringPlay},     {"sceneSettingsSerialization", sceneSettingsSerialization},
+        {"luaLexer", luaLexer},             {"apiDocs", apiDocs},
+        {"apiCompletion", apiCompletion},
     };
 
     for (const auto& t : tests) {

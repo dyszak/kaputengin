@@ -50,6 +50,12 @@ void drawOutput(EditorContext& ctx, bool* open) {
         ImGui::PushStyleColor(ImGuiCol_Text, color);
         ImGui::TextUnformatted(entry.text.c_str());
         ImGui::PopStyleColor();
+        // Blad skryptu: klik przenosi do linii w edytorze kodu.
+        if (entry.level == log::Level::Error && entry.text.find("[Lua] ") != std::string::npos && ImGui::IsItemHovered()) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("Kliknij, aby przejść do kodu");
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ctx.openScriptFromLog(entry.text);
+        }
     }
     // Przewin na dol tylko gdy przyszly nowe wpisy, a uzytkownik byl na dole.
     const std::size_t version = ctx.logs.version();

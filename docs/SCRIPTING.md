@@ -11,8 +11,9 @@ Najważniejsze różnice:
 - **Czas bez pułapek:** `wait`, `delay` i `every` liczą czas gry, a każdy timer można zatrzymać.
 - **Dane obiektów:** `obj.attrs` to własne pola zapisywane w pliku sceny i edytowalne we Właściwościach.
 - **Zapytania:** `scene.raycast` (dokładne kształty fizyki i teren), ścieżki `scene.find("Domek/Ściana")`.
-- **Podpowiedzi w edytorze kodu:** definicje typów [api/kaput.lua](api/kaput.lua) dla rozszerzenia
-  Lua (LuaLS) w VS Code. W Kaput Studio ściągawka jest obok kodu (przycisk **API**).
+- **Edytor kodu w Kaput Studio:** kolorowanie składni, podpowiedzi API, sygnatury, sprawdzanie składni na bieżąco,
+  a **Ctrl+klik** (lub F1) na funkcji otwiera jej dokumentację w zakładce **Dokumentacja API** (zob. [EDITOR.md](EDITOR.md)).
+  Dla VS Code: definicje typów [api/kaput.lua](api/kaput.lua) dla rozszerzenia Lua (LuaLS).
 
 ```lua
 -- self = obiekt, w którym leży skrypt
@@ -240,5 +241,5 @@ Wartości są niezmienne: `v.x = 1` nie działa, zamiast tego zapisz `v = v:with
 Kod jest w `engine/src/scripting/ScriptEngine.cpp` (biblioteka `kaput_core`), a testy w `tests/engine_tests.cpp`
 (`luaScripts`, `luaPhysics`, `deleteDuringPlay`). Lua jest kompilowana jako C++, więc błędy Lua są wyjątkami
 i nie omijają destruktorów. Jak dodać pole lub funkcję: [CONTRIBUTING.md](CONTRIBUTING.md#nowe-api-lua).
-Każda zmiana API wymaga też aktualizacji tego pliku, [api/kaput.lua](api/kaput.lua) i ściągawki
-w `editor/src/panels/ScriptEditor.cpp`.
+Każda zmiana API wymaga też aktualizacji tego pliku, [api/kaput.lua](api/kaput.lua) i bazy dokumentacji edytora
+`engine/src/scripting/ApiDocs.cpp` (test `apiDocs` pilnuje, żeby baza zgadzała się z silnikiem).

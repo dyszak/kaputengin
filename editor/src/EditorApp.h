@@ -19,13 +19,14 @@ namespace kaput::editor {
 //   | Wstaw  |                                    | Eksplorator    |
 //   |(Toolbox|          widok 3D (scena)          +----------------+
 //   |        |                                    | Wlasciwosci    |
+//   |        | [Scena][Skrypt][Dokumentacja API]  |                |
 //   |        +------------------------------------+                |
 //   |        | Konsola                            |                |
 //   +--------+------------------------------------+----------------+
 class EditorApp final : public Application {
 public:
-    explicit EditorApp(std::filesystem::path startupScene = {}, bool autoPlay = false)
-        : m_startupScene(std::move(startupScene)), m_autoPlay(autoPlay) {}
+    explicit EditorApp(std::filesystem::path startupScene = {}, bool autoPlay = false, std::string startupScript = {})
+        : m_startupScene(std::move(startupScene)), m_startupScript(std::move(startupScript)), m_autoPlay(autoPlay) {}
 
     void onInit(Engine& engine) override;
     void onUpdate(Engine& engine, double dt) override;
@@ -41,6 +42,7 @@ private:
     PanelVisibility m_panels;
     ViewportState m_viewport;
     std::filesystem::path m_startupScene;
+    std::string m_startupScript;
     bool m_autoPlay = false;
     std::string m_title;
     int m_logSink = -1;

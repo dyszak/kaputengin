@@ -1,10 +1,12 @@
 // Kaput Studio - edytor scen kaputengin.
-// Uzycie: kaputstudio [plik.kscene] [--play]
-//   --play  od razu uruchamia tryb Graj (np. do szybkiego testu skryptow)
+// Uzycie: kaputstudio [plik.kscene] [--play] [--script NAZWA]
+//   --play          od razu uruchamia tryb Graj (np. do szybkiego testu skryptow)
+//   --script NAZWA  otwiera zakladke skryptu o tej nazwie
 #include "EditorApp.h"
 
 #include <kaput/core/Log.h>
 
+#include <string>
 #include <string_view>
 
 int main(int argc, char** argv) {
@@ -19,12 +21,14 @@ int main(int argc, char** argv) {
         kaput::Engine engine(config);
         std::filesystem::path scenePath;
         bool autoPlay = false;
+        std::string script;
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg = argv[i];
             if (arg == "--play") autoPlay = true;
+            else if (arg == "--script" && i + 1 < argc) script = argv[++i];
             else scenePath = arg;
         }
-        kaput::editor::EditorApp app(scenePath, autoPlay);
+        kaput::editor::EditorApp app(scenePath, autoPlay, script);
         return engine.run(app);
     } catch (const std::exception& e) {
         kaput::log::error("Fatal: {}", e.what());

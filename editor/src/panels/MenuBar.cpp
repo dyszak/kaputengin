@@ -91,6 +91,8 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
     }
 
     if (ImGui::BeginMenu("Pomoc")) {
+        if (ImGui::MenuItem("Dokumentacja API skryptów")) ctx.openDocs();
+        ImGui::Separator();
         ImGui::TextUnformatted("Kaput Studio - edytor kaputengin");
         ImGui::Separator();
         ImGui::TextUnformatted("PPM + mysz       rozglądanie się");
@@ -102,6 +104,12 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
         ImGui::TextUnformatted("F5 / F8          Graj (postać) / Uruchom (bez postaci)");
         ImGui::TextUnformatted("Shift+F5         Stop (przywraca scenę)");
         ImGui::TextUnformatted("W grze: WASD, Spacja - skok, PPM - kamera, kółko - zoom");
+        ImGui::Separator();
+        ImGui::TextUnformatted("Edytor kodu:");
+        ImGui::TextUnformatted("Ctrl+Spacja      podpowiedzi");
+        ImGui::TextUnformatted("Ctrl+klik / F1   dokumentacja funkcji");
+        ImGui::TextUnformatted("Ctrl+/  Ctrl+D   komentarz / duplikuj linię");
+        ImGui::TextUnformatted("Ctrl+W           zamknij zakładkę");
         ImGui::EndMenu();
     }
 

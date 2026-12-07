@@ -11,6 +11,9 @@ add_executable(kaputstudio
     src/panels/Toolbox.cpp
     src/panels/Output.cpp
     src/panels/ScriptEditor.cpp
+    src/panels/Documents.cpp
+    src/panels/ApiReference.cpp
+    src/widgets/CodeEditor.cpp
     src/panels/Viewport.cpp
 )
 
