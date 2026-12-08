@@ -72,31 +72,75 @@
      z piramidą poprzedniej klatki, potem kandydaci sprawdzani z piramidą bieżącej klatki (bez znikania przy
      odsłanianiu); drzewa (za wzgórzem ~13 tys. mniej), przełącznik w Widok → Grafika, licznik w statystykach.
      Dalej: Party (instancje na GPU), klastry (1.6), SSGI (1.9); test odrzucania także dla cieni.
-   - [ ] 1.6 **Wirtualna geometria (cluster LOD)** – siatki dzielone na klastry (~128 trójkątów) z hierarchią
-     uproszczeń (DAG, meshoptimizer `clusterlod`) i błędem geometrycznym; compute wybiera cięcie hierarchii (błąd
-     < piksel), odrzuca klastry (kadr, stożek normalnych, Hi-Z) i rysuje jednym poleceniem pośrednim (vertex
-     pulling; mesh shadery, gdy GPU je ma). Bez przeskoków LOD i ditheru. Najpierw drzewa – nowy generator
-     z tysiącami drobnych liści i koronami z wielu brył, cienie z tej samej hierarchii; potem Party i modele.
-   - [ ] 1.7 **Woksele dla daleka** – każdy rodzaj drzewa wypiekany do rzadkiej siatki wokseli (pokrycie, kolor,
-     normalna); najwyższe poziomy hierarchii to woksele zamiast trójkątów – korona z daleka ma objętość i wygląda
-     dobrze z każdego kąta (także z góry). Zastępuje impostory (zostają dla Niskiej, dopóki trzeba).
-   - [ ] 1.8 **Proxy bez danych instancji** – najdalszy las jako jedna bryła na chunk (scalona siatka / woksele
-     z kolorem, liczona w wątku z rozmieszczenia jak siatka terenu): kilometry lasu w koszcie terenu.
-   - [ ] 1.9 **Hybrydowe GI (ekran + woksele, bez raytracingu)** – clipmapa wokseli wokół kamery (teren, drzewa,
-     Party) oświetlona słońcem z mapą cieni; SSGI po Hi-Z, a promienie wychodzące poza ekran lub zasłonięte
-     dokańczane w wokselach; akumulacja w czasie i odszumianie. Ciemne wnętrze lasu, światło odbite pod
-     koronami, pochmurny dzień bez płaskości.
-   - [ ] 1.10 **Łąka i las dalej** – kwiaty i odmiany trawy (kępy, kłosy, plamy), kamienie rozrzucane jak drzewa
-     (z kolizją), drobna rzeźba terenu blisko kamery, podszyt na skraju lasu, zachmurzenie całkowite (stratus).
-   - [ ] 1.11 **Cienie lamp** – mapy cieni dla reflektorów i lamp punktowych (atlas, budżet wg odległości).
-   - [ ] 1.12 **Mgła wolumetryczna** – mgła i promienie słońca (god rays) przez froxele, światła lamp w mgle.
-   - [ ] 1.13 **Chmury taniej i ostrzej** – raymarching w niższej rozdzielczości z akumulacją w czasie.
-   - [ ] 1.14 **Lepsze AO** – GTAO / AO z normalnych zamiast z samej głębi (część zastąpi GI z 1.9).
-   - [ ] 1.15 **Woda dalej** – widok spod wody, fale słabnące na płyciźnie, ocean FFT (widmo fal na GPU,
+   **Kierunek: wirtualna geometria zamiast impostorów** (jak „pseudo-Nanite” z przykładowego zrzutu: cluster LOD,
+   woksele dla daleka, proxy bez danych instancji, hybrydowe GI bez raytracingu). Cel: gęsty las do horyzontu
+   (miliony drzew w zasięgu), stałe 60 FPS na Epickiej. Zasady dla wszystkich kroków niżej:
+   - koszt ma zależeć od **pikseli na ekranie**, nie od liczby obiektów – nic nie jest rysowane ani sprawdzane
+     pojedynczo, jeśli na ekranie jest mniejsze od piksela; hierarchia: komórki → instancje → klastry → woksele;
+   - **bez impostorów i ditheru LOD** – przejścia przez błąd geometryczny < 1 px (presety zmieniają tylko próg błędu
+     i zasięgi, Niska też bez impostorów); obecne impostory drzew znikają w 1.9;
+   - wszystko GPU-driven: CPU nie zna widocznych obiektów, jedno polecenie pośrednie na rodzaj przebiegu
+     (`multiDrawIndirect` + `drawIndirectCount`, mesh shadery – gdy GPU je ma), odrzucanie przez Hi-Z (1.5) w dwóch
+     przebiegach;
+   - te same dane służą cieniom (wirtualne mapy cieni) i GI (woksele) – jedna reprezentacja sceny;
+   - własne shadery użytkownika zostają (CLAUDE.md): materiał rozwiązywany z visibility buffera wywołuje `surface()`,
+     a materiały z `vertex()` (przesuwanie wierzchołków) idą osobną ścieżką z powiększonymi granicami klastrów.
+   - [ ] 1.6 **Komórki lasu i rozmieszczenie na GPU** – drzewa w komórkach (np. 64 × 64 m) z obrysem, odrzucanie
+     najpierw całych komórek (kadr, Hi-Z, odległość), drzewa tylko w komórkach bliskich i widocznych; rozmieszczenie
+     liczone na GPU z ziarna komórki (hash + gęstość lasu + wysokość terenu z mapy wysokości na GPU) – bez buforów
+     instancji z CPU; to samo rozmieszczenie (ten sam kod, wspólny nagłówek) w `kaput_core` dla kolizji pni przy
+     graczu. Kompaktowanie list sumą prefiksową zamiast atomików na kubełek, `drawIndirectCount`. Gęstość
+     prawdziwego lasu (300–1000 drzew/ha), statystyki: komórki / drzewa w zasięgu / rysowane.
+   - [ ] 1.7 **Wirtualna geometria: klastry i visibility buffer** – rdzeń jak Nanite: siatki dzielone na klastry
+     (~128 trójkątów) z hierarchią uproszczeń (DAG, meshoptimizer `clusterlod`), błąd geometryczny i obrys każdej
+     grupy; budowa w wątkach `JobSystem`, cache na dysku. Na GPU: przejście drzewa BVH instancji → klastrów
+     (trwałe wątki, kolejka w buforze), wybór cięcia hierarchii (błąd < 1 px), odrzucanie klastrów (kadr, stożek
+     normalnych, Hi-Z, dwa przebiegi). Rasteryzacja do **visibility buffera** (64-bit: głębia + ID klastra
+     i trójkąta): duże trójkąty sprzętowo, drobne compute'em (programowy rasteryzator, atomiki 64-bit;
+     bez `shaderBufferInt64Atomics` – tylko sprzętowo). Potem rozwiązanie materiałów: klasyfikacja kafli wg
+     materiału, odtworzenie atrybutów (barycentryczne + pochodne analityczne), `shade()` raz na piksel (koniec
+     overdrawu liści). Przezroczyste i woda – dalej forward. Wizualizacje w edytorze: klastry, trójkąty, poziomy
+     hierarchii, overdraw, raster sprzętowy / programowy.
+   - [ ] 1.8 **Party i modele w klastrach** – prymitywy Partów i (po imporcie glTF, pkt 3) modele jako zasoby
+     klastrowe; instancje Partów w buforze GPU aktualizowanym tylko przy zmianach (ruchome – osobna lista z
+     wektorami ruchu); `MeshRenderer` rysuje przez ten sam potok; distance culling (`drawDistance`,
+     `minObjectSize`) przechodzi na GPU.
+   - [ ] 1.9 **Drzewa geometryczne** – nowy generator: tysiące prawdziwych liści/igieł z trójkątów (bez kart
+     z alfą), korony z wielu brył, gałęzie do najmniejszych, więcej gatunków (dąb, brzoza, sosna, świerk, buk,
+     krzewy, młode drzewa, martwe pnie) i odmian; wszystko jako zasoby klastrowe (1.7), cienie z tej samej hierarchii.
+     Wiatr w przebiegu rasteryzacji (deformacja wierzchołków klastra, obrys powiększony o maksymalne wychylenie,
+     słabnie z odległością). **Usunięcie impostorów** i dwóch siatek LOD z `TreeRenderer`.
+   - [ ] 1.10 **Woksele dla daleka** – każdy zasób (rodzaj drzewa, model) wypiekany do rzadkich wokseli (pokrycie,
+     kolor, normalna, szorstkość) w kilku rozdzielczościach; najwyższe poziomy hierarchii to woksele zamiast
+     trójkątów (przejście, gdy trójkąty klastra są mniejsze od piksela), rysowane do tego samego visibility buffera
+     (raymarching cegiełek w compute). Korona z daleka ma objętość i dobre światło z każdego kąta, także z góry.
+   - [ ] 1.11 **Proxy bez danych instancji** – najdalszy las (od ~1–2 km) to jedna reprezentacja na komórkę:
+     woksele komórki (pokrycie i kolor lasu) liczone na GPU z rozmieszczenia (1.6), bez ani jednej instancji;
+     koszt jak teren, niezależny od liczby drzew. Ciągłe przejście proxy ↔ drzewa przez błąd w pikselach.
+   - [ ] 1.12 **Wirtualne mapy cieni (VSM)** – zamiast 4 kaskad: wirtualna mapa 16k × 16k w stronach (np. 128 px)
+     alokowanych tylko tam, gdzie piksele ekranu ich potrzebują; strony z cache – przerysowywane tylko po zmianie
+     (ruch słońca, ruchome obiekty, wiatr blisko kamery); rasteryzacja tym samym potokiem klastrów (1.7), daleko
+     cień z wokseli i proxy. Ostre cienie liści blisko i cień lasu do horyzontu.
+   - [ ] 1.13 **Hybrydowe GI (ekran + woksele, bez raytracingu)** – clipmapa wokseli wokół kamery wypełniana
+     z tych samych danych co 1.10–1.11 (teren, drzewa, Party), oświetlona słońcem z VSM; SSGI po Hi-Z, promienie
+     wychodzące poza ekran lub zasłonięte dokańczane w wokselach; akumulacja w czasie (sondy / radiance cache)
+     i odszumianie. Ciemne wnętrze lasu, światło odbite pod koronami, pochmurny dzień bez płaskości. Zastępuje
+     SSAO (zostaje dla Niskiej) i część IBL.
+   - [ ] 1.14 **Teren w potoku klastrów** – teren jako geometria wirtualna (kafle z mapy wysokości, drobna rzeźba
+     blisko kamery przez tesselację/dyspersję w klastrach), kamienie i skały rozrzucane jak drzewa (z kolizją).
+   - [ ] 1.15 **Łąka i las dalej** – kwiaty i odmiany trawy (kępy, kłosy, plamy), podszyt na skraju lasu, opadłe
+     liście i gałęzie, zachmurzenie całkowite (stratus); trawa pisze do visibility buffera (ten sam `shade()`).
+   - [ ] 1.16 **Cienie lamp** – strony VSM także dla reflektorów i lamp punktowych (budżet wg odległości).
+   - [ ] 1.17 **Mgła wolumetryczna** – mgła i promienie słońca (god rays) przez froxele, cień z VSM, lampy w mgle.
+   - [ ] 1.18 **Chmury taniej i ostrzej** – raymarching w niższej rozdzielczości z akumulacją w czasie.
+   - [ ] 1.19 **Woda dalej** – widok spod wody, fale słabnące na płyciźnie, ocean FFT (widmo fal na GPU,
      łamiące się fale), bryzgi i piana z cząsteczek.
-2. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
-3. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
+2. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony;
+   Widok → Wizualizacja (klastry, trójkąty, poziomy LOD, overdraw, strony cieni, woksele GI) jak w Roblox/Unreal.
+3. **Assety** – import modeli glTF prosto do zasobów klastrowych (budowa hierarchii i wokseli w tle, cache),
+   menedżer zasobów, miniatury w panelu Wstaw, sadzenie i malowanie roślinności (własne gatunki z modeli).
 4. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
    materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.
-5. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.
+5. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami, strumieniowanie
+   stron geometrii klastrowej z dysku (tylko poziomy potrzebne na ekranie).
 6. Audio, sieć (multiplayer) – później.
