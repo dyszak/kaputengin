@@ -158,6 +158,14 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_meshRenderer->prepare(scene, frustum, m_origin.origin(), options.selected, options.wireframe);
 
     VkCommandBuffer cmd = frame.cmd;
+    // Trawa: wybor zdzbel na GPU (compute) - przed pierwszym przebiegiem renderowania.
+    const bool grass = terrain.enabled && terrain.grass && !options.wireframe;
+    const GrassParams grassParams{.distance = m_renderer.graphics().grassDistance,
+                                  .density = m_renderer.graphics().grassDensity,
+                                  .height = terrain.grassHeight,
+                                  .wind = terrain.wind};
+    m_terrainRenderer->prepareGrass(cmd, uniforms.viewProj, frustum, m_origin.origin(), camera.position,
+                                    grass ? grassParams : GrassParams{.distance = 0.0f});
     if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
@@ -170,6 +178,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_renderer.beginMainPass();
     const bool water = terrain.enabled && terrain.water;
     m_terrainRenderer->render(frame, frustum, m_origin.origin(), options.wireframe, water);
+    if (grass) m_terrainRenderer->renderGrass(frame, grassParams);
     m_meshRenderer->renderOpaque(cmd);
     m_environment->renderSky(cmd, uniforms.invViewProj);
     if (sceneCopy) m_renderer.beginTransparentPass();

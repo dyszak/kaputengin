@@ -12,6 +12,8 @@
 //            --quality low|medium|high|epic  (jakosc grafiki, domyslnie high)
 //            --waves 0..1  (stan morza: 0 = gladko, 1 = sztorm)
 //            --clouds 0..1  (zachmurzenie)
+//            --wind 0..1  (wiatr w trawie)
+//            --grass <m>  (zasieg trawy, 0 = bez trawy)
 
 #include <kaput/Engine.h>
 #include <kaput/camera/FlyCamera.h>
@@ -38,6 +40,7 @@ public:
 
     void setWaves(float waves) { m_scene.settings().terrain.waterWaves = waves; }
     void setClouds(float cover) { m_scene.settings().lighting.cloudCover = cover; }
+    void setWind(float wind) { m_scene.settings().terrain.wind = wind; }
 
     void onInit(Engine& engine) override {
         m_sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
@@ -86,6 +89,8 @@ public:
         ImGui::Text("Chunki: %zu/%zu (rysowane %zu)", s.streaming.residentChunks, s.streaming.desiredChunks,
                     s.terrain.drawnChunks);
         ImGui::Text("Party: %zu/%zu", s.meshes.drawnParts, s.meshes.parts);
+        if (s.terrain.grassTiles > 0)
+            ImGui::Text("Trawa: %zu kafelkow, do %zu tys. zdzbel", s.terrain.grassTiles, s.terrain.grassBlades / 1000);
         ImGui::End();
     }
 
@@ -125,6 +130,8 @@ int main(int argc, char** argv) {
             if (!std::strcmp(q, "high")) config.graphics = graphicsPreset(GraphicsQuality::High);
             if (!std::strcmp(q, "epic")) config.graphics = graphicsPreset(GraphicsQuality::Epic);
         }
+        for (int i = 1; i + 1 < argc; ++i)
+            if (!std::strcmp(argv[i], "--grass")) config.graphics.grassDistance = static_cast<float>(std::atof(argv[i + 1]));
         Engine engine(config);
         OpenWorldSample app;
         for (int i = 1; i + 5 < argc; ++i) {
@@ -136,6 +143,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i + 1 < argc; ++i)
             if (!std::strcmp(argv[i], "--waves")) app.setWaves(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--clouds")) app.setClouds(static_cast<float>(std::atof(argv[i + 1])));
+            else if (!std::strcmp(argv[i], "--wind")) app.setWind(static_cast<float>(std::atof(argv[i + 1])));
         return engine.run(app);
     } catch (const std::exception& e) {
         log::error("Fatal: {}", e.what());

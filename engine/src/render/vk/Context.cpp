@@ -161,9 +161,12 @@ void Context::pickPhysicalDevice() {
         if (!hasDeviceExtension(pd, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
 
         VkPhysicalDeviceVulkan13Features f13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-        VkPhysicalDeviceFeatures2 f2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f13};
+        VkPhysicalDeviceVulkan12Features f12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                                             .pNext = &f13};
+        VkPhysicalDeviceFeatures2 f2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
         vkGetPhysicalDeviceFeatures2(pd, &f2);
-        if (!f13.dynamicRendering || !f13.synchronization2) continue;
+        // bufferDeviceAddress jest obowiazkowe w Vulkan 1.3 (np. trawa czyta bufory terenu po adresie).
+        if (!f13.dynamicRendering || !f13.synchronization2 || !f12.bufferDeviceAddress) continue;
 
         std::uint32_t familyCount = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &familyCount, nullptr);
@@ -219,7 +222,12 @@ void Context::createDevice() {
         .synchronization2 = VK_TRUE,
         .dynamicRendering = VK_TRUE,
     };
-    VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f13};
+    VkPhysicalDeviceVulkan12Features f12{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .pNext = &f13,
+        .bufferDeviceAddress = VK_TRUE,
+    };
+    VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
     features.features.fillModeNonSolid = m_wireframeSupported ? VK_TRUE : VK_FALSE;
     features.features.samplerAnisotropy = m_maxAnisotropy > 0.0f ? VK_TRUE : VK_FALSE;
     features.features.depthClamp = m_depthClampSupported ? VK_TRUE : VK_FALSE;
@@ -245,6 +253,7 @@ void Context::createAllocator() {
 
     VmaAllocatorCreateInfo info{};
     info.vulkanApiVersion = VK_API_VERSION_1_3;
+    info.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
     info.physicalDevice = m_physical;
     info.device = m_device;
     info.instance = m_instance;

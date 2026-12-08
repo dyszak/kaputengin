@@ -620,6 +620,18 @@ void terrainProperties(EditorContext& ctx) {
     trackEdit(ctx);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("0 = gładka tafla, 0.3 = lekka fala, 0.6 = wzburzone morze, 1 = sztorm (wysokie fale, białe grzywy).");
+    row("Trawa");
+    if (ImGui::Checkbox("##grass", &t.grass)) ctx.dirty = true;
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Źdźbła trawy na łąkach (nie na plaży, skałach i śniegu).\nZasięg i gęstość: Widok → Grafika.");
+    row("Wysokość trawy (m)");
+    ImGui::SliderFloat("##grassHeight", &t.grassHeight, 0.1f, 1.5f, "%.2f");
+    trackEdit(ctx);
+    row("Wiatr");
+    ImGui::SliderFloat("##wind", &t.wind, 0.0f, 1.0f, "%.2f");
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Jak mocno wiatr kołysze trawą: 0 = cisza, 1 = wichura.");
     ImGui::EndTable();
     ImGui::TextDisabled("Teren jest generowany proceduralnie i nieskończony.");
 }

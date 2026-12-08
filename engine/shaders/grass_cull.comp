@@ -1,0 +1,153 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#include "common/terrain.glsl"
+
+// Trawa, etap 1 (GPU-driven): dla kazdego mozliwego zdzbla w kafelkach 16 x 16 m wokol kamery sprawdza maske
+// terenu (laka, nie plaza/skala/snieg), zasieg wg rangi i widocznosc w kadrze, a zdzbla, ktore przejda, dopisuje
+// do bufora zdzbel w jednym z trzech poziomow szczegolowosci (3, 2 lub 1 segment). Rysowanie: grass.vert,
+// trzy vkCmdDrawIndirect (instancja = zdzblo).
+//
+// Gesta siatka zdzbel w kafelku: params.w w wierszu; krok 1, 2 lub 4 (dalekie kafelki). "Ranga" zdzbla:
+// co 4. w obu osiach rosnie do pelnego zasiegu, co 2. do 55%, reszta do 30% - znika plynnie (maleje).
+
+layout(local_size_x = 64) in;
+
+struct Tile {
+    vec4 offset;   // xyz: naroznik kafelka wzgledem floating origin, w: odstep gestej siatki (m)
+    vec4 world;    // xy: naroznik w swiecie modulo okres tekstur (jak vTile terenu), z: krok siatki
+    vec4 chunk;    // xy: naroznik kafelka w chunku (m), z: komorka siatki terenu (m), w: komorek na bok
+    uvec2 vertices; // adres bufora wierzcholkow chunka (geometry::Vertex)
+    uint blades;   // zdzbel w wierszu (po kroku)
+    uint pad;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Tiles { Tile tiles[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer TerrainVertices { float v[]; };
+
+struct Blade {
+    vec4 root;   // xyz: nasada (przestrzen renderowania), w: wysokosc (m)
+    vec4 ground; // xyz: normalna gruntu, w: szerokosc u nasady (m)
+    vec4 info;   // xy: pozycja w swiecie modulo okres, z: kat obrotu, w: losowa 0..1
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Blades { Blade blades[]; };
+
+struct DrawCommand {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Draws { DrawCommand draws[3]; };
+
+layout(push_constant) uniform Push {
+    mat4 viewProj;      // z przesunieciem TAA - bez znaczenia dla odrzucania
+    vec4 camera;        // xyz: kamera (przestrzen renderowania), w: liczba kafelkow
+    vec4 params;        // x: zasieg (m), y: wysokosc (m), z: pojemnosc jednego poziomu, w: zdzbel w wierszu (gesta)
+    uvec2 tilesAddr;
+    uvec2 bladesAddr;
+    uvec2 drawsAddr;
+    vec2 lodDistances;  // granice poziomow szczegolowosci (m)
+} pc;
+
+uint pcg(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+float rnd(inout uint s) {
+    s = pcg(s);
+    return float(s) * (1.0 / 4294967296.0);
+}
+
+// Wysokosc i normalna gruntu (m w chunku) - ta sama triangulacja, co ChunkMesher (przekatna i0-i3).
+void ground(Tile t, vec2 local, out float height, out vec3 normal) {
+    TerrainVertices tv = TerrainVertices(t.vertices);
+    int res = int(t.chunk.w);
+    vec2 q = clamp(local / t.chunk.z, vec2(0.0), vec2(float(res) - 0.001));
+    ivec2 c = ivec2(floor(q));
+    vec2 f = q - vec2(c);
+    int vpr = res + 1;
+    int i0 = c.y * vpr + c.x, i1 = i0 + 1, i2 = i0 + vpr, i3 = i2 + 1;
+    float h0 = tv.v[i0 * 8 + 1], h1 = tv.v[i1 * 8 + 1], h2 = tv.v[i2 * 8 + 1], h3 = tv.v[i3 * 8 + 1];
+    vec3 n0 = vec3(tv.v[i0 * 8 + 3], tv.v[i0 * 8 + 4], tv.v[i0 * 8 + 5]);
+    vec3 n1 = vec3(tv.v[i1 * 8 + 3], tv.v[i1 * 8 + 4], tv.v[i1 * 8 + 5]);
+    vec3 n2 = vec3(tv.v[i2 * 8 + 3], tv.v[i2 * 8 + 4], tv.v[i2 * 8 + 5]);
+    vec3 n3 = vec3(tv.v[i3 * 8 + 3], tv.v[i3 * 8 + 4], tv.v[i3 * 8 + 5]);
+    if (f.y > f.x) { // trojkat i0, i2, i3
+        height = h0 + (h3 - h2) * f.x + (h2 - h0) * f.y;
+        normal = n0 + (n3 - n2) * f.x + (n2 - n0) * f.y;
+    } else { // trojkat i0, i3, i1
+        height = h0 + (h1 - h0) * f.x + (h3 - h1) * f.y;
+        normal = n0 + (n1 - n0) * f.x + (n3 - n1) * f.y;
+    }
+    normal = normalize(normal);
+}
+
+bool visible(vec3 root, float height) {
+    vec4 a = pc.viewProj * vec4(root, 1.0);
+    vec4 b = pc.viewProj * vec4(root + vec3(0.0, height, 0.0), 1.0);
+    float ma = abs(a.w) * 0.05 + height, mb = abs(b.w) * 0.05 + height; // zapas na szerokosc i wygiecie
+    if (a.w < -height && b.w < -height) return false; // za kamera
+    if (a.x < -a.w - ma && b.x < -b.w - mb) return false;
+    if (a.x > a.w + ma && b.x > b.w + mb) return false;
+    if (a.y < -a.w - ma && b.y < -b.w - mb) return false;
+    if (a.y > a.w + ma && b.y > b.w + mb) return false;
+    return true;
+}
+
+void main() {
+    uint tileIndex = gl_WorkGroupID.y;
+    if (tileIndex >= uint(pc.camera.w)) return;
+    Tile t = Tiles(pc.tilesAddr).tiles[tileIndex];
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= t.blades * t.blades) return;
+
+    int stride = int(t.world.z);
+    ivec2 cell = ivec2(id % t.blades, id / t.blades) * stride; // indeks w gestej siatce kafelka
+
+    // Losowosc stala w swiecie (naroznik kafelka modulo okres + komorka).
+    uvec2 tw = uvec2(ivec2(floor(t.world.xy + 0.5)));
+    uint seed = pcg(tw.x * 73856093u ^ pcg(tw.y * 19349663u ^ pcg(uint(cell.x) * 83492791u ^ uint(cell.y))));
+    float spacing = t.offset.w;
+    // Ranga: co 4. zdzblo (w obu osiach) rosnie najdalej, co 2. do 55% zasiegu, pozostale do 30%.
+    int rank = (cell.x % 4 == 0 && cell.y % 4 == 0) ? 2 : ((cell.x % 2 == 0 && cell.y % 2 == 0) ? 1 : 0);
+    // Rozrzut wg rangi (zdzbla rzadkiej siatki tez nie stoja w rzedach); w obrebie kafelka.
+    float spread = float(1 << rank);
+    vec2 jitter = (vec2(rnd(seed), rnd(seed)) - 0.5) * spread * 0.95;
+    vec2 inTile = clamp((vec2(cell) + 0.5 + jitter) * spacing, vec2(0.0), vec2(t.offset.w * float(t.blades * uint(stride))));
+    vec2 tile = t.world.xy + inTile;
+
+    float groundY;
+    vec3 groundN;
+    ground(t, t.chunk.xy + inTile, groundY, groundN);
+    if (groundY < 0.5) return;
+    vec3 root = t.offset.xyz + vec3(inTile.x, groundY, inTile.y);
+
+    float maxDist = pc.params.x * (rank == 2 ? 1.0 : (rank == 1 ? 0.55 : 0.3));
+    float dist = length(root - pc.camera.xyz);
+    float grow = 1.0 - smoothstep(maxDist * 0.7, maxDist, dist);
+    if (grow <= 0.02) return;
+
+    float mask = terrainGrassMask(tile, groundY, 1.0 - groundN.y);
+    float pick = rnd(seed);
+    if (pick >= mask) return;
+
+    float r = rnd(seed);
+    float height = pc.params.y * mix(0.55, 1.35, r * r) * grow * mix(0.5, 1.0, smoothstep(0.0, 0.4, mask - pick));
+    if (height < 0.02 || !visible(root, height * 1.2)) return;
+    // Dalekie zdzbla grubsze (rzadsze, a pokrywaja tyle samo).
+    float width = mix(0.035, 0.06, rnd(seed)) * mix(1.0, 3.2, smoothstep(0.0, pc.params.x, dist));
+    float angle = rnd(seed) * 6.2831853;
+
+    uint lod = dist < pc.lodDistances.x ? 0u : (dist < pc.lodDistances.y ? 1u : 2u);
+    Draws d = Draws(pc.drawsAddr);
+    uint slot = atomicAdd(d.draws[lod].instanceCount, 1u);
+    uint capacity = uint(pc.params.z);
+    if (slot >= capacity) {
+        atomicAdd(d.draws[lod].instanceCount, 0xFFFFFFFFu); // pelny - licznik wraca do pojemnosci
+        return;
+    }
+    Blades(pc.bladesAddr).blades[lod * capacity + slot] =
+        Blade(vec4(root, height), vec4(groundN, width), vec4(tile, angle, r));
+}

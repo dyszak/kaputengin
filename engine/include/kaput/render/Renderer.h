@@ -164,6 +164,10 @@ public:
 
     // Tworzy bufor w pamieci GPU i kolejkuje kopie danych (wykona sie na poczatku najblizszej klatki).
     GpuBuffer createBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage);
+    // Bufor w pamieci GPU bez danych poczatkowych (zapisywany przez GPU, np. compute).
+    GpuBuffer createDeviceBuffer(VkDeviceSize size, VkBufferUsageFlags usage);
+    // Adres bufora dla shaderow (GL_EXT_buffer_reference); bufor z VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT.
+    [[nodiscard]] VkDeviceAddress bufferAddress(const GpuBuffer& buffer) const;
     // Bufor stale zmapowany w pamieci widocznej dla CPU (np. uniformy zmieniane co klatke - po jednym
     // na klatke w locie). *mapped dostaje wskaznik do zapisu.
     GpuBuffer createMappedBuffer(VkDeviceSize size, VkBufferUsageFlags usage, void** mapped);

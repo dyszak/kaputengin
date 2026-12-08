@@ -102,7 +102,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   i **Zasięg cieni**, **Zachmurzenie** (0 = bezchmurnie, 1 = pochmurno; chmury rzucają cienie) i **Wiatr chmur**.
   Niebo, słońce, chmury i wieczorne barwy liczą się z tych ustawień.
 - **Terrain**: **Woda** (morze na wysokości 0: fale, załamanie światła, przejrzystość zależna od głębokości, piana
-  przy brzegu, odbicia), **Kolor wody** (kolor głębi), **Mętność wody** (0 = krystalicznie czysta), **Stan morza** (0 = gładka tafla, 1 = sztorm z białymi grzywami). Tekstury terenu:
+  przy brzegu, odbicia), **Kolor wody** (kolor głębi), **Mętność wody** (0 = krystalicznie czysta), **Stan morza** (0 = gładka tafla, 1 = sztorm z białymi grzywami), **Trawa** (źdźbła na łąkach – nie
+  na plaży, skałach i śniegu), **Wysokość trawy** i **Wiatr** (kołysanie trawy). Tekstury terenu:
   `assets/textures/terrain/{grass,rock,sand,snow}.png` (podmień pliki – hot reload; brak pliku = kolor jednolity).
 - **Lighting → Ekspozycja i efekty**: automatyczna ekspozycja, ekspozycja (EV), bloom (poświata jasnych miejsc),
   kontrast, nasycenie, temperatura barwowa, winieta. Zapisywane w scenie.
@@ -113,7 +114,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
 - **Widok → Grafika**: jakość **Niska / Średnia / Wysoka / Epicka** (MSAA, rozdzielczość renderowania, mapa cieni,
   zasięg cieni, bloom, limit świateł, odbicia SSR, TAA, SSAO; MSAA tylko na Epickiej – niżej krawędzie wygładza TAA)
   oraz osobno MSAA, rozdzielczość renderowania (50–200%), mapa cieni, bloom, **Odbicia na wodzie (SSR)**,
-  **Wygładzanie czasowe (TAA)**, **Cienie otoczenia (SSAO)** i **Chmury** (płaskie / niska / wysoka / epicka) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
+  **Wygładzanie czasowe (TAA)**, **Cienie otoczenia (SSAO)**, **Chmury** (płaskie / niska / wysoka / epicka) i
+  **Trawa** (wyłączona / 45 m / 70 m / 110 m – zasięg i gęstość; na Niskiej bez trawy) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
 
 ## Materiały (własne shadery)
 

@@ -100,6 +100,9 @@ kaput_compile_shaders(kaput
     shaders/ssao_blur.frag
     shaders/ssao_apply.frag
     shaders/taa.frag
+    shaders/grass.vert
+    shaders/grass.frag
+    shaders/grass_cull.comp
 )
 
 # Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.

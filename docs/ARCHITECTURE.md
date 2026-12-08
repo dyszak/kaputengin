@@ -50,6 +50,18 @@ Renderer::endFrame                    submit + present
   przy MSAA obraz wielopróbkowy rozwiązywany do HDR; w środku `beginTransparentPass`: kopia sceny + SSAO) →
   `beginOverlayPass` (najpierw TAA i postprocess, potem przebieg
   swapchaina: kompozycja + UI, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam.
+- **Trawa** (`TerrainRenderer::prepareGrass` / `renderGrass`, `grass_cull.comp`, `grass.vert/frag`, wspólny kod
+  terenu w `shaders/common/terrain.glsl`): kafelki 16 × 16 m w zasięgu `GraphicsSettings::grassDistance` (CPU
+  odrzuca kafelki poza kadrem i poza zakresem wysokości łąki – min/max wysokości kafelków liczone przy wczytaniu
+  chunka). Przed cieniami compute sprawdza każde możliwe źdźbło gęstej siatki (`grassDensity` na m², losowe
+  przesunięcie stałe w świecie): wysokość i normalna gruntu czytane wprost z bufora wierzchołków chunka przez
+  **buffer device address** (te same trójkąty co siatka terenu), maska łąki jak warstwy terenu, zasięg wg „rangi”
+  (co 4. źdźbło do końca zasięgu, co 2. do 55%, reszta do 30% – znikające maleją płynnie), widoczność w kadrze;
+  przechodzące trafiają do bufora źdźbeł w jednym z 3 poziomów (3/2/1 segment) z licznikiem w `VkDrawIndirectCommand`.
+  W przebiegu sceny trzy `vkCmdDrawIndirect` (instancja = źdźbło): kształt, wygięcie i wiatr (`TerrainSettings::wind`)
+  w `grass.vert`, kolor z tekstury trawy terenu, prześwit pod słońce, daleko kolor przechodzi w kolor ziemi.
+  Trawa nie rzuca jeszcze cieni (tylko je przyjmuje). Bufory: `Renderer::createDeviceBuffer`, adresy przez
+  `Renderer::bufferAddress` (urządzenie ma włączone `bufferDeviceAddress`).
 - **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
   z mapy „pogody” (szum 2D, próg wg `LightingSettings::cloudCover`) i szumu 3D (erozja), raymarching w `sky.frag`
   (`GraphicsSettings::cloudSteps`: 0 = płaska warstwa, 16/32/64; więcej kroków przy horyzoncie), światło: słońce
@@ -100,7 +112,7 @@ Renderery wysokiego poziomu:
 
 | Klasa | Rola |
 |---|---|
-| `TerrainRenderer` | bufory chunków, frustum culling, teren z warstwami tekstur (splatting), teren do mapy cieni |
+| `TerrainRenderer` | bufory chunków, frustum culling, teren z warstwami tekstur (splatting), teren do mapy cieni, trawa (GPU-driven, niżej) |
 | `MeshRenderer` | jedna siatka na prymityw (współdzielona), materiały (kompilacja w tle, pipeline'y, UBO parametrów); klatka: `prepare` → `renderShadow` → `renderOpaque` → `renderTransparent` (+ obrys zaznaczenia) |
 | `EnvironmentRenderer` | niebo (trójkąt na cały ekran na głębokości 0) i woda morska: pierścienie LOD (clipmapa, instancje) przypięte do siatki świata z płynnym przejściem między poziomami (nic nie przeskakuje przy ruchu kamery), 32 fale Gerstnera (`shaders/common/ocean.glsl`) – duże w wierzchołkach, wszystkie w pikselu (normalne, jakobian → białe grzywy, drobne fale przechodzą w szorstkość), stan morza `waterWaves`, refrakcja i pochłanianie światła wg głębokości (kopia sceny), piana przy brzegu i na grzbietach, odbicia SSR + niebo, odblaski słońca i lamp |
 | `TextureCache` | obrazy z plików (wspólne dla materiałów i terenu), wczytywanie w tle, hot reload |

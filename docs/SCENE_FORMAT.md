@@ -48,6 +48,9 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `terrain.waterColor` | vec3 | kolor głębokiej wody |
 | `terrain.waterOpacity` | float | mętność wody 0–1 (0 = krystalicznie czysta; im wyżej, tym szybciej głębia przechodzi w `waterColor`) |
 | `terrain.waterWaves` | float | stan morza 0–1 (0 = gładko, 0.35 = domyślnie, 1 = sztorm: fale do kilku metrów, białe grzywy) |
+| `terrain.grass` | bool | trawa na łąkach (domyślnie `true`; zasięg i gęstość to ustawienia grafiki komputera) |
+| `terrain.grassHeight` | float | średnia wysokość źdźbła w m (domyślnie 0.5) |
+| `terrain.wind` | float | wiatr w trawie 0–1 (0 = cisza, 0.4 = domyślnie, 1 = wichura) |
 | `terrain.seed` | uint32 | ziarno generatora – ten sam seed = ten sam świat |
 | `terrain.viewDistance` | int | zasięg streamingu w chunkach (256 m) |
 | `camera` | – | ostatni widok kamery edytora |

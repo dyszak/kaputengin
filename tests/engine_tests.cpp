@@ -1167,15 +1167,20 @@ void graphics() {
     s.settings().terrain.waterColor = {0.1f, 0.2f, 0.3f};
     s.settings().terrain.waterOpacity = 0.5f;
     s.settings().terrain.waterWaves = 0.8f;
+    s.settings().terrain.grass = false;
+    s.settings().terrain.grassHeight = 0.9f;
+    s.settings().terrain.wind = 0.7f;
     scene::Scene loaded;
     CHECK(scene::SceneSerializer::fromJson(loaded, scene::SceneSerializer::toJson(s)));
     CHECK(!loaded.settings().lighting.shadows && loaded.settings().lighting.shadowDistance == 123.0f);
     CHECK(!loaded.settings().terrain.water && loaded.settings().terrain.waterOpacity == 0.5f);
     CHECK(loaded.settings().terrain.waterWaves == 0.8f);
+    CHECK(!loaded.settings().terrain.grass && loaded.settings().terrain.grassHeight == 0.9f &&
+          loaded.settings().terrain.wind == 0.7f);
     CHECK(loaded.settings().terrain.waterColor == glm::vec3(0.1f, 0.2f, 0.3f));
     scene::Scene defaults; // stary plik bez nowych pol = wartosci domyslne
     CHECK(scene::SceneSerializer::fromJson(defaults, R"({"format":"kaputengin.scene","version":1,"lighting":{},"terrain":{}})"));
-    CHECK(defaults.settings().lighting.shadows && defaults.settings().terrain.water);
+    CHECK(defaults.settings().lighting.shadows && defaults.settings().terrain.water && defaults.settings().terrain.grass);
 
     // PBR i funkcje oswietlenia w shaderach uzytkownika.
     const shader::CompiledSurface pbr = shader::compileSurfaceShader(
@@ -1329,6 +1334,9 @@ void surfaceEffects() {
     GraphicsSettings manySamples;
     manySamples.ssaoSamples = 1000;
     CHECK(sanitized(manySamples).ssaoSamples == 16);
+    // Trawa: brak na niskiej, dalej na epickiej.
+    CHECK(graphicsPreset(GraphicsQuality::Low).grassDistance == 0.0f);
+    CHECK(graphicsPreset(GraphicsQuality::High).grassDistance < graphicsPreset(GraphicsQuality::Epic).grassDistance);
 }
 
 int main() {

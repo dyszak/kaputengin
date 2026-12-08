@@ -46,6 +46,9 @@ struct TerrainSettings {
     glm::vec3 waterColor{0.05f, 0.20f, 0.28f};
     float waterOpacity = 0.8f;
     float waterWaves = 0.35f; // stan morza: 0 = gladko, 1 = sztorm (wysokie fale, biale grzywy)
+    bool grass = true;          // trawa na terenie (gestosc i zasieg: ustawienia grafiki)
+    float grassHeight = 0.5f;   // srednia wysokosc zdzbla (m)
+    float wind = 0.4f;          // wiatr w trawie: 0 = cisza, 1 = wichura
 };
 
 // Fizyka sceny (w Eksploratorze: "Physics").

@@ -24,6 +24,8 @@ struct GraphicsSettings {
     bool taa = true;                    // wygladzanie czasowe (TAA): krawedzie, migotanie, szum chmur i AO
     bool ssao = true;                   // przyslanianie otoczenia (SSAO): cienie w zakamarkach i przy styku obiektow
     int ssaoSamples = 12;               // probki SSAO na piksel
+    float grassDistance = 70.0f;        // zasieg trawy (m), 0 = bez trawy
+    float grassDensity = 45.0f;         // zdzbel na m^2 blisko kamery
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };
@@ -43,16 +45,16 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
     s.quality = q;
     switch (q) {
     case GraphicsQuality::Low:
-        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0, false, false, 8};
+        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0, false, false, 8, 0.0f, 20.0f};
         break;
     case GraphicsQuality::Medium:
-        s = {q, 1, 1.0f, 1024, 0.75f, true, 128, false, 16, true, false, 8};
+        s = {q, 1, 1.0f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f};
         break;
     case GraphicsQuality::High:
-        s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12};
+        s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12, 70.0f, 45.0f};
         break;
     case GraphicsQuality::Epic:
-        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16};
+        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16, 110.0f, 70.0f};
         break;
     default:
         break;
@@ -69,6 +71,8 @@ inline GraphicsSettings sanitized(GraphicsSettings s) {
     s.maxLights = std::clamp(s.maxLights, 0, 4096);
     s.cloudSteps = std::clamp(s.cloudSteps, 0, 128);
     s.ssaoSamples = std::clamp(s.ssaoSamples, 1, 16);
+    s.grassDistance = std::clamp(s.grassDistance, 0.0f, 300.0f);
+    s.grassDensity = std::clamp(s.grassDensity, 1.0f, 200.0f);
     return s;
 }
 

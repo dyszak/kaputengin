@@ -38,6 +38,8 @@
       terenie i wodzie, chmury w odbiciach wody; zachmurzenie i wiatr w Lighting, jakość chmur w Widok → Grafika
 - [x] TAA (jitter Haltona, przerzutowanie historii, przycinanie wariancją) i SSAO (z głębi, rozmycie z zachowaniem
       krawędzi); presety: TAA od Średniej, SSAO od Wysokiej, MSAA tylko na Epickiej
+- [x] Trawa GPU-driven: compute wybiera źdźbła (maska łąki, zasięg wg rangi, kadr), rysowanie pośrednie w 3 LOD,
+      wiatr, kolor z tekstury terenu; wysokość/wiatr w Terrain, zasięg/gęstość w Widok → Grafika
 - [x] Fizyka Jolt (double precision): `Anchored`/`CanCollide`, kolizje terenu per chunk, kontakty, prędkość,
       impulsy, raycast; postać gracza (WASD, skok, kamera z trzeciej osoby) w trybie Graj, tryb Uruchom bez postaci
 
@@ -48,7 +50,7 @@
 3. **Grafika, dalej** – GTAO / AO z normalnych G-bufora, upscaling TAA przy `renderScale` < 1, wektory ruchu
    obiektów (TAA dla poruszających się Partów), oświetlenie z mapy środowiska
    (IBL, odbicia poza ekranem), cienie lamp, mgła wolumetryczna, chmury w niższej rozdzielczości z akumulacją w czasie (taniej, ostrzej), woda pod powierzchnią (widok spod wody), ocean FFT (widmo fal na GPU, łamiące się fale, bryzgi z cząsteczek), fale słabnące na płyciźnie,
-   roślinność na terenie; później GI. Każda technika z przełącznikiem w `GraphicsSettings`.
+   roślinność dalej (cienie trawy, drzewa i krzewy z LOD/impostorami, ugniatanie trawy przez gracza i Party); później GI. Każda technika z przełącznikiem w `GraphicsSettings`.
 4. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
    materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.
 5. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.

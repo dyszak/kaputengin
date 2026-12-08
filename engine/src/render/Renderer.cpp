@@ -1097,6 +1097,21 @@ GpuBuffer Renderer::createBuffer(const void* data, VkDeviceSize size, VkBufferUs
     return result;
 }
 
+GpuBuffer Renderer::createDeviceBuffer(VkDeviceSize size, VkBufferUsageFlags usage) {
+    GpuBuffer result;
+    result.size = size;
+    const VkBufferCreateInfo info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage};
+    VmaAllocationCreateInfo alloc{};
+    alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    KAPUT_VK_CHECK(vmaCreateBuffer(m_context->allocator(), &info, &alloc, &result.buffer, &result.allocation, nullptr));
+    return result;
+}
+
+VkDeviceAddress Renderer::bufferAddress(const GpuBuffer& buffer) const {
+    const VkBufferDeviceAddressInfo info{.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer.buffer};
+    return vkGetBufferDeviceAddress(m_context->device(), &info);
+}
+
 GpuBuffer Renderer::createMappedBuffer(VkDeviceSize size, VkBufferUsageFlags usage, void** mapped) {
     GpuBuffer result;
     result.size = size;
@@ -1245,8 +1260,11 @@ void Renderer::recordUploads(VkCommandBuffer cmd) {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
         .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
         .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT,
-        .dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT,
+        // Takze odczyt przez adres w shaderach (np. trawa czyta wierzcholki terenu w compute).
+        .dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
+                        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        .dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+                         VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
     };
     const VkDependencyInfo dependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
                                       .memoryBarrierCount = 1,

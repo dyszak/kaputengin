@@ -153,6 +153,24 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 ImGui::EndMenu();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Jakość chmur wolumetrycznych (liczba kroków na piksel nieba).");
+            if (ImGui::BeginMenu("Trawa")) {
+                struct Level {
+                    float distance, density;
+                    const char* label;
+                };
+                const Level levels[] = {{0.0f, 20.0f, "Wyłączona"}, {45.0f, 30.0f, "Niska (45 m)"},
+                                        {70.0f, 45.0f, "Wysoka (70 m)"}, {110.0f, 70.0f, "Epicka (110 m)"}};
+                for (const Level& l : levels) {
+                    const bool current = g.grassDistance == l.distance && (l.distance == 0.0f || g.grassDensity == l.density);
+                    if (ImGui::MenuItem(l.label, nullptr, current)) {
+                        custom.grassDistance = l.distance;
+                        custom.grassDensity = l.density;
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Zasięg i gęstość źdźbeł trawy. Trawę w scenie włącza Terrain → Trawa.");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;
