@@ -26,6 +26,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 cloudOrigin;       // xyz = przesuniecie: pozycja renderowania -> wspolrzedne chmur (wiatr), w = sila cieni chmur
     mat4 prevViewProj;      // viewProj poprzedniej klatki (bez jittera TAA) w biezacej przestrzeni renderowania
     vec4 taaParams;         // xy = przesuniecie subpikselowe TAA tej klatki (NDC), z = TAA wlaczone, w = numer klatki % 1024
+    vec4 envParams;         // x = oswietlenie z otoczenia (IBL) dostepne, y = liczba mipow odbic
 } frame;
 
 // Mapa cieni slonca (warstwa = kaskada). Uzywaj przez shadowFactor().
@@ -45,6 +46,12 @@ layout(std430, set = 0, binding = 4) readonly buffer KaputLightIndexBuffer { uin
 // i glebia reverse-Z. Uzywaj przez sceneColor / sceneDepth / scenePosition (w nieprzezroczystych: poprzednia klatka).
 layout(set = 0, binding = 5) uniform sampler2D kaputSceneColor;
 layout(set = 0, binding = 6) uniform sampler2D kaputSceneDepth;
+
+// Oswietlenie z otoczenia (IBL, SkyProbe): niebo z chmurami i ziemia widziane z kamery. Odbicia przefiltrowane
+// wg chropowatosci (mip = roughness * (mipy - 1)) i swiatlo rozproszone (srednie wazone cosinusem). Liniowe.
+// Uzywaj przez environment / environmentDiffuse (dzialaja tez bez IBL - wtedy przyblizenie z gradientu nieba).
+layout(set = 0, binding = 7) uniform samplerCube kaputEnvSpecular;
+layout(set = 0, binding = 8) uniform samplerCube kaputEnvIrradiance;
 
 const float KAPUT_PI = 3.14159265;
 
@@ -78,6 +85,34 @@ vec3 kaputSky(vec3 dir, float sunDisk) {
     return c;
 }
 vec3 skyColor(vec3 dir) { return kaputSky(dir, 1.0); }
+
+// --- Oswietlenie z otoczenia (IBL) ---
+bool environmentAvailable() { return frame.envParams.x > 0.5; }
+// Swiatlo otoczenia przychodzace z kierunku dir, rozmyte jak w odbiciu od powierzchni o chropowatosci roughness
+// (0 = lustro). Liniowe. Bez IBL: gradient nieba (bez chmur).
+vec3 kaputEnvironment(vec3 dir, float roughness) {
+    if (environmentAvailable())
+        return textureLod(kaputEnvSpecular, dir, clamp(roughness, 0.0, 1.0) * (frame.envParams.y - 1.0)).rgb;
+    return toLinear(kaputSky(dir, 0.0));
+}
+// Srednie swiatlo otoczenia padajace na powierzchnie o normalnej n (niebo + odbite od ziemi). Liniowe.
+vec3 kaputEnvDiffuse(vec3 n) {
+    if (environmentAvailable()) return textureLod(kaputEnvIrradiance, n, 0.0).rgb;
+    vec3 sky = toLinear(frame.skyFog.rgb);
+    return sky * mix(0.45, 1.0, normalize(n).y * 0.5 + 0.5);
+}
+// To samo w kolorach "jak na ekranie" (gamma) - dla shaderow uzytkownika.
+vec3 environment(vec3 dir, float roughness) { return toGamma(kaputEnvironment(dir, roughness)); }
+vec3 environmentDiffuse(vec3 n) { return toGamma(kaputEnvDiffuse(n)); }
+// Czesc odbicia otoczenia (split-sum, przyblizenie analityczne Karisa): f0 * A + B.
+vec3 kaputEnvBrdf(vec3 f0, float roughness, float ndv) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+    vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
 
 // --- Chmury (wolumetryczne) ---
 // Warstwa chmur kaputCloudBottom..kaputCloudTop (m nad poziomem morza). Szum okresowy w xz (okres 1024 km),
@@ -346,15 +381,27 @@ vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float meta
     vec3 sunLight = toLinear(sunColor()) * (1.0 - ambient) * shadow;
 
     vec3 sky = toLinear(frame.skyFog.rgb);
-    vec3 skyTint = clamp(sky / max(dot(sky, vec3(0.2126, 0.7152, 0.0722)), 0.05), 0.4, 1.6);
-    vec3 ambientLight = ambient * mix(vec3(0.75, 0.72, 0.68), skyTint, n.y * 0.5 + 0.5);
-    vec3 fEnv = f0 + (max(vec3(1.0 - r), f0) - f0) * pow(1.0 - ndv, 5.0);
-    // Odbicie otoczenia: gladkie - niebo w kierunku odbicia, chropowate - usrednione swiatlo nieba.
-    vec3 reflected = toLinear(kaputSky(reflect(-v, n), 1.0 - r));
-    vec3 diffuseSky = sky * mix(0.55, 1.0, n.y * 0.5 + 0.5);
-    vec3 envSpec = mix(reflected, diffuseSky, r * r) * fEnv * mix(0.6, 1.0, shadow);
-
-    vec3 kdEnv = (1.0 - fEnv) * (1.0 - m);
+    vec3 ambientLight;
+    vec3 envSpec;
+    vec3 kdEnv;
+    if (environmentAvailable()) {
+        // IBL: swiatlo otoczenia z nieba i chmur (kolor, kierunek, ziemia ponizej), skalowane tak, by
+        // "Swiatlo otoczenia" ze sceny dalej decydowalo o jasnosci cieni.
+        float skyLum = max(dot(sky, vec3(0.2126, 0.7152, 0.0722)), 0.05);
+        ambientLight = kaputEnvDiffuse(n) * (ambient / skyLum);
+        vec3 brdf = kaputEnvBrdf(f0, r, ndv);
+        envSpec = kaputEnvironment(reflect(-v, n), r) * brdf * mix(0.6, 1.0, shadow);
+        kdEnv = (1.0 - brdf) * (1.0 - m);
+    } else {
+        vec3 skyTint = clamp(sky / max(dot(sky, vec3(0.2126, 0.7152, 0.0722)), 0.05), 0.4, 1.6);
+        ambientLight = ambient * mix(vec3(0.75, 0.72, 0.68), skyTint, n.y * 0.5 + 0.5);
+        vec3 fEnv = f0 + (max(vec3(1.0 - r), f0) - f0) * pow(1.0 - ndv, 5.0);
+        // Odbicie otoczenia: gladkie - niebo w kierunku odbicia, chropowate - usrednione swiatlo nieba.
+        vec3 reflected = toLinear(kaputSky(reflect(-v, n), 1.0 - r));
+        vec3 diffuseSky = sky * mix(0.55, 1.0, n.y * 0.5 + 0.5);
+        envSpec = mix(reflected, diffuseSky, r * r) * fEnv * mix(0.6, 1.0, shadow);
+        kdEnv = (1.0 - fEnv) * (1.0 - m);
+    }
     vec3 color = kdEnv * base * ambientLight + kaputBrdf(n, v, l, base, r, m, f0) * sunLight + envSpec +
                  kaputPointLights(renderPos, n, v, base, r, m, f0);
     return toGamma(color);

@@ -114,7 +114,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
 - **Widok → Grafika**: jakość **Niska / Średnia / Wysoka / Epicka** (MSAA, rozdzielczość renderowania, mapa cieni,
   zasięg cieni, bloom, limit świateł, odbicia SSR, TAA, SSAO; MSAA tylko na Epickiej – niżej krawędzie wygładza TAA)
   oraz osobno MSAA, rozdzielczość renderowania (50–200%), mapa cieni, bloom, **Odbicia na wodzie (SSR)**,
-  **Wygładzanie czasowe (TAA)**, **Cienie otoczenia (SSAO)**, **Chmury** (płaskie / niska / wysoka / epicka) i
+  **Wygładzanie czasowe (TAA)**, **Cienie otoczenia (SSAO)**, **Oświetlenie z otoczenia (IBL)** (światło i odbicia
+  z nieba z chmurami), **Chmury** (płaskie / niska / wysoka / epicka) i
   **Trawa** (wyłączona / 45 m / 70 m / 110 m – zasięg i gęstość; na Niskiej bez trawy) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
 
 ## Materiały (własne shadery)

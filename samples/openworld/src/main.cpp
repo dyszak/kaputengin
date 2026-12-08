@@ -14,6 +14,7 @@
 //            --clouds 0..1  (zachmurzenie)
 //            --wind 0..1  (wiatr w trawie)
 //            --grass <m>  (zasieg trawy, 0 = bez trawy)
+//            --ibl 0|1  (oswietlenie z otoczenia)
 
 #include <kaput/Engine.h>
 #include <kaput/camera/FlyCamera.h>
@@ -132,6 +133,7 @@ int main(int argc, char** argv) {
         }
         for (int i = 1; i + 1 < argc; ++i)
             if (!std::strcmp(argv[i], "--grass")) config.graphics.grassDistance = static_cast<float>(std::atof(argv[i + 1]));
+            else if (!std::strcmp(argv[i], "--ibl")) config.graphics.environmentLighting = std::atoi(argv[i + 1]) != 0;
         Engine engine(config);
         OpenWorldSample app;
         for (int i = 1; i + 5 < argc; ++i) {

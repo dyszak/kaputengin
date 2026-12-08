@@ -1296,6 +1296,11 @@ void lights() {
         "void surface(inout Surface s) { s.emissive = vec3(4.0, 1.0, 0.2); }\n"
         "vec3 extra(Surface s) { return kaputPointLights(s.position, s.normal, s.viewDir, s.albedo, 0.5, 0.0, vec3(0.04)); }\n");
     CHECK(lit.ok());
+    // Oswietlenie z otoczenia (IBL) w shaderach uzytkownika.
+    const shader::CompiledSurface env = shader::compileSurfaceShader(
+        "void surface(inout Surface s) { s.emissive = environment(reflect(-s.viewDir, s.normal), 0.3) * 0.1"
+        " + environmentDiffuse(s.normal) * (environmentAvailable() ? 0.0 : 0.1); }\n");
+    CHECK(env.ok());
 }
 
 // Woda, szklo, mapy normalnych: kopia sceny i normalne bez tangentow w shaderach uzytkownika.
@@ -1334,6 +1339,8 @@ void surfaceEffects() {
     GraphicsSettings manySamples;
     manySamples.ssaoSamples = 1000;
     CHECK(sanitized(manySamples).ssaoSamples == 16);
+    // IBL: bez na niskiej, od sredniej.
+    CHECK(!graphicsPreset(GraphicsQuality::Low).environmentLighting && graphicsPreset(GraphicsQuality::Medium).environmentLighting);
     // Trawa: brak na niskiej, dalej na epickiej.
     CHECK(graphicsPreset(GraphicsQuality::Low).grassDistance == 0.0f);
     CHECK(graphicsPreset(GraphicsQuality::High).grassDistance < graphicsPreset(GraphicsQuality::Epic).grassDistance);

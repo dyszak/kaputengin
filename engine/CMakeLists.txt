@@ -70,6 +70,7 @@ add_library(kaput STATIC
     src/render/EnvironmentRenderer.cpp
     src/render/PostProcess.cpp
     src/render/ScreenEffects.cpp
+    src/render/SkyProbe.cpp
     src/render/SceneRenderer.cpp
     src/camera/FlyCamera.cpp
     src/ui/ImGuiLayer.cpp
@@ -103,6 +104,8 @@ kaput_compile_shaders(kaput
     shaders/grass.vert
     shaders/grass.frag
     shaders/grass_cull.comp
+    shaders/env_capture.comp
+    shaders/env_filter.comp
 )
 
 # Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.

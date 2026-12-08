@@ -46,9 +46,9 @@
 ## Następne kroki (w kolejności)
 
 1. **Grafika** (priorytet; realizujemy po kolei, każda technika z przełącznikiem/presetem w `GraphicsSettings`):
-   - [ ] 1.1 **Oświetlenie z otoczenia (IBL)** – mapa nieba (cubemap) aktualizowana przy zmianie słońca/chmur,
-     irradiancja (światło rozproszone z nieba) i przefiltrowane odbicia dla PBR; odbicia poza ekranem (zamiast
-     samego koloru nieba, gdy SSR nic nie trafi).
+   - [x] 1.1 **Oświetlenie z otoczenia (IBL)** – niebo z chmurami w cubemapie (jedna ściana na klatkę),
+     światło rozproszone i przefiltrowane odbicia GGX w `shade()`, woda odbija chmury wolumetryczne (gdy SSR nic nie
+     trafi); `environment` / `environmentDiffuse` dla shaderów użytkownika. Dalej: lokalne sondy odbić (wnętrza).
    - [ ] 1.2 **Wektory ruchu i TAA dalej** – wektory ruchu obiektów (TAA bez smużenia przy ruchomych Partach
      i trawie na wietrze), upscaling TAA przy `renderScale` < 1 (szybciej przy tej samej jakości).
    - [ ] 1.3 **Trawa dalej** – cienie trawy (bliska kaskada), uginanie trawy przez gracza i Party, kwiaty/odmiany

@@ -73,6 +73,8 @@ Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) 
     createFrames();
     m_post = std::make_unique<PostProcess>(*this, kSceneColorFormat, m_swapchain->format());
     m_effects = std::make_unique<ScreenEffects>(*this);
+    m_skyProbe = std::make_unique<SkyProbe>(*this);
+    writeEnvironmentDescriptors();
     createSwapchainResources();
     createShadowMap(m_graphics.shadowMapSize);
 
@@ -108,6 +110,7 @@ Renderer::~Renderer() {
 
     destroySwapchainResources();
     m_effects.reset();
+    m_skyProbe.reset();
     m_post.reset();
     for (auto& f : m_frames) {
         vkDestroySemaphore(dev, f.imageAvailable, nullptr);
@@ -130,45 +133,57 @@ void Renderer::createFrames() {
     // Binding 1: mapa cieni (sampler2DArrayShadow), zapisywana w createShadowMap.
     // Binding 2-4: swiatla, klastry (offset, liczba) i listy indeksow swiatel (storage buffers).
     // Binding 5-6: kopia koloru i glebi sceny (beginTransparentPass), zapisywane w createSwapchainResources.
+    // Binding 7-8: oswietlenie z otoczenia (SkyProbe: odbicia, swiatlo rozproszone).
+    // Wszystkie widoczne tez w compute (np. niebo do SkyProbe).
+    constexpr VkShaderStageFlags kFrameStages =
+        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     const VkDescriptorSetLayoutBinding bindings[] = {
         {.binding = 0,
          .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
          .descriptorCount = 1,
-         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT},
+         .stageFlags = kFrameStages},
         {.binding = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
          .descriptorCount = 1,
-         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+         .stageFlags = kFrameStages},
         {.binding = 2,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
          .descriptorCount = 1,
-         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+         .stageFlags = kFrameStages},
         {.binding = 3,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
          .descriptorCount = 1,
-         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+         .stageFlags = kFrameStages},
         {.binding = 4,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
          .descriptorCount = 1,
-         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+         .stageFlags = kFrameStages},
         {.binding = 5,
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
          .descriptorCount = 1,
-         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+         .stageFlags = kFrameStages},
         {.binding = 6,
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
          .descriptorCount = 1,
-         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+         .stageFlags = kFrameStages},
+        {.binding = 7,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .descriptorCount = 1,
+         .stageFlags = kFrameStages},
+        {.binding = 8,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .descriptorCount = 1,
+         .stageFlags = kFrameStages},
     };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 7,
+        .bindingCount = 9,
         .pBindings = bindings,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &layoutInfo, nullptr, &m_frameSetLayout));
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * 3},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * 5},
                                               {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight * 3}};
     const VkDescriptorPoolCreateInfo descPoolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -665,6 +680,7 @@ FrameContext* Renderer::beginFrame() {
     m_mainDone = false;
     m_transparentDone = false;
     m_uniformsSet = false;
+    m_envUpdated = false;
     // TAA: przesuniecie subpikselowe tej klatki (NDC) - SceneRenderer dokleja je do macierzy kamery.
     if (m_graphics.taa) {
         const glm::vec2 j = ScreenEffects::jitter(m_frameNumber);
@@ -680,6 +696,7 @@ FrameContext* Renderer::beginFrame() {
 void Renderer::beginShadowPass(std::uint32_t cascade) {
     if (!m_inFrame || m_mainDone || m_pass != Pass::None || cascade >= kShadowCascades)
         throw std::logic_error("Renderer::beginShadowPass: zla kolejnosc przebiegow");
+    updateEnvironment();
     VkCommandBuffer cmd = m_current.cmd;
     const VkPipelineStageFlags2 depthStages =
         VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
@@ -728,6 +745,7 @@ void Renderer::endShadowPass() {
 void Renderer::beginMainPass() {
     if (!m_inFrame || m_mainDone) return;
     endShadowPass();
+    updateEnvironment();
     VkCommandBuffer cmd = m_current.cmd;
     if (m_shadowWritten) {
         VkImageMemoryBarrier2 b = imageBarrier(
@@ -1299,10 +1317,45 @@ void Renderer::waitIdle() { vkDeviceWaitIdle(m_context->device()); }
 void Renderer::setFrameUniforms(const FrameUniforms& uniforms) {
     m_uniformsSet = true;
     m_taaJitterUsed = uniforms.taaParams.z > 0.5f;
+    FrameUniforms u = uniforms;
+    const bool env = m_graphics.environmentLighting && m_skyProbe && m_skyProbe->ready() && m_envEnabled;
+    u.envParams = glm::vec4(env ? 1.0f : 0.0f, static_cast<float>(SkyProbe::kSpecularMips), 0.0f, 0.0f);
     // Bezpieczne: fence tej klatki zostal juz odczekany w beginFrame, GPU nie czyta tego bufora.
     Frame& frame = m_frames[m_frameNumber % kFramesInFlight];
-    std::memcpy(frame.uniformsMapped, &uniforms, sizeof(FrameUniforms));
+    std::memcpy(frame.uniformsMapped, &u, sizeof(FrameUniforms));
     vmaFlushAllocation(m_context->allocator(), frame.uniforms.allocation, 0, sizeof(FrameUniforms));
+}
+
+void Renderer::writeEnvironmentDescriptors() {
+    const VkDescriptorImageInfo images[] = {
+        {m_skyProbe->sampler(), m_skyProbe->specularView(), VK_IMAGE_LAYOUT_GENERAL},
+        {m_skyProbe->sampler(), m_skyProbe->irradianceView(), VK_IMAGE_LAYOUT_GENERAL},
+    };
+    for (auto& f : m_frames) {
+        VkWriteDescriptorSet writes[2];
+        for (std::uint32_t i = 0; i < 2; ++i)
+            writes[i] = VkWriteDescriptorSet{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                                             .dstSet = f.frameSet,
+                                             .dstBinding = 7 + i,
+                                             .descriptorCount = 1,
+                                             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                             .pImageInfo = &images[i]};
+        vkUpdateDescriptorSets(m_context->device(), 2, writes, 0, nullptr);
+    }
+}
+
+void Renderer::updateEnvironment() {
+    if (m_envUpdated || !m_inFrame || !m_skyProbe) return;
+    m_envUpdated = true;
+    // Obrazy SkyProbe musza przejsc do GENERAL w pierwszej klatce, nawet bez IBL (sa w secie klatki).
+    const bool enabled = m_graphics.environmentLighting && m_uniformsSet;
+    if (!enabled) {
+        m_skyProbe->prepare(m_current.cmd);
+        m_envEnabled = false;
+        return;
+    }
+    m_skyProbe->update(m_current.cmd, frameSet(), m_graphics.cloudSteps, !m_envEnabled);
+    m_envEnabled = true;
 }
 
 VkDescriptorSet Renderer::frameSet() const { return m_frames[m_frameNumber % kFramesInFlight].frameSet; }

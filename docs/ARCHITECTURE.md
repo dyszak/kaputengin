@@ -50,6 +50,15 @@ Renderer::endFrame                    submit + present
   przy MSAA obraz wielopróbkowy rozwiązywany do HDR; w środku `beginTransparentPass`: kopia sceny + SSAO) →
   `beginOverlayPass` (najpierw TAA i postprocess, potem przebieg
   swapchaina: kompozycja + UI, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam.
+- **Oświetlenie z otoczenia (IBL)** (`render/SkyProbe`, `env_capture.comp`, `env_filter.comp`): przed pierwszym
+  przebiegiem klatki (`Renderer::updateEnvironment`) compute rysuje niebo z chmurami (bez tarczy słońca – słońce liczy
+  BRDF) i ziemię poniżej horyzontu, widziane z kamery, do cubemapy 256 px – jedną ścianę na klatkę, w 7. klatce mipy
+  (blit) i filtrowanie: odbicia GGX (6 mipów, mip = chropowatość × 5, próbkowanie ważnościowe z mipów nieba) i światło
+  rozproszone (16 px, ważone cosinusem). Pierwsza klatka / włączenie: wszystko naraz. Obrazy zawsze w `GENERAL`.
+  Set 0 / binding 7–8, `FrameUniforms::envParams` (uzupełnia `Renderer`). `shade()`: światło rozproszone z
+  `kaputEnvDiffuse` skalowane tak, by „Światło otoczenia” sceny dalej ustalało jasność cieni, odbicia
+  `kaputEnvironment(R, roughness)` × przybliżenie split-sum (Karis); woda odbija niebo z chmurami wolumetrycznymi.
+  Bez IBL (`GraphicsSettings::environmentLighting`, wyłączone na Niskiej) – dawne przybliżenie z gradientu nieba.
 - **Trawa** (`TerrainRenderer::prepareGrass` / `renderGrass`, `grass_cull.comp`, `grass.vert/frag`, wspólny kod
   terenu w `shaders/common/terrain.glsl`): kafelki 16 × 16 m w zasięgu `GraphicsSettings::grassDistance` (CPU
   odrzuca kafelki poza kadrem i poza zakresem wysokości łąki – min/max wysokości kafelków liczone przy wczytaniu

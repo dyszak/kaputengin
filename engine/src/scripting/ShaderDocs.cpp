@@ -257,6 +257,17 @@ const ApiEntry kShaderEntries[] = {
     {"frame", "taaParams", K::Field, "vec4", "", "frame.taaParams: vec4",
      "xy = przesunięcie subpikselowe TAA tej klatki (NDC), z = 1 gdy TAA włączone, w = numer klatki % 1024 "
      "(np. do szumu zmieniającego się w czasie - TAA go wygładzi).", ""},
+    {"frame", "envParams", K::Field, "vec4", "", "frame.envParams: vec4",
+     "x = 1, gdy oświetlenie z otoczenia (IBL) jest dostępne, y = liczba mipów odbić.", ""},
+    {"frame", "environment", K::Function, "", "vec3", "vec3 environment(vec3 direction, float roughness)",
+     "Światło otoczenia (niebo z chmurami, ziemia poniżej) przychodzące z kierunku - rozmyte jak w odbiciu od "
+     "powierzchni o danej chropowatości (0 = lustro). Bez IBL: gradient nieba. Już wliczone w shade().",
+     "vec3 r = environment(reflect(-s.viewDir, s.normal), 0.2); // odbicie otoczenia"},
+    {"frame", "environmentDiffuse", K::Function, "", "vec3", "vec3 environmentDiffuse(vec3 normal)",
+     "Średnie światło otoczenia padające na powierzchnię o danej normalnej (z nieba i odbite od ziemi). "
+     "Już wliczone w shade().", "vec3 ambient = s.albedo * environmentDiffuse(s.normal);"},
+    {"frame", "environmentAvailable", K::Function, "", "bool", "bool environmentAvailable()",
+     "true, gdy działa oświetlenie z otoczenia (IBL, Widok -> Grafika).", ""},
     {"frame", "cloudShadow", K::Function, "", "float", "float cloudShadow(vec3 position)",
      "Cień chmur w punkcie: 1 = słońce, mniej = chmura zasłania słońce. Już wliczony w shadowFactor.", ""},
     {"frame", "kaputClouds", K::Function, "", "vec4", "vec4 kaputClouds(vec3 position, vec3 dir, int steps, float jitter)",
@@ -342,7 +353,8 @@ const ApiEntry* resolveWord(std::string_view text, std::size_t begin, std::size_
     }
     for (std::string_view f : {"applyLighting", "applyFog", "shade", "shadowFactor", "skyColor", "sunColor", "toLinear", "toGamma",
                                "kaputPointLights", "kaputBrdf", "kaputOutput", "sceneAvailable", "screenUv", "sceneColor",
-                               "sceneDepth", "scenePosition", "kaputScreenReflection", "cloudShadow", "kaputClouds"})
+                               "sceneDepth", "scenePosition", "kaputScreenReflection", "cloudShadow", "kaputClouds",
+                               "environment", "environmentDiffuse", "environmentAvailable"})
         if (word == f) return findShaderMember("frame", word == "toGamma" ? std::string_view("toLinear") : word);
     return findShaderMember("glsl", word);
 }

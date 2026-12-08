@@ -143,6 +143,9 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 ImGui::SetTooltip("Gładkie krawędzie i brak migotania (łączy kilka klatek). Można łączyć z MSAA.");
             ImGui::MenuItem("Cienie otoczenia (SSAO)", nullptr, &custom.ssao);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Przyciemnienie zakamarków i miejsc styku obiektów.");
+            ImGui::MenuItem("Oświetlenie z otoczenia (IBL)", nullptr, &custom.environmentLighting);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Światło i odbicia z nieba z chmurami (kolor nieba, zachód słońca, odbicia chmur w wodzie i metalu).");
             ImGui::MenuItem("Bloom (poświata)", nullptr, &custom.bloom);
             ImGui::MenuItem("Odbicia na wodzie (SSR)", nullptr, &custom.screenReflections);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Odbicia terenu i obiektów w wodzie i szkle (przestrzeń ekranu).");

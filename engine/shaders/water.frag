@@ -105,9 +105,14 @@ void main() {
     // Odbicie: niebo (bez tarczy slonca - robi ja odblask GGX), a gdzie sie da - scena (SSR).
     vec3 r = reflect(-v, n);
     r.y = abs(r.y);
-    vec3 reflection = toLinear(kaputSky(r, 0.0));
-    vec4 cloudRefl = kaputClouds(vPos, r, 0, 0.0); // plaska warstwa - tanio
-    reflection = reflection * cloudRefl.a + cloudRefl.rgb;
+    vec3 reflection;
+    if (environmentAvailable()) {
+        reflection = kaputEnvironment(r, 0.0); // niebo z chmurami wolumetrycznymi (IBL)
+    } else {
+        reflection = toLinear(kaputSky(r, 0.0));
+        vec4 cloudRefl = kaputClouds(vPos, r, 0, 0.0); // plaska warstwa - tanio
+        reflection = reflection * cloudRefl.a + cloudRefl.rgb;
+    }
     float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     vec4 ssr = kaputScreenReflection(vPos, normalize(mix(r, reflect(-v, vec3(0.0, 1.0, 0.0)), 0.6)), jitter);
     reflection = mix(reflection, ssr.rgb, ssr.a);

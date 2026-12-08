@@ -3,6 +3,7 @@
 #include "kaput/render/GraphicsSettings.h"
 #include "kaput/render/PostProcess.h"
 #include "kaput/render/ScreenEffects.h"
+#include "kaput/render/SkyProbe.h"
 #include "kaput/render/vk/Context.h"
 #include "kaput/render/vk/Swapchain.h"
 #include "kaput/render/vk/VkCommon.h"
@@ -74,10 +75,11 @@ struct FrameUniforms {
     // TAA (ScreenEffects): ruch kamery miedzy klatkami i przesuniecie subpikselowe.
     glm::mat4 prevViewProj{1.0f};  // viewProj poprzedniej klatki bez jittera, w biezacej przestrzeni renderowania
     glm::vec4 taaParams{0.0f};     // xy = jitter tej klatki (NDC), z = TAA wlaczone (0/1), w = numer klatki % 1024
+    glm::vec4 envParams{0.0f};     // x = oswietlenie z otoczenia (IBL) gotowe, y = mipy odbic (uzupelnia Renderer)
     // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
     // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
-static_assert(sizeof(FrameUniforms) == 704, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+static_assert(sizeof(FrameUniforms) == 720, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
 
 // Swiatlo punktowe / reflektor na GPU (std430, frame.glsl: KaputLight). Kolor liniowy, juz razy jasnosc.
 struct GpuLight {
@@ -275,6 +277,11 @@ private:
     float m_appliedScale = 1.0f;
     std::unique_ptr<PostProcess> m_post;
     std::unique_ptr<ScreenEffects> m_effects; // SSAO, TAA
+    std::unique_ptr<SkyProbe> m_skyProbe;     // oswietlenie z otoczenia (IBL)
+    bool m_envUpdated = false;  // SkyProbe::update w tej klatce
+    bool m_envEnabled = false;  // IBL wlaczone w poprzedniej klatce
+    void updateEnvironment();   // przed pierwszym przebiegiem (poza renderowaniem)
+    void writeEnvironmentDescriptors();
     glm::vec2 m_taaJitter{0.0f};
     bool m_uniformsSet = false;   // setFrameUniforms w tej klatce
     bool m_taaJitterUsed = false; // scena narysowana z jitterem TAA

@@ -1,0 +1,48 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common/frame.glsl"
+
+// Oswietlenie z otoczenia (IBL), krok 1: niebo z chmurami (bez tarczy slonca - slonce liczy BRDF) i ziemia
+// ponizej horyzontu, widziane z kamery, do cubemapy (sciany firstFace .. firstFace + faceCount - 1).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image2DArray radiance;
+
+layout(push_constant) uniform Push {
+    ivec4 p; // x: pierwsza sciana, y: rozmiar sciany (px), z: kroki chmur
+} pc;
+
+// Kierunek dla teksela sciany (konwencja cubemap Vulkan/GL).
+vec3 cubeDir(int face, vec2 uv) {
+    vec2 c = uv * 2.0 - 1.0;
+    if (face == 0) return vec3(1.0, -c.y, -c.x);
+    if (face == 1) return vec3(-1.0, -c.y, c.x);
+    if (face == 2) return vec3(c.x, 1.0, c.y);
+    if (face == 3) return vec3(c.x, -1.0, -c.y);
+    if (face == 4) return vec3(c.x, -c.y, 1.0);
+    return vec3(-c.x, -c.y, -1.0);
+}
+
+void main() {
+    int size = pc.p.y;
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= size || px.y >= size) return;
+    int face = pc.p.x + int(gl_GlobalInvocationID.z);
+    vec3 dir = normalize(cubeDir(face, (vec2(px) + 0.5) / float(size)));
+
+    vec3 sky = toLinear(kaputSky(dir, 0.0));
+    if (frame.cloudParams.x > 0.001 && dir.y > -0.02) {
+        vec4 clouds = kaputClouds(frame.cameraPos.xyz, dir, pc.p.z, 0.5);
+        sky = sky * clouds.a + clouds.rgb;
+    }
+
+    // Ponizej horyzontu: ziemia (srednie albedo terenu) oswietlona sloncem i niebem - swiatlo odbite od gruntu.
+    vec3 sun = normalize(frame.sunDir.xyz);
+    float ambient = pow(clamp(frame.sunDir.w, 0.0, 1.0), 2.2);
+    vec3 skyLin = toLinear(frame.skyFog.rgb);
+    vec3 groundLight = toLinear(sunColor()) * (1.0 - ambient) * max(sun.y, 0.0) + skyLin * 0.5;
+    vec3 ground = toLinear(vec3(0.42, 0.42, 0.36)) * groundLight;
+    vec3 color = mix(sky, ground, smoothstep(0.0, -0.12, dir.y));
+
+    imageStore(radiance, ivec3(px, face), vec4(color, 1.0));
+}

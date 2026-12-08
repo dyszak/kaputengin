@@ -145,9 +145,11 @@ zgodności), `applyFog(color, renderPos)`, struktura `frame` (`frame.cameraPos`,
 `frame.time`, `frame.origin`, `frame.shadowMatrices`, `frame.cascadeSplits`, `frame.cascadeTexel`,
 `frame.shadowParams`, `frame.viewport`, `frame.clusterGrid`, `frame.clusterDepth`, `frame.cameraForward`,
 `frame.invViewProj`, `frame.sceneParams`, `frame.cloudParams`, `frame.cloudOrigin`, `frame.prevViewProj`,
-`frame.taaParams`), `kaputPointLights`, `kaputBrdf`, `kaputOutput`, `normalMap`, `bumpNormal`,
+`frame.taaParams`, `frame.envParams`), `kaputPointLights`, `kaputBrdf`, `kaputOutput`, `normalMap`, `bumpNormal`,
 `perturbNormal`, `sceneColor`, `sceneDepth`, `scenePosition`, `screenUv`, `sceneAvailable`,
-`kaputScreenReflection`, `kaputClouds` (chmury w kierunku – np. do odbić), `cloudShadow` (wliczony w `shadowFactor`)
+`kaputScreenReflection`, `kaputClouds` (chmury w kierunku – np. do odbić), `cloudShadow` (wliczony w `shadowFactor`),
+`environment(dir, roughness)` i `environmentDiffuse(normal)` (oświetlenie z otoczenia – niebo z chmurami, już wliczone
+w `shade`), `environmentAvailable()`
 i cały wbudowany GLSL
 (`mix`, `smoothstep`, `sin`, `discard`...). Pełny opis: panel Dokumentacja w Kaput Studio (sekcje Shader).
 
@@ -182,10 +184,11 @@ zob. [SCENE_FORMAT.md](SCENE_FORMAT.md)). Ścieżki tekstur zapisują się tak, 
 
 | Zasób | Gdzie | Zawartość |
 |---|---|---|
-| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward`, `invViewProj`, `sceneParams`, `cloudParams`, `cloudOrigin`, `prevViewProj`, `taaParams` |
+| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward`, `invViewProj`, `sceneParams`, `cloudParams`, `cloudOrigin`, `prevViewProj`, `taaParams`, `envParams` |
 | set 0, binding 1 | `kaputShadowMap` | mapa cieni słońca (`sampler2DArrayShadow`, warstwa = kaskada) – używaj przez `shadowFactor` |
 | set 0, binding 2–4 | SSBO świateł | lampy (`KaputLight`), klastry (offset, liczba), lista indeksów – używaj przez `kaputPointLights` |
 | set 0, binding 5–6 | `kaputSceneColor`, `kaputSceneDepth` | kopia sceny przed przezroczystymi: kolor HDR z mipmapami i głębia reverse-Z – używaj przez `sceneColor` / `sceneDepth` |
+| set 0, binding 7–8 | `kaputEnvSpecular`, `kaputEnvIrradiance` | oświetlenie z otoczenia (IBL): cubemapa odbić z mipami wg chropowatości i światło rozproszone – używaj przez `environment` / `environmentDiffuse` |
 | wyjście | location 0 | obraz HDR (RGBA16F, liniowy) – zapis przez `kaputOutput` |
 | set 1, binding 0 | generowany z `uniform`-ów materiału | parametry (UBO **dynamiczny**, std140: wspólny bufor klatki, blok na materiał + blok na Part z własnymi wartościami) |
 | set 1, binding 1–8 | `uniform sampler2D` (kolejno) | tekstury materiału (`COMBINED_IMAGE_SAMPLER`, nieużyte = biała 1×1) |
