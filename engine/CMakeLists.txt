@@ -69,6 +69,7 @@ add_library(kaput STATIC
     src/render/TextureCache.cpp
     src/render/EnvironmentRenderer.cpp
     src/render/PostProcess.cpp
+    src/render/ScreenEffects.cpp
     src/render/SceneRenderer.cpp
     src/camera/FlyCamera.cpp
     src/ui/ImGuiLayer.cpp
@@ -95,6 +96,10 @@ kaput_compile_shaders(kaput
     shaders/bloom_up.frag
     shaders/composite.frag
     shaders/exposure.comp
+    shaders/ssao.frag
+    shaders/ssao_blur.frag
+    shaders/ssao_apply.frag
+    shaders/taa.frag
 )
 
 # Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.

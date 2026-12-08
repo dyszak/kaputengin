@@ -2,6 +2,7 @@
 
 #include "kaput/render/GraphicsSettings.h"
 #include "kaput/render/PostProcess.h"
+#include "kaput/render/ScreenEffects.h"
 #include "kaput/render/vk/Context.h"
 #include "kaput/render/vk/Swapchain.h"
 #include "kaput/render/vk/VkCommon.h"
@@ -70,10 +71,13 @@ struct FrameUniforms {
     // Chmury wolumetryczne (frame.glsl: kaputClouds, cloudShadow).
     glm::vec4 cloudParams{0.0f};   // x = zachmurzenie 0..1 (0 = brak), y = kroki raymarchingu (0 = plaska warstwa)
     glm::vec4 cloudOrigin{0.0f};   // xyz = pozycja renderowania -> wspolrzedne chmur (origin - wiatr, xz modulo okres), w = sila cieni
+    // TAA (ScreenEffects): ruch kamery miedzy klatkami i przesuniecie subpikselowe.
+    glm::mat4 prevViewProj{1.0f};  // viewProj poprzedniej klatki bez jittera, w biezacej przestrzeni renderowania
+    glm::vec4 taaParams{0.0f};     // xy = jitter tej klatki (NDC), z = TAA wlaczone (0/1), w = numer klatki % 1024
     // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
     // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
-static_assert(sizeof(FrameUniforms) == 624, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+static_assert(sizeof(FrameUniforms) == 704, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
 
 // Swiatlo punktowe / reflektor na GPU (std430, frame.glsl: KaputLight). Kolor liniowy, juz razy jasnosc.
 struct GpuLight {
@@ -133,6 +137,8 @@ public:
     void beginOverlayPass();
     // Liczba poziomow mip kopii koloru sceny (do FrameUniforms::sceneParams.y).
     [[nodiscard]] std::uint32_t sceneCopyMips() const { return m_sceneCopyMips; }
+    // Przesuniecie subpikselowe TAA tej klatki w NDC (0, gdy TAA wylaczone) - dla macierzy kamery.
+    [[nodiscard]] glm::vec2 taaJitter() const { return m_taaJitter; }
 
     // Jakosc grafiki: zmiany (MSAA, skala, rozmiar mapy cieni) wchodza od nastepnej klatki.
     void setGraphics(const GraphicsSettings& settings);
@@ -216,6 +222,8 @@ private:
 
     void createFrames();
     void copySceneForTransparent(VkCommandBuffer cmd);
+    void copyDepth(VkCommandBuffer cmd);
+    void copySceneColor(VkCommandBuffer cmd);
     void beginSceneRendering(bool load);
     void createShadowMap(std::uint32_t size);
     void destroyShadowMap();
@@ -262,6 +270,11 @@ private:
     GraphicsSettings m_graphics;
     float m_appliedScale = 1.0f;
     std::unique_ptr<PostProcess> m_post;
+    std::unique_ptr<ScreenEffects> m_effects; // SSAO, TAA
+    glm::vec2 m_taaJitter{0.0f};
+    bool m_uniformsSet = false;   // setFrameUniforms w tej klatce
+    bool m_taaJitterUsed = false; // scena narysowana z jitterem TAA
+    bool m_taaLastFrame = false;  // poprzednia klatka miala TAA (inaczej historia od nowa)
     PostProcessParams m_postParams;
     double m_lastFrameTime = 0.0;
     double m_frameDt = 0.0;

@@ -110,7 +110,7 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 }
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Epicka: MSAA 8x, mapa cieni 4096, dalsze cienie, do 1024 świateł.");
+                ImGui::SetTooltip("Epicka: TAA + MSAA 4x, SSAO, mapa cieni 4096, dalsze cienie, do 1024 świateł.");
             ImGui::Separator();
             GraphicsSettings custom = g;
             if (ImGui::BeginMenu("Antyaliasing (MSAA)")) {
@@ -138,6 +138,11 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 }
                 ImGui::EndMenu();
             }
+            ImGui::MenuItem("Wygładzanie czasowe (TAA)", nullptr, &custom.taa);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Gładkie krawędzie i brak migotania (łączy kilka klatek). Można łączyć z MSAA.");
+            ImGui::MenuItem("Cienie otoczenia (SSAO)", nullptr, &custom.ssao);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Przyciemnienie zakamarków i miejsc styku obiektów.");
             ImGui::MenuItem("Bloom (poświata)", nullptr, &custom.bloom);
             ImGui::MenuItem("Odbicia na wodzie (SSR)", nullptr, &custom.screenReflections);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Odbicia terenu i obiektów w wodzie i szkle (przestrzeń ekranu).");

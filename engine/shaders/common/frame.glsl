@@ -24,6 +24,8 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 sceneParams;       // x = kopia sceny dostepna, y = liczba mipow koloru, z = odbicia SSR wlaczone
     vec4 cloudParams;       // x = zachmurzenie 0..1, y = kroki raymarchingu chmur (0 = plaska warstwa)
     vec4 cloudOrigin;       // xyz = przesuniecie: pozycja renderowania -> wspolrzedne chmur (wiatr), w = sila cieni chmur
+    mat4 prevViewProj;      // viewProj poprzedniej klatki (bez jittera TAA) w biezacej przestrzeni renderowania
+    vec4 taaParams;         // xy = przesuniecie subpikselowe TAA tej klatki (NDC), z = TAA wlaczone, w = numer klatki % 1024
 } frame;
 
 // Mapa cieni slonca (warstwa = kaskada). Uzywaj przez shadowFactor().

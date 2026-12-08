@@ -77,7 +77,19 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                                                       : glm::vec3(0.0f, 1.0f, 0.0f);
 
     FrameUniforms uniforms;
-    uniforms.viewProj = viewProj(camera, aspect);
+    // TAA: kamera przesunieta o ulamek piksela (co klatke inaczej); prevViewProj = poprzednia klatka bez
+    // przesuniecia, przeliczona do biezacej przestrzeni renderowania (floating origin mogl sie przesunac).
+    const glm::mat4 unjittered = viewProj(camera, aspect);
+    const glm::vec2 jitter = options.wireframe ? glm::vec2(0.0f) : m_renderer.taaJitter();
+    uniforms.viewProj = glm::translate(glm::mat4(1.0f), glm::vec3(jitter, 0.0f)) * unjittered;
+    const glm::dvec3 originNow = m_origin.origin();
+    uniforms.prevViewProj = m_hasPrevFrame ? m_prevViewProj * glm::translate(glm::mat4(1.0f), glm::vec3(originNow - m_prevOrigin))
+                                           : unjittered;
+    const bool taa = m_renderer.graphics().taa && !options.wireframe;
+    uniforms.taaParams = glm::vec4(jitter, taa ? 1.0f : 0.0f, static_cast<float>(m_frameCounter++ % 1024));
+    m_prevViewProj = unjittered;
+    m_prevOrigin = originNow;
+    m_hasPrevFrame = true;
     uniforms.cameraPos = glm::vec4(m_origin.toLocal(camera.position), 1.0f);
     uniforms.sunDirection = glm::vec4(sun, lighting.ambient);
     uniforms.skyFog = glm::vec4(lighting.skyColor, lighting.fogDensity);

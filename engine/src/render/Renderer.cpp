@@ -72,6 +72,7 @@ Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) 
     m_samples = pickSamples(m_context->msaaCounts(), m_graphics.msaa);
     createFrames();
     m_post = std::make_unique<PostProcess>(*this, kSceneColorFormat, m_swapchain->format());
+    m_effects = std::make_unique<ScreenEffects>(*this);
     createSwapchainResources();
     createShadowMap(m_graphics.shadowMapSize);
 
@@ -106,6 +107,7 @@ Renderer::~Renderer() {
     destroyShadowMap();
 
     destroySwapchainResources();
+    m_effects.reset();
     m_post.reset();
     for (auto& f : m_frames) {
         vkDestroySemaphore(dev, f.imageAvailable, nullptr);
@@ -315,7 +317,8 @@ void Renderer::createSwapchainResources() {
     VkImageCreateInfo hdrInfo = imageInfo;
     hdrInfo.format = kSceneColorFormat;
     hdrInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    hdrInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    hdrInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT; // TAA kopiuje wynik z powrotem
     KAPUT_VK_CHECK(vmaCreateImage(m_context->allocator(), &hdrInfo, &allocInfo, &m_hdrImage, &m_hdrAllocation, nullptr));
     VkImageViewCreateInfo hdrView = viewInfo;
     hdrView.image = m_hdrImage;
@@ -323,6 +326,7 @@ void Renderer::createSwapchainResources() {
     hdrView.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     KAPUT_VK_CHECK(vkCreateImageView(dev, &hdrView, nullptr, &m_hdrView));
     m_post->resize(m_hdrView, m_sceneExtent);
+    m_effects->resize(m_sceneExtent, m_hdrImage, m_hdrView, m_samples);
 
     // Kopie sceny dla przezroczystych: kolor z mipami (rozmycie przez LOD) i glebia (jedna probka).
     m_sceneCopyMips = 1;
@@ -386,6 +390,7 @@ void Renderer::destroySwapchainResources() {
     VkDevice dev = m_context->device();
     for (auto s : m_renderFinished) vkDestroySemaphore(dev, s, nullptr);
     m_renderFinished.clear();
+    if (m_effects) m_effects->destroyTargets();
     if (m_depthView) vkDestroyImageView(dev, m_depthView, nullptr);
     if (m_depthImage) vmaDestroyImage(m_context->allocator(), m_depthImage, m_depthAllocation);
     m_depthView = VK_NULL_HANDLE;
@@ -659,6 +664,14 @@ FrameContext* Renderer::beginFrame() {
     m_pass = Pass::None;
     m_mainDone = false;
     m_transparentDone = false;
+    m_uniformsSet = false;
+    // TAA: przesuniecie subpikselowe tej klatki (NDC) - SceneRenderer dokleja je do macierzy kamery.
+    if (m_graphics.taa) {
+        const glm::vec2 j = ScreenEffects::jitter(m_frameNumber);
+        m_taaJitter = {2.0f * j.x / static_cast<float>(m_sceneExtent.width), 2.0f * j.y / static_cast<float>(m_sceneExtent.height)};
+    } else {
+        m_taaJitter = glm::vec2(0.0f);
+    }
     m_shadowWritten = false;
     m_inFrame = true;
     return &m_current;
@@ -761,7 +774,7 @@ void Renderer::beginSceneRendering(bool load) {
         .imageView = m_depthView,
         .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
         .loadOp = loadOp,
-        .storeOp = keep,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE, // czytana jeszcze przez kopie (przezroczyste, TAA)
     };
     depth.clearValue.depthStencil = {0.0f, 0}; // reverse-Z: 0 = nieskonczenie daleko
 
@@ -789,12 +802,22 @@ void Renderer::beginTransparentPass() {
     if (m_pass != Pass::Main) beginMainPass();
     if (m_pass != Pass::Main) return; // po beginOverlayPass juz za pozno
     m_transparentDone = true;
-    vkCmdEndRendering(m_current.cmd);
-    copySceneForTransparent(m_current.cmd);
+    VkCommandBuffer cmd = m_current.cmd;
+    vkCmdEndRendering(cmd);
+    copySceneForTransparent(cmd);
+    // SSAO z glebi nieprzezroczystych, nakladane na obraz przed woda i przezroczystymi.
+    const bool ssao = m_graphics.ssao && m_uniformsSet;
+    if (ssao) m_effects->computeAo(cmd, frameSet(), m_frameNumber, m_graphics.ssaoSamples, 1.0f, 1.0f);
     beginSceneRendering(true);
+    if (ssao) m_effects->applyAo(cmd, frameSet());
 }
 
 void Renderer::copySceneForTransparent(VkCommandBuffer cmd) {
+    copyDepth(cmd);
+    copySceneColor(cmd);
+}
+
+void Renderer::copyDepth(VkCommandBuffer cmd) {
     const VkImageAspectFlags depthAspect =
         m_depthFormat == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT
                                               : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
@@ -870,8 +893,16 @@ void Renderer::copySceneForTransparent(VkCommandBuffer cmd) {
                               VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)});
     }
+}
 
-    // 2. Kolor: obraz HDR (juz rozwiazany z MSAA) -> mip 0 kopii, potem kolejne mipy przez blit.
+void Renderer::copySceneColor(VkCommandBuffer cmd) {
+    auto barrier = [cmd](std::initializer_list<VkImageMemoryBarrier2> list) {
+        const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                                   .imageMemoryBarrierCount = static_cast<std::uint32_t>(list.size()),
+                                   .pImageMemoryBarriers = list.begin()};
+        vkCmdPipelineBarrier2(cmd, &dep);
+    };
+    // Kolor: obraz HDR (juz rozwiazany z MSAA) -> mip 0 kopii, potem kolejne mipy przez blit.
     VkImageMemoryBarrier2 copyAll = imageBarrier(
         m_sceneCopyImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
@@ -931,6 +962,9 @@ void Renderer::beginOverlayPass() {
     beginMainPass();
     if (m_pass == Pass::Main) vkCmdEndRendering(m_current.cmd);
     VkCommandBuffer cmd = m_current.cmd;
+    // TAA potrzebuje koncowej glebi (z woda) - ponowna kopia.
+    const bool taa = m_graphics.taa && m_uniformsSet && m_taaJitterUsed;
+    if (taa) copyDepth(cmd);
     const VkExtent2D ext = m_swapchain->extent();
 
     // Scena (zapisana albo rozwiazana z MSAA) -> tekstura dla postprocesu.
@@ -942,6 +976,11 @@ void Renderer::beginOverlayPass() {
                                .imageMemoryBarrierCount = 1,
                                .pImageMemoryBarriers = &toRead};
     vkCmdPipelineBarrier2(cmd, &dep);
+    if (taa) {
+        if (!m_taaLastFrame) m_effects->resetHistory();
+        m_effects->temporalResolve(cmd, frameSet());
+    }
+    m_taaLastFrame = taa;
     m_post->execute(cmd, m_postParams, m_graphics.bloom, static_cast<float>(m_frameDt));
 
     // Obraz koncowy: composite wypelnia caly swapchain, potem UI w tym samym przebiegu.
@@ -1240,6 +1279,8 @@ void Renderer::flushDeletions(bool all) {
 void Renderer::waitIdle() { vkDeviceWaitIdle(m_context->device()); }
 
 void Renderer::setFrameUniforms(const FrameUniforms& uniforms) {
+    m_uniformsSet = true;
+    m_taaJitterUsed = uniforms.taaParams.z > 0.5f;
     // Bezpieczne: fence tej klatki zostal juz odczekany w beginFrame, GPU nie czyta tego bufora.
     Frame& frame = m_frames[m_frameNumber % kFramesInFlight];
     std::memcpy(frame.uniformsMapped, &uniforms, sizeof(FrameUniforms));

@@ -251,6 +251,12 @@ const ApiEntry kShaderEntries[] = {
      "x = zachmurzenie 0..1 (Lighting -> Zachmurzenie), y = kroki raymarchingu chmur (Widok -> Grafika -> Chmury).", ""},
     {"frame", "cloudOrigin", K::Field, "vec4", "", "frame.cloudOrigin: vec4",
      "xyz = przesunięcie pozycji renderowania do współrzędnych chmur (z wiatrem), w = siła cieni chmur.", ""},
+    {"frame", "prevViewProj", K::Field, "mat4", "", "frame.prevViewProj: mat4",
+     "Macierz kamery poprzedniej klatki (bez jittera TAA) dla bieżących pozycji renderowania: "
+     "prevViewProj * vec4(pozycja, 1) = gdzie punkt był na ekranie (wektory ruchu, TAA).", ""},
+    {"frame", "taaParams", K::Field, "vec4", "", "frame.taaParams: vec4",
+     "xy = przesunięcie subpikselowe TAA tej klatki (NDC), z = 1 gdy TAA włączone, w = numer klatki % 1024 "
+     "(np. do szumu zmieniającego się w czasie - TAA go wygładzi).", ""},
     {"frame", "cloudShadow", K::Function, "", "float", "float cloudShadow(vec3 position)",
      "Cień chmur w punkcie: 1 = słońce, mniej = chmura zasłania słońce. Już wliczony w shadowFactor.", ""},
     {"frame", "kaputClouds", K::Function, "", "vec4", "vec4 kaputClouds(vec3 position, vec3 dir, int steps, float jitter)",

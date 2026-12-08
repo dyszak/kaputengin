@@ -111,8 +111,9 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   we Właściwościach sekcja **Światło**: włączone, rodzaj, kolor, jasność, zasięg, kąt. Setki lamp w scenie są
   w porządku (clustered forward); materiał z `s.emissive` > 1 daje poświatę – np. klosz latarni w scenie demo.
 - **Widok → Grafika**: jakość **Niska / Średnia / Wysoka / Epicka** (MSAA, rozdzielczość renderowania, mapa cieni,
-  zasięg cieni, bloom, limit świateł, odbicia SSR) oraz osobno MSAA, rozdzielczość renderowania (50–200%), mapa cieni,
-  bloom, **Odbicia na wodzie (SSR)** i **Chmury** (płaskie / niska / wysoka / epicka) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
+  zasięg cieni, bloom, limit świateł, odbicia SSR, TAA, SSAO; MSAA tylko na Epickiej – niżej krawędzie wygładza TAA)
+  oraz osobno MSAA, rozdzielczość renderowania (50–200%), mapa cieni, bloom, **Odbicia na wodzie (SSR)**,
+  **Wygładzanie czasowe (TAA)**, **Cienie otoczenia (SSAO)** i **Chmury** (płaskie / niska / wysoka / epicka) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
 
 ## Materiały (własne shadery)
 

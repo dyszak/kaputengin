@@ -66,9 +66,11 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineDesc& d
         .depthCompareOp = d.depthCompare,
     };
     const VkPipelineColorBlendAttachmentState blendAttachment{
-        .blendEnable = (d.alphaBlend || d.additiveBlend) ? VK_TRUE : VK_FALSE,
-        .srcColorBlendFactor = d.additiveBlend ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA,
-        .dstColorBlendFactor = d.additiveBlend ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .blendEnable = (d.alphaBlend || d.additiveBlend || d.multiplyBlend) ? VK_TRUE : VK_FALSE,
+        .srcColorBlendFactor = d.multiplyBlend ? VK_BLEND_FACTOR_ZERO
+                               : d.additiveBlend ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA,
+        .dstColorBlendFactor = d.multiplyBlend ? VK_BLEND_FACTOR_SRC_COLOR
+                               : d.additiveBlend ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         .colorBlendOp = VK_BLEND_OP_ADD,
         .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
         .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,

@@ -47,7 +47,8 @@ Renderer::endFrame                    submit + present
   macierz modelu + kolor Partu (80 B; w przebiegu cieni `color.x` = kaskada).
 - **Przebiegi klatki**: `beginFrame` → [`beginShadowPass(k)` … `endShadowPass` dla 4 kaskad] → `beginMainPass`
   (scena do obrazu **HDR** `kSceneColorFormat` = RGBA16F w rozdzielczości `sceneExtent` = okno × `renderScale`;
-  przy MSAA obraz wielopróbkowy rozwiązywany do HDR) → `beginOverlayPass` (najpierw postprocess, potem przebieg
+  przy MSAA obraz wielopróbkowy rozwiązywany do HDR; w środku `beginTransparentPass`: kopia sceny + SSAO) →
+  `beginOverlayPass` (najpierw TAA i postprocess, potem przebieg
   swapchaina: kompozycja + UI, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam.
 - **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
   z mapy „pogody” (szum 2D, próg wg `LightingSettings::cloudCover`) i szumu 3D (erozja), raymarching w `sky.frag`
@@ -62,6 +63,17 @@ Renderer::endFrame                    submit + present
   samym celu (`LOAD`). Set 0 / binding 5 = kolor, 6 = głębia; w shaderach `sceneColor`, `sceneDepth`,
   `scenePosition`, `screenUv`, SSR `kaputScreenReflection` (z `FrameUniforms::invViewProj` i `sceneParams`). Woda
   i materiały przezroczyste dostają refrakcję, głębokość wody i odbicia; nieprzezroczyste widzą poprzednią klatkę.
+- **SSAO i TAA** (`render/ScreenEffects`, pipeline'y: set 0 = dane klatki, set 1 = własne obrazy):
+  - SSAO (`GraphicsSettings::ssao`, `ssaoSamples`): w `beginTransparentPass` po kopii głębi `ssao.frag` liczy
+    przysłanianie z głębi nieprzezroczystych (normalne z sąsiednich głębi, próbki w półkuli po spirali, zanik
+    60–160 m) do obrazu R8, `ssao_blur.frag` rozmywa 4×4 z wagą różnicy głębi, a po wznowieniu przebiegu sceny
+    `ssao_apply.frag` mnoży obraz (mieszanie `multiplyBlend`, pipeline z MSAA sceny). Woda i przezroczyste – bez AO.
+  - TAA (`GraphicsSettings::taa`): `beginFrame` wybiera przesunięcie subpikselowe (Halton 2,3, 8 klatek,
+    `Renderer::taaJitter`), `SceneRenderer` dokleja je do `viewProj` i podaje `prevViewProj` (poprzednia macierz
+    bez jittera, przeliczona o przesunięcie floating origin) oraz `taaParams`. W `beginOverlayPass` głębia jest
+    kopiowana ponownie (z wodą), `taa.frag` przerzutowuje historię (najbliższa głębia 3×3, próbkowanie Catmull-Rom),
+    przycina ją do wariancji sąsiedztwa w YCoCg i miesza (10% bieżącej, więcej przy ruchu); wynik trafia do historii
+    (ping-pong) i z powrotem do obrazu HDR przed postprocesem. Historia zerowana po włączeniu TAA i zmianie rozmiaru.
 - **HDR i postprocess** (`render/PostProcess`): shadery sceny piszą kolor przez `kaputOutput` (liniowy, może
   przekraczać 1). Potem: łańcuch bloom w dół (filtr 13 próbek, średnia Karisa na pierwszym kroku, do 8 mipów,
   B10G11R11), **automatyczna ekspozycja** (compute: średnia logarytmiczna jasności, płynna adaptacja, bufor 16 B),

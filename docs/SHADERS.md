@@ -144,7 +144,8 @@ vec4 fragment(Surface s) {
 zgodności), `applyFog(color, renderPos)`, struktura `frame` (`frame.cameraPos`, `frame.sunDir`, `frame.skyFog`,
 `frame.time`, `frame.origin`, `frame.shadowMatrices`, `frame.cascadeSplits`, `frame.cascadeTexel`,
 `frame.shadowParams`, `frame.viewport`, `frame.clusterGrid`, `frame.clusterDepth`, `frame.cameraForward`,
-`frame.invViewProj`, `frame.sceneParams`, `frame.cloudParams`, `frame.cloudOrigin`), `kaputPointLights`, `kaputBrdf`, `kaputOutput`, `normalMap`, `bumpNormal`,
+`frame.invViewProj`, `frame.sceneParams`, `frame.cloudParams`, `frame.cloudOrigin`, `frame.prevViewProj`,
+`frame.taaParams`), `kaputPointLights`, `kaputBrdf`, `kaputOutput`, `normalMap`, `bumpNormal`,
 `perturbNormal`, `sceneColor`, `sceneDepth`, `scenePosition`, `screenUv`, `sceneAvailable`,
 `kaputScreenReflection`, `kaputClouds` (chmury w kierunku – np. do odbić), `cloudShadow` (wliczony w `shadowFactor`)
 i cały wbudowany GLSL
@@ -181,7 +182,7 @@ zob. [SCENE_FORMAT.md](SCENE_FORMAT.md)). Ścieżki tekstur zapisują się tak, 
 
 | Zasób | Gdzie | Zawartość |
 |---|---|---|
-| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward`, `invViewProj`, `sceneParams`, `cloudParams`, `cloudOrigin` |
+| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward`, `invViewProj`, `sceneParams`, `cloudParams`, `cloudOrigin`, `prevViewProj`, `taaParams` |
 | set 0, binding 1 | `kaputShadowMap` | mapa cieni słońca (`sampler2DArrayShadow`, warstwa = kaskada) – używaj przez `shadowFactor` |
 | set 0, binding 2–4 | SSBO świateł | lampy (`KaputLight`), klastry (offset, liczba), lista indeksów – używaj przez `kaputPointLights` |
 | set 0, binding 5–6 | `kaputSceneColor`, `kaputSceneDepth` | kopia sceny przed przezroczystymi: kolor HDR z mipmapami i głębia reverse-Z – używaj przez `sceneColor` / `sceneDepth` |

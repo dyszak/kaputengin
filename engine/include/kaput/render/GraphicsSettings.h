@@ -13,7 +13,7 @@ enum class GraphicsQuality { Low, Medium, High, Epic, Custom };
 
 struct GraphicsSettings {
     GraphicsQuality quality = GraphicsQuality::High;
-    int msaa = 4;                       // probki MSAA sceny (1 = wylaczone)
+    int msaa = 1;                       // probki MSAA sceny (1 = wylaczone; przy TAA zwykle niepotrzebne)
     float renderScale = 1.0f;           // rozdzielczosc sceny wzgledem okna (0.5 - 2.0); UI zawsze w pelnej
     std::uint32_t shadowMapSize = 2048; // rozdzielczosc jednej kaskady cieni
     float shadowDistanceScale = 1.0f;   // mnoznik zasiegu cieni ze sceny
@@ -21,6 +21,9 @@ struct GraphicsSettings {
     int maxLights = 512;                // swiatla punktowe/reflektory w klatce (najblizsze kamerze)
     bool screenReflections = true;      // odbicia w przestrzeni ekranu (SSR) na wodzie i w przezroczystych
     int cloudSteps = 32;                // kroki raymarchingu chmur (0 = plaska warstwa, tania)
+    bool taa = true;                    // wygladzanie czasowe (TAA): krawedzie, migotanie, szum chmur i AO
+    bool ssao = true;                   // przyslanianie otoczenia (SSAO): cienie w zakamarkach i przy styku obiektow
+    int ssaoSamples = 12;               // probki SSAO na piksel
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };
@@ -40,16 +43,16 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
     s.quality = q;
     switch (q) {
     case GraphicsQuality::Low:
-        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0};
+        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0, false, false, 8};
         break;
     case GraphicsQuality::Medium:
-        s = {q, 2, 1.0f, 1024, 0.75f, true, 128, false, 16};
+        s = {q, 1, 1.0f, 1024, 0.75f, true, 128, false, 16, true, false, 8};
         break;
     case GraphicsQuality::High:
-        s = {q, 4, 1.0f, 2048, 1.0f, true, 512, true, 32};
+        s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12};
         break;
     case GraphicsQuality::Epic:
-        s = {q, 8, 1.0f, 4096, 1.5f, true, 1024, true, 64};
+        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16};
         break;
     default:
         break;
@@ -65,6 +68,7 @@ inline GraphicsSettings sanitized(GraphicsSettings s) {
     s.shadowDistanceScale = std::clamp(s.shadowDistanceScale, 0.1f, 4.0f);
     s.maxLights = std::clamp(s.maxLights, 0, 4096);
     s.cloudSteps = std::clamp(s.cloudSteps, 0, 128);
+    s.ssaoSamples = std::clamp(s.ssaoSamples, 1, 16);
     return s;
 }
 

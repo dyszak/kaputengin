@@ -1323,6 +1323,12 @@ void surfaceEffects() {
     CHECK(!graphicsPreset(GraphicsQuality::Low).screenReflections && graphicsPreset(GraphicsQuality::High).screenReflections);
     CHECK(graphicsPreset(GraphicsQuality::Low).cloudSteps == 0);
     CHECK(graphicsPreset(GraphicsQuality::Medium).cloudSteps < graphicsPreset(GraphicsQuality::Epic).cloudSteps);
+    // TAA od sredniej jakosci, SSAO od wysokiej; liczba probek SSAO przycinana.
+    CHECK(!graphicsPreset(GraphicsQuality::Low).taa && graphicsPreset(GraphicsQuality::Medium).taa);
+    CHECK(!graphicsPreset(GraphicsQuality::Medium).ssao && graphicsPreset(GraphicsQuality::High).ssao);
+    GraphicsSettings manySamples;
+    manySamples.ssaoSamples = 1000;
+    CHECK(sanitized(manySamples).ssaoSamples == 16);
 }
 
 int main() {

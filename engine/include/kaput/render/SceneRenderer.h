@@ -84,6 +84,11 @@ private:
     std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
     double m_lastTime = 0.0;
     glm::dvec2 m_cloudWind{0.0}; // przesuniecie chmur przez wiatr (m)
+    // TAA: kamera poprzedniej klatki (bez jittera) i jej floating origin.
+    glm::mat4 m_prevViewProj{1.0f};
+    glm::dvec3 m_prevOrigin{0.0};
+    bool m_hasPrevFrame = false;
+    std::uint64_t m_frameCounter = 0;
 };
 
 } // namespace kaput
