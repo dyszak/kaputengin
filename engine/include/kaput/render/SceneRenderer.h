@@ -83,6 +83,7 @@ private:
     LightClusterGrid m_clusters;
     std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
     double m_lastTime = 0.0;
+    glm::dvec2 m_cloudWind{0.0}; // przesuniecie chmur przez wiatr (m)
 };
 
 } // namespace kaput

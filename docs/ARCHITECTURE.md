@@ -49,6 +49,13 @@ Renderer::endFrame                    submit + present
   (scena do obrazu **HDR** `kSceneColorFormat` = RGBA16F w rozdzielczości `sceneExtent` = okno × `renderScale`;
   przy MSAA obraz wielopróbkowy rozwiązywany do HDR) → `beginOverlayPass` (najpierw postprocess, potem przebieg
   swapchaina: kompozycja + UI, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam.
+- **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
+  z mapy „pogody” (szum 2D, próg wg `LightingSettings::cloudCover`) i szumu 3D (erozja), raymarching w `sky.frag`
+  (`GraphicsSettings::cloudSteps`: 0 = płaska warstwa, 16/32/64; więcej kroków przy horyzoncie), światło: słońce
+  przez chmurę (Beer + powder, dwa płaty Henyeya-Greensteina) i otoczenie z nieba, perspektywa powietrzna. Szum
+  okresowy w xz (1024 km), `FrameUniforms::cloudOrigin` = floating origin − wiatr modulo okres (precyzja float).
+  Cienie chmur na ziemi (tani rzut 2D) są w `shadowFactor`, więc działają w terenie, Partach, wodzie i shaderach
+  użytkownika; woda odbija płaską warstwę.
 - **Kopia sceny dla przezroczystych** (`Renderer::beginTransparentPass`, wołane przez `SceneRenderer` po niebie):
   przerywa główny przebieg, kopiuje obraz HDR do tekstury z mipmapami (blit) i głębię do osobnego obrazu (bez MSAA:
   `vkCmdCopyImage`; z MSAA: pusty przebieg z rozwiązaniem głębi `SAMPLE_ZERO`), po czym wznawia rysowanie w tym

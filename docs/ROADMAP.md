@@ -34,6 +34,8 @@
       w materiałach (`normalMap`, `bumpNormal`) i `sceneColor`/`sceneDepth` dla szkła
 - [x] Ocean: siatka LOD przypięta do świata (bez przeskoków przy ruchu kamery), 32 fale liczone w pikselu,
       białe grzywy z jakobianu, prześwit turkusu w grzbietach, stan morza (gładko–sztorm) w scenie i w edytorze
+- [x] Chmury wolumetryczne (raymarching, światło słońca przez chmurę, perspektywa powietrzna), cienie chmur na
+      terenie i wodzie, chmury w odbiciach wody; zachmurzenie i wiatr w Lighting, jakość chmur w Widok → Grafika
 - [x] Fizyka Jolt (double precision): `Anchored`/`CanCollide`, kolizje terenu per chunk, kontakty, prędkość,
       impulsy, raycast; postać gracza (WASD, skok, kamera z trzeciej osoby) w trybie Graj, tryb Uruchom bez postaci
 
@@ -42,7 +44,7 @@
 1. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
 2. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
 3. **Grafika, dalej** – SSAO/GTAO, TAA (i upscaling przy `renderScale` < 1), oświetlenie z mapy środowiska
-   (IBL, odbicia poza ekranem), cienie lamp, mgła wolumetryczna, chmury, woda pod powierzchnią (widok spod wody), ocean FFT (widmo fal na GPU, łamiące się fale, bryzgi z cząsteczek), fale słabnące na płyciźnie,
+   (IBL, odbicia poza ekranem), cienie lamp, mgła wolumetryczna, chmury w niższej rozdzielczości z akumulacją w czasie (taniej, ostrzej), woda pod powierzchnią (widok spod wody), ocean FFT (widmo fal na GPU, łamiące się fale, bryzgi z cząsteczek), fale słabnące na płyciźnie,
    roślinność na terenie; później GI. Każda technika z przełącznikiem w `GraphicsSettings`.
 4. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
    materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.

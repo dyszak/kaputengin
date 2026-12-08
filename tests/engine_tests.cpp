@@ -237,6 +237,8 @@ void sceneSerialization() {
     s.settings().name = "Test";
     s.settings().terrain.seed = 77;
     s.settings().lighting.fogDensity = 0.01f;
+    s.settings().lighting.cloudCover = 0.75f;
+    s.settings().lighting.cloudSpeed = 3.0f;
     auto folder = s.createEntity("Grupa");
     auto part = s.createPart("Kula", geometry::PrimitiveShape::Sphere, folder);
     part.transform().position = {1.0e7 + 0.125, 12.5, -3.0};
@@ -250,6 +252,7 @@ void sceneSerialization() {
     CHECK(scene::SceneSerializer::fromJson(loaded, json, &error));
     CHECK(loaded.settings().name == "Test");
     CHECK(loaded.settings().terrain.seed == 77);
+    CHECK(loaded.settings().lighting.cloudCover == 0.75f && loaded.settings().lighting.cloudSpeed == 3.0f);
     CHECK(loaded.entityCount() == 3);
 
     auto p = loaded.findById(part.id());
@@ -1304,7 +1307,8 @@ void surfaceEffects() {
         "    float d = sceneDepth(uv) - length(s.position - frame.cameraPos.xyz);\n"
         "    vec3 p = scenePosition(uv);\n"
         "    vec4 r = kaputScreenReflection(s.position, reflect(-s.viewDir, n), 0.5);\n"
-        "    return vec4(behind * exp(-d * vec3(0.3, 0.1, 0.05)) + r.rgb * r.a + p * 0.0, 1.0);\n"
+        "    vec4 c = kaputClouds(s.position, reflect(-s.viewDir, n), 0, 0.0) * cloudShadow(s.position);\n"
+        "    return vec4(behind * exp(-d * vec3(0.3, 0.1, 0.05)) + r.rgb * r.a + c.rgb * c.a + p * 0.0, 1.0);\n"
         "}\n");
     CHECK(glass.ok());
     if (!glass.ok())
@@ -1317,6 +1321,8 @@ void surfaceEffects() {
 
     // Odbicia SSR wylaczone na niskiej jakosci (koszt), wlaczone na wysokiej.
     CHECK(!graphicsPreset(GraphicsQuality::Low).screenReflections && graphicsPreset(GraphicsQuality::High).screenReflections);
+    CHECK(graphicsPreset(GraphicsQuality::Low).cloudSteps == 0);
+    CHECK(graphicsPreset(GraphicsQuality::Medium).cloudSteps < graphicsPreset(GraphicsQuality::Epic).cloudSteps);
 }
 
 int main() {

@@ -20,6 +20,7 @@ struct GraphicsSettings {
     bool bloom = true;                  // poswiata jasnych miejsc
     int maxLights = 512;                // swiatla punktowe/reflektory w klatce (najblizsze kamerze)
     bool screenReflections = true;      // odbicia w przestrzeni ekranu (SSR) na wodzie i w przezroczystych
+    int cloudSteps = 32;                // kroki raymarchingu chmur (0 = plaska warstwa, tania)
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };
@@ -39,16 +40,16 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
     s.quality = q;
     switch (q) {
     case GraphicsQuality::Low:
-        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false};
+        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0};
         break;
     case GraphicsQuality::Medium:
-        s = {q, 2, 1.0f, 1024, 0.75f, true, 128, false};
+        s = {q, 2, 1.0f, 1024, 0.75f, true, 128, false, 16};
         break;
     case GraphicsQuality::High:
-        s = {q, 4, 1.0f, 2048, 1.0f, true, 512, true};
+        s = {q, 4, 1.0f, 2048, 1.0f, true, 512, true, 32};
         break;
     case GraphicsQuality::Epic:
-        s = {q, 8, 1.0f, 4096, 1.5f, true, 1024, true};
+        s = {q, 8, 1.0f, 4096, 1.5f, true, 1024, true, 64};
         break;
     default:
         break;
@@ -63,6 +64,7 @@ inline GraphicsSettings sanitized(GraphicsSettings s) {
     s.shadowMapSize = std::clamp<std::uint32_t>(s.shadowMapSize, 256, 8192);
     s.shadowDistanceScale = std::clamp(s.shadowDistanceScale, 0.1f, 4.0f);
     s.maxLights = std::clamp(s.maxLights, 0, 4096);
+    s.cloudSteps = std::clamp(s.cloudSteps, 0, 128);
     return s;
 }
 

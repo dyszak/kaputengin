@@ -4,6 +4,7 @@
 #include "kaput/math/ShadowCascades.h"
 
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace kaput {
@@ -82,6 +83,19 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     uniforms.skyFog = glm::vec4(lighting.skyColor, lighting.fogDensity);
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_startTime).count();
     uniforms.time = glm::vec4(static_cast<float>(now), static_cast<float>(now - m_lastTime), 0.0f, 0.0f);
+    // Chmury: wiatr przesuwa wspolrzedne chmur; xz modulo okres szumu chmur (frame.glsl, 1024 km) - precyzja float.
+    constexpr double kCloudPeriod = 1024000.0;
+    const glm::dvec2 windDir = glm::normalize(glm::dvec2(std::cos(0.6), std::sin(0.6)));
+    m_cloudWind += windDir * (static_cast<double>(lighting.cloudSpeed) * std::min(now - m_lastTime, 0.25));
+    const auto wrapCloud = [](double v) {
+        const double m = std::fmod(v, kCloudPeriod);
+        return static_cast<float>(m < 0.0 ? m + kCloudPeriod : m);
+    };
+    const world::WorldPos origin = m_origin.origin();
+    uniforms.cloudParams = glm::vec4(std::clamp(lighting.cloudCover, 0.0f, 1.0f),
+                                     static_cast<float>(m_renderer.graphics().cloudSteps), 0.0f, 0.0f);
+    uniforms.cloudOrigin = glm::vec4(wrapCloud(origin.x - m_cloudWind.x), static_cast<float>(origin.y),
+                                     wrapCloud(origin.z - m_cloudWind.y), 1.0f);
     m_lastTime = now;
     uniforms.origin = glm::vec4(glm::vec3(m_origin.origin()), 0.0f);
 

@@ -22,6 +22,8 @@ struct LightingSettings {
     float ambient = 0.35f;
     bool shadows = true;          // cienie slonca (kaskadowe)
     float shadowDistance = 350.0f; // zasieg cieni od kamery (m)
+    float cloudCover = 0.4f;       // zachmurzenie: 0 = bezchmurnie, 1 = pochmurno
+    float cloudSpeed = 10.0f;      // predkosc wiatru niosacego chmury (m/s)
 };
 
 // Wyglad koncowego obrazu (jak Post Process Volume w UE / efekty Lighting w Roblox): ekspozycja, bloom,

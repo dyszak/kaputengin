@@ -143,6 +143,8 @@ std::string SceneSerializer::toJson(const Scene& scene) {
         {"ambient", s.lighting.ambient},
         {"shadows", s.lighting.shadows},
         {"shadowDistance", s.lighting.shadowDistance},
+        {"cloudCover", s.lighting.cloudCover},
+        {"cloudSpeed", s.lighting.cloudSpeed},
     };
     root["post"] = {
         {"autoExposure", s.post.autoExposure},
@@ -200,6 +202,8 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
             s.lighting.ambient = it->value("ambient", s.lighting.ambient);
             s.lighting.shadows = it->value("shadows", s.lighting.shadows);
             s.lighting.shadowDistance = it->value("shadowDistance", s.lighting.shadowDistance);
+            s.lighting.cloudCover = it->value("cloudCover", s.lighting.cloudCover);
+            s.lighting.cloudSpeed = it->value("cloudSpeed", s.lighting.cloudSpeed);
         }
         if (const auto it = root.find("post"); it != root.end()) {
             s.post.autoExposure = it->value("autoExposure", s.post.autoExposure);

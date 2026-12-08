@@ -247,6 +247,18 @@ const ApiEntry kShaderEntries[] = {
      "(0 = nic nie trafiono - użyj nieba). jitter 0..1 rozmywa schodki. Zwraca 0, gdy SSR wyłączone.",
      "vec4 r = kaputScreenReflection(s.position, reflect(-s.viewDir, s.normal), 0.5);\n"
      "vec3 odbicie = mix(skyColor(reflect(-s.viewDir, s.normal)), toGamma(r.rgb), r.a);"},
+    {"frame", "cloudParams", K::Field, "vec4", "", "frame.cloudParams: vec4",
+     "x = zachmurzenie 0..1 (Lighting -> Zachmurzenie), y = kroki raymarchingu chmur (Widok -> Grafika -> Chmury).", ""},
+    {"frame", "cloudOrigin", K::Field, "vec4", "", "frame.cloudOrigin: vec4",
+     "xyz = przesunięcie pozycji renderowania do współrzędnych chmur (z wiatrem), w = siła cieni chmur.", ""},
+    {"frame", "cloudShadow", K::Function, "", "float", "float cloudShadow(vec3 position)",
+     "Cień chmur w punkcie: 1 = słońce, mniej = chmura zasłania słońce. Już wliczony w shadowFactor.", ""},
+    {"frame", "kaputClouds", K::Function, "", "vec4", "vec4 kaputClouds(vec3 position, vec3 dir, int steps, float jitter)",
+     "Chmury widziane z punktu w kierunku dir: rgb = światło chmur (liniowe), a = przepuszczalność (1 = czyste niebo). "
+     "steps 0 = tania płaska warstwa (np. do odbić), więcej = wolumetryczne.",
+     "vec3 r = reflect(-s.viewDir, s.normal);\n"
+     "vec4 c = kaputClouds(s.position, r, 0, 0.0);\n"
+     "vec3 odbicie = toLinear(skyColor(r)) * c.a + c.rgb;"},
     {"frame", "kaputOutput", K::Function, "", "vec4", "vec4 kaputOutput(vec3 color, float alpha)",
      "Zamiana koloru ekranowego na zapis do obrazu sceny (liniowy HDR). Szablon materiału robi to sam - "
      "fragment() zwraca zwykły kolor, wartości > 1 świecą (bloom).", ""},
@@ -324,7 +336,7 @@ const ApiEntry* resolveWord(std::string_view text, std::size_t begin, std::size_
     }
     for (std::string_view f : {"applyLighting", "applyFog", "shade", "shadowFactor", "skyColor", "sunColor", "toLinear", "toGamma",
                                "kaputPointLights", "kaputBrdf", "kaputOutput", "sceneAvailable", "screenUv", "sceneColor",
-                               "sceneDepth", "scenePosition", "kaputScreenReflection"})
+                               "sceneDepth", "scenePosition", "kaputScreenReflection", "cloudShadow", "kaputClouds"})
         if (word == f) return findShaderMember("frame", word == "toGamma" ? std::string_view("toLinear") : word);
     return findShaderMember("glsl", word);
 }

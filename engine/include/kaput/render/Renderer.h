@@ -67,10 +67,13 @@ struct FrameUniforms {
     // Kopia sceny dla przezroczystych (Renderer::beginTransparentPass): set 0, binding 5 = kolor, 6 = glebia.
     glm::mat4 invViewProj{1.0f};   // odwrotnosc viewProj (glebia -> pozycja)
     glm::vec4 sceneParams{0.0f};   // x = kopia sceny dostepna (0/1), y = liczba mipow koloru, z = odbicia SSR, w = zarezerwowane
+    // Chmury wolumetryczne (frame.glsl: kaputClouds, cloudShadow).
+    glm::vec4 cloudParams{0.0f};   // x = zachmurzenie 0..1 (0 = brak), y = kroki raymarchingu (0 = plaska warstwa)
+    glm::vec4 cloudOrigin{0.0f};   // xyz = pozycja renderowania -> wspolrzedne chmur (origin - wiatr, xz modulo okres), w = sila cieni
     // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
     // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
-static_assert(sizeof(FrameUniforms) == 592, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+static_assert(sizeof(FrameUniforms) == 624, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
 
 // Swiatlo punktowe / reflektor na GPU (std430, frame.glsl: KaputLight). Kolor liniowy, juz razy jasnosc.
 struct GpuLight {

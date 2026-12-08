@@ -22,6 +22,8 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 cameraForward;     // xyz = kierunek patrzenia kamery
     mat4 invViewProj;       // odwrotnosc viewProj (glebia ekranu -> pozycja)
     vec4 sceneParams;       // x = kopia sceny dostepna, y = liczba mipow koloru, z = odbicia SSR wlaczone
+    vec4 cloudParams;       // x = zachmurzenie 0..1, y = kroki raymarchingu chmur (0 = plaska warstwa)
+    vec4 cloudOrigin;       // xyz = przesuniecie: pozycja renderowania -> wspolrzedne chmur (wiatr), w = sila cieni chmur
 } frame;
 
 // Mapa cieni slonca (warstwa = kaskada). Uzywaj przez shadowFactor().
@@ -75,8 +77,173 @@ vec3 kaputSky(vec3 dir, float sunDisk) {
 }
 vec3 skyColor(vec3 dir) { return kaputSky(dir, 1.0); }
 
-// 1 = w pelnym sloncu, 0 = w cieniu. renderPos = pozycja w przestrzeni renderowania, normal = normalna.
-float shadowFactor(vec3 renderPos, vec3 normal) {
+// --- Chmury (wolumetryczne) ---
+// Warstwa chmur kaputCloudBottom..kaputCloudTop (m nad poziomem morza). Szum okresowy w xz (okres 1024 km),
+// wspolrzedne: pozycja renderowania + frame.cloudOrigin (floating origin + wiatr, zawiniete na CPU).
+const float kaputCloudBottom = 1500.0;
+const float kaputCloudTop = 3600.0;
+const float kaputCloudScale = 4000.0; // rozmiar komorki pogody (m); 256 komorek = okres
+const float kaputCloudPeriod = 256.0;
+
+float kaputHash3(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+// Szum wartosci 3D, okresowy w x i z (period komorek).
+float kaputNoise3(vec3 p, float period) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 x0 = mod(i.xz, period), x1 = mod(i.xz + 1.0, period);
+    float a = kaputHash3(vec3(x0.x, i.y, x0.y)), b = kaputHash3(vec3(x1.x, i.y, x0.y));
+    float c = kaputHash3(vec3(x0.x, i.y, x1.y)), d = kaputHash3(vec3(x1.x, i.y, x1.y));
+    float e = kaputHash3(vec3(x0.x, i.y + 1.0, x0.y)), g = kaputHash3(vec3(x1.x, i.y + 1.0, x0.y));
+    float h = kaputHash3(vec3(x0.x, i.y + 1.0, x1.y)), k = kaputHash3(vec3(x1.x, i.y + 1.0, x1.y));
+    return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.z), mix(mix(e, g, f.x), mix(h, k, f.x), f.z), f.y);
+}
+float kaputNoise2(vec2 p, float period) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 x0 = mod(i, period), x1 = mod(i + 1.0, period);
+    float a = kaputHash3(vec3(x0, 7.0)), b = kaputHash3(vec3(x1.x, x0.y, 7.0));
+    float c = kaputHash3(vec3(x0.x, x1.y, 7.0)), d = kaputHash3(vec3(x1, 7.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Zachmurzenie 0..1 w punkcie (wspolrzedne chmur xz w m). octaves: 1..4.
+float kaputCloudCoverage(vec2 xz, int octaves) {
+    vec2 q = xz / kaputCloudScale;
+    float sum = 0.0, amp = 0.5, norm = 0.0, period = kaputCloudPeriod;
+    for (int o = 0; o < 4; ++o) {
+        if (o >= octaves) break;
+        sum += kaputNoise2(q + vec2(o * 17.0, o * 31.0), period) * amp;
+        norm += amp;
+        amp *= 0.5;
+        q *= 2.0;
+        period *= 2.0;
+    }
+    float w = sum / norm;
+    float cover = frame.cloudParams.x;
+    return clamp((w - mix(0.78, 0.22, cover)) * 3.2, 0.0, 1.0);
+}
+
+// Gestosc chmury (0..1) w punkcie (wspolrzedne chmur, y = wysokosc n.p.m.). detail = oktawy szumu 3D (0..2).
+float kaputCloudDensity(vec3 p, int weatherOctaves, int detail) {
+    float h = (p.y - kaputCloudBottom) / (kaputCloudTop - kaputCloudBottom);
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float c = kaputCloudCoverage(p.xz, weatherOctaves);
+    if (c <= 0.0) return 0.0;
+    // Kumulusy: plaska podstawa, zaokraglone wierzcholki - gestsze komorki siegaja wyzej.
+    float base = c * smoothstep(0.0, 0.1, h) * (1.0 - smoothstep(0.25 + 0.7 * c, 1.0, h));
+    if (detail <= 0) return base;
+    // Okresy szumu 3D dziela okres chmur (1024 km): 1000 m -> 1024 komorki, 250 m -> 4096.
+    float n = kaputNoise3(p / 1000.0, 1024.0) * 0.65;
+    if (detail > 1) n += kaputNoise3(p / 250.0 + vec3(0.0, frame.time.x * 0.004, 0.0), 4096.0) * 0.35;
+    else n += 0.175;
+    return clamp((base - (1.0 - n) * 0.6) * 2.5, 0.0, 1.0);
+}
+
+float kaputHg(float c, float g) { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5) * 0.25; }
+
+// Swiatlo chmury: slonce (przez warstwe w strone slonca) + otoczenie z nieba.
+vec3 kaputCloudAmbient(float h) {
+    vec3 sky = toLinear(frame.skyFog.rgb);
+    float day = smoothstep(-0.1, 0.25, normalize(frame.sunDir.xyz).y);
+    return mix(sky * 0.45, sky * 1.05, h) * (0.25 + 0.75 * day) * (0.6 + frame.sunDir.w);
+}
+
+// Chmury w kierunku dir od punktu renderPos: rgb = swiatlo chmur (liniowe), a = przepuszczalnosc (1 = brak chmur).
+// steps = liczba krokow (0 = plaska warstwa, tania - np. do odbic). jitter 0..1 (rozmycie schodkow).
+vec4 kaputClouds(vec3 renderPos, vec3 dir, int steps, float jitter) {
+    if (frame.cloudParams.x <= 0.001) return vec4(0.0, 0.0, 0.0, 1.0);
+    dir = normalize(dir);
+    vec3 ro = renderPos + frame.cloudOrigin.xyz;
+    vec3 sun = normalize(frame.sunDir.xyz);
+    vec3 sunLin = toLinear(sunColor()) * 2.2;
+    float cosT = dot(dir, sun);
+    float phase = mix(kaputHg(cosT, 0.65), kaputHg(cosT, -0.25), 0.35) * 4.0 + 0.35;
+
+    if (steps <= 0) {
+        // Plaska warstwa na wysokosci srodka.
+        float mid = (kaputCloudBottom + kaputCloudTop) * 0.5;
+        if (abs(dir.y) < 1e-3 || (mid - ro.y) / dir.y <= 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
+        float t = (mid - ro.y) / dir.y;
+        vec3 p = ro + dir * t;
+        float c = kaputCloudCoverage(p.xz, 3);
+        float toward = kaputCloudCoverage(p.xz + sun.xz / max(sun.y, 0.15) * 300.0, 2);
+        float alpha = smoothstep(0.0, 0.5, c) * (1.0 - smoothstep(20000.0, 60000.0, t));
+        vec3 col = sunLin * exp(-toward * 3.0) * phase * 0.6 + kaputCloudAmbient(0.6);
+        return vec4(col * alpha, 1.0 - alpha);
+    }
+
+    // Odcinek promienia w warstwie chmur.
+    float tA, tB;
+    if (abs(dir.y) < 1e-4) {
+        if (ro.y < kaputCloudBottom || ro.y > kaputCloudTop) return vec4(0.0, 0.0, 0.0, 1.0);
+        tA = 0.0;
+        tB = 40000.0;
+    } else {
+        float t0 = (kaputCloudBottom - ro.y) / dir.y, t1 = (kaputCloudTop - ro.y) / dir.y;
+        tA = max(min(t0, t1), 0.0);
+        tB = max(t0, t1);
+    }
+    if (tB <= 0.0 || tA > 60000.0) return vec4(0.0, 0.0, 0.0, 1.0);
+    tB = min(tB, tA + 12000.0);
+    // Przy horyzoncie promien biegnie dlugo przez warstwe - wiecej krokow.
+    int n = int(float(steps) * (1.0 + 1.5 * (1.0 - smoothstep(0.05, 0.4, abs(dir.y)))));
+    float dt = (tB - tA) / float(n);
+    float t = tA + dt * jitter;
+    vec3 light = vec3(0.0);
+    float trans = 1.0;
+    const float sigma = 0.012; // tlumienie na metr przy gestosci 1
+    for (int i = 0; i < 320; ++i) {
+        if (i >= n || trans < 0.03) break;
+        vec3 p = ro + dir * t;
+        float d = kaputCloudDensity(p, 3, 2);
+        if (d > 0.0) {
+            // Cien w chmurze: kilka probek w strone slonca.
+            float od = 0.0;
+            float ls = 90.0;
+            vec3 lp = p;
+            for (int j = 0; j < 4; ++j) {
+                lp += sun * ls;
+                od += kaputCloudDensity(lp, 2, 1) * ls;
+                ls *= 1.9;
+            }
+            float h = (p.y - kaputCloudBottom) / (kaputCloudTop - kaputCloudBottom);
+            float beer = exp(-sigma * od);
+            float powder = 1.0 - exp(-sigma * od * 2.0 - d * 0.6);
+            vec3 s = sunLin * beer * phase * mix(1.0, powder, 0.5) + kaputCloudAmbient(h);
+            float ext = exp(-sigma * d * dt);
+            light += trans * s * (1.0 - ext);
+            trans *= ext;
+        }
+        t += dt;
+    }
+    // Perspektywa powietrzna: daleko chmury rozplywaja sie w kolorze horyzontu.
+    float haze = 1.0 - exp(-tA / 30000.0);
+    float a = 1.0 - trans;
+    light = mix(light, toLinear(frame.skyFog.rgb) * a, haze * 0.8);
+    trans = mix(trans, 1.0, haze * haze * 0.6);
+    return vec4(light * mix(1.0, 0.4, haze * haze * 0.6), trans);
+}
+
+// Cien chmur na ziemi: 1 = slonce, mniej = chmura miedzy punktem a sloncem. Tanie (2D).
+float cloudShadow(vec3 renderPos) {
+    if (frame.cloudParams.x <= 0.001) return 1.0;
+    vec3 sun = normalize(frame.sunDir.xyz);
+    if (sun.y < 0.03) return 1.0;
+    vec3 p = renderPos + frame.cloudOrigin.xyz;
+    float mid = (kaputCloudBottom + kaputCloudTop) * 0.5;
+    vec2 q = p.xz + sun.xz * ((mid - p.y) / sun.y);
+    float c = kaputCloudCoverage(q, 3);
+    return 1.0 - smoothstep(0.0, 0.55, c) * 0.8 * frame.cloudOrigin.w;
+}
+
+// Cien z mapy cieni slonca (bez chmur). Uzywaj shadowFactor.
+float kaputSunShadow(vec3 renderPos, vec3 normal) {
     if (frame.shadowParams.x < 0.5) return 1.0;
     float d = length(renderPos - frame.cameraPos.xyz);
     if (d >= frame.shadowParams.z) return 1.0;
@@ -99,6 +266,9 @@ float shadowFactor(vec3 renderPos, vec3 normal) {
     float fade = smoothstep(0.8, 1.0, d / frame.shadowParams.z);
     return mix(1.0, mix(lit, 1.0, fade), frame.shadowParams.w);
 }
+
+// 1 = w pelnym sloncu, 0 = w cieniu (mapa cieni + cienie chmur). renderPos = pozycja renderowania, normal = normalna.
+float shadowFactor(vec3 renderPos, vec3 normal) { return kaputSunShadow(renderPos, normal) * cloudShadow(renderPos); }
 
 // BRDF (GGX + Lambert) dla swiatla z kierunku l: (rozproszone + odbite) * cos. Wartosci liniowe.
 vec3 kaputBrdf(vec3 n, vec3 v, vec3 l, vec3 base, float r, float m, vec3 f0) {

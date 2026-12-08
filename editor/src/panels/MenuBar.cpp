@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include <cstring>
 #include <imgui.h>
@@ -140,6 +141,13 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             ImGui::MenuItem("Bloom (poświata)", nullptr, &custom.bloom);
             ImGui::MenuItem("Odbicia na wodzie (SSR)", nullptr, &custom.screenReflections);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Odbicia terenu i obiektów w wodzie i szkle (przestrzeń ekranu).");
+            if (ImGui::BeginMenu("Chmury")) {
+                const std::pair<int, const char*> levels[] = {{0, "Płaskie (najszybsze)"}, {16, "Niska"}, {32, "Wysoka"}, {64, "Epicka"}};
+                for (const auto& [steps, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.cloudSteps == steps)) custom.cloudSteps = steps;
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Jakość chmur wolumetrycznych (liczba kroków na piksel nieba).");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

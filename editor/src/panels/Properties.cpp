@@ -549,6 +549,14 @@ void lightingProperties(EditorContext& ctx) {
     ImGui::SliderFloat("##shadowDistance", &l.shadowDistance, 20.0f, 2000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
     trackEdit(ctx);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dalej - więcej cieni, ale mniej ostre z bliska.");
+    row("Zachmurzenie");
+    ImGui::SliderFloat("##cloudCover", &l.cloudCover, 0.0f, 1.0f, "%.2f");
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0 = bezchmurnie, 0.4 = pojedyncze kumulusy, 1 = pochmurno. Chmury rzucają cienie na teren.");
+    row("Wiatr chmur (m/s)");
+    ImGui::SliderFloat("##cloudSpeed", &l.cloudSpeed, 0.0f, 60.0f, "%.0f");
+    trackEdit(ctx);
     ImGui::EndTable();
 
     // Efekty koncowego obrazu (scena liczona w HDR): ekspozycja, poswiata, korekcja koloru.

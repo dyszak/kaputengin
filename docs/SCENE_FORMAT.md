@@ -42,6 +42,8 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `lighting.fogDensity` | float | gęstość mgły wykładniczej (1/m) |
 | `lighting.shadows` | bool | cienie słońca (domyślnie `true`) |
 | `lighting.shadowDistance` | float | zasięg cieni od kamery w metrach (domyślnie 350) |
+| `lighting.cloudCover` | float | zachmurzenie 0–1 (0 = bezchmurnie, domyślnie 0.4) |
+| `lighting.cloudSpeed` | float | prędkość wiatru niosącego chmury w m/s (domyślnie 10) |
 | `terrain.water` | bool | morze na wysokości 0 (domyślnie `true`) |
 | `terrain.waterColor` | vec3 | kolor głębokiej wody |
 | `terrain.waterOpacity` | float | mętność wody 0–1 (0 = krystalicznie czysta; im wyżej, tym szybciej głębia przechodzi w `waterColor`) |

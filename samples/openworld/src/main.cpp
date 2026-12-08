@@ -11,6 +11,7 @@
 // Argumenty: --camera x y z yaw pitch  (pozycja startowa kamery, np. do zrzutow ekranu)
 //            --quality low|medium|high|epic  (jakosc grafiki, domyslnie high)
 //            --waves 0..1  (stan morza: 0 = gladko, 1 = sztorm)
+//            --clouds 0..1  (zachmurzenie)
 
 #include <kaput/Engine.h>
 #include <kaput/camera/FlyCamera.h>
@@ -36,6 +37,7 @@ public:
     }
 
     void setWaves(float waves) { m_scene.settings().terrain.waterWaves = waves; }
+    void setClouds(float cover) { m_scene.settings().lighting.cloudCover = cover; }
 
     void onInit(Engine& engine) override {
         m_sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
@@ -133,6 +135,7 @@ int main(int argc, char** argv) {
         }
         for (int i = 1; i + 1 < argc; ++i)
             if (!std::strcmp(argv[i], "--waves")) app.setWaves(static_cast<float>(std::atof(argv[i + 1])));
+            else if (!std::strcmp(argv[i], "--clouds")) app.setClouds(static_cast<float>(std::atof(argv[i + 1])));
         return engine.run(app);
     } catch (const std::exception& e) {
         log::error("Fatal: {}", e.what());

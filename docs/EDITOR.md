@@ -99,7 +99,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
 ## Grafika
 
 - **Lighting** (Eksplorator): kierunek słońca, kolor nieba (= horyzont i mgła), otoczenie, mgła, **Cienie**
-  i **Zasięg cieni**. Niebo, słońce i wieczorne barwy liczą się z tych ustawień.
+  i **Zasięg cieni**, **Zachmurzenie** (0 = bezchmurnie, 1 = pochmurno; chmury rzucają cienie) i **Wiatr chmur**.
+  Niebo, słońce, chmury i wieczorne barwy liczą się z tych ustawień.
 - **Terrain**: **Woda** (morze na wysokości 0: fale, załamanie światła, przejrzystość zależna od głębokości, piana
   przy brzegu, odbicia), **Kolor wody** (kolor głębi), **Mętność wody** (0 = krystalicznie czysta), **Stan morza** (0 = gładka tafla, 1 = sztorm z białymi grzywami). Tekstury terenu:
   `assets/textures/terrain/{grass,rock,sand,snow}.png` (podmień pliki – hot reload; brak pliku = kolor jednolity).
@@ -111,7 +112,7 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   w porządku (clustered forward); materiał z `s.emissive` > 1 daje poświatę – np. klosz latarni w scenie demo.
 - **Widok → Grafika**: jakość **Niska / Średnia / Wysoka / Epicka** (MSAA, rozdzielczość renderowania, mapa cieni,
   zasięg cieni, bloom, limit świateł, odbicia SSR) oraz osobno MSAA, rozdzielczość renderowania (50–200%), mapa cieni,
-  bloom i **Odbicia na wodzie (SSR)** (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
+  bloom, **Odbicia na wodzie (SSR)** i **Chmury** (płaskie / niska / wysoka / epicka) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
 
 ## Materiały (własne shadery)
 
