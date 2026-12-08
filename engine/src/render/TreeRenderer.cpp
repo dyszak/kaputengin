@@ -33,6 +33,10 @@ constexpr std::uint32_t kCascades = 4;
 constexpr std::uint32_t kImpostorBucket = 2 * K;
 constexpr std::uint32_t kShadowBucket = 2 * K + 1;
 constexpr std::uint32_t kBuckets = kShadowBucket + kCascades * K;
+// Drugi komplet kubelkow kadru (pelne, uproszczone, impostory) dla drzew odslonietych w przebiegu 2 Hi-Z.
+constexpr std::uint32_t kOccludedBucket = kBuckets;
+constexpr std::uint32_t kAllBuckets = kBuckets + kShadowBucket;
+constexpr std::uint32_t kMaxCandidates = 65536; // lista kandydatow przebiegu 2
 // Pojemnosc kubelka (instancji): pelne / uproszczone (na rodzaj), impostory (wszystkie), cienie (na kaskade i rodzaj).
 const glm::uvec4 kCaps(2048, 6144, 131072, 4096);
 constexpr std::uint32_t kMaxChunks = 1024;
@@ -79,8 +83,15 @@ struct CullPush { // tree_cull.comp: Push
     std::uint32_t commands[2];
     std::uint32_t kinds[2];
     glm::vec4 shadow;
+    glm::uvec4 occ;
+    std::uint32_t candidates[2];
 };
-static_assert(sizeof(CullPush) == 96 && sizeof(CullPush) <= 128);
+static_assert(sizeof(CullPush) == 120 && sizeof(CullPush) <= 128);
+struct CandidateHeader { // tree_cull.comp: Candidates (bez listy)
+    glm::uvec4 header;   // VkDispatchIndirectCommand + liczba kandydatow
+    glm::uvec4 counters; // x: zasloniete po przebiegu 2
+};
+static_assert(sizeof(CandidateHeader) == 32);
 
 void splitAddress(VkDeviceAddress a, std::uint32_t (&out)[2]) {
     out[0] = static_cast<std::uint32_t>(a & 0xffffffffu);
@@ -88,6 +99,7 @@ void splitAddress(VkDeviceAddress a, std::uint32_t (&out)[2]) {
 }
 
 std::uint32_t bucketBase(std::uint32_t bucket) {
+    if (bucket >= kOccludedBucket) return bucketBase(kBuckets - 1) + kCaps.w + bucketBase(bucket - kOccludedBucket);
     const std::uint32_t lod1Base = K * kCaps.x;
     const std::uint32_t impostorBase = lod1Base + K * kCaps.y;
     const std::uint32_t shadowBase = impostorBase + kCaps.z;
@@ -212,10 +224,15 @@ TreeRenderer::TreeRenderer(Renderer& renderer, double chunkSize) : m_renderer(re
     createPipelines();
 
     constexpr VkBufferUsageFlags kAddressed = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-    m_draws = renderer.createDeviceBuffer(sizeof(GpuTreeDraw) * bucketBase(kBuckets), kAddressed); // za ostatnim kubelkiem
-    m_commands = renderer.createDeviceBuffer(sizeof(VkDrawIndexedIndirectCommand) * kBuckets,
+    m_draws = renderer.createDeviceBuffer(sizeof(GpuTreeDraw) * bucketBase(kAllBuckets), kAddressed); // za ostatnim kubelkiem
+    m_commands = renderer.createDeviceBuffer(sizeof(VkDrawIndexedIndirectCommand) * kAllBuckets,
                                              kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    m_candidates = renderer.createDeviceBuffer(sizeof(CandidateHeader) + sizeof(glm::uvec2) * kMaxCandidates,
+                                               kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    for (std::uint32_t i = 0; i < Renderer::kFramesInFlight; ++i)
+        m_readback[i] = renderer.createReadbackBuffer(sizeof(CandidateHeader), &m_readbackMapped[i]);
     for (std::uint32_t i = 0; i < Renderer::kFramesInFlight; ++i)
         m_chunkList[i] = renderer.createMappedBuffer(sizeof(GpuChunk) * kMaxChunks, kAddressed, &m_chunkListMapped[i]);
 }
@@ -230,8 +247,9 @@ TreeRenderer::~TreeRenderer() {
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
     vkDestroyDescriptorPool(dev, m_pool, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_setLayout, nullptr);
-    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_kinds, &m_draws, &m_commands}) m_renderer.destroyBuffer(*b);
+    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_kinds, &m_draws, &m_commands, &m_candidates}) m_renderer.destroyBuffer(*b);
     for (GpuBuffer& b : m_chunkList) m_renderer.destroyBuffer(b);
+    for (GpuBuffer& b : m_readback) m_renderer.destroyBuffer(b);
     destroyAtlas(m_color);
     destroyAtlas(m_normal);
     vkDestroyImageView(dev, m_captureDepthView, nullptr);
@@ -565,9 +583,20 @@ void TreeRenderer::capture(VkCommandBuffer cmd) {
 }
 
 void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const world::WorldPos& camera,
-                           const TreeParams& params) {
+                           const TreeParams& params, bool occlusion) {
     m_ready = false;
+    m_occlusion = false;
     m_stats = {};
+    // Wynik odrzucania z klatki, ktora ostatnio uzywala tego frameIndex (juz zakonczona).
+    const std::uint32_t fi = m_renderer.frameIndex();
+    if (m_readbackValid[fi]) {
+        m_renderer.invalidateMappedBuffer(m_readback[fi]);
+        CandidateHeader h;
+        std::memcpy(&h, m_readbackMapped[fi], sizeof(h));
+        m_stats.occluded = h.counters.x;
+        m_stats.occlusionCandidates = std::min<std::uint32_t>(h.header.w, kMaxCandidates);
+        m_readbackValid[fi] = false;
+    }
     m_params = params;
     if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA
         destroyPipelines();
@@ -599,17 +628,20 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     // Poprzednia klatka mogla jeszcze czytac polecenia i wybrane drzewa.
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, 0,
                   VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);
-    std::array<VkDrawIndexedIndirectCommand, kBuckets> commands{};
-    for (std::uint32_t b = 0; b < kBuckets; ++b) {
+    std::array<VkDrawIndexedIndirectCommand, kAllBuckets> commands{};
+    for (std::uint32_t bucket = 0; bucket < kAllBuckets; ++bucket) {
+        const std::uint32_t b = bucket >= kOccludedBucket ? bucket - kOccludedBucket : bucket;
         std::uint32_t range;
         if (b < K) range = b * 2;
         else if (b < 2 * K) range = (b - K) * 2 + 1;
         else if (b == kImpostorBucket) range = static_cast<std::uint32_t>(m_ranges.size() - 1);
         else range = ((b - kShadowBucket) % K) * 2 + 1;
         const Range& r = m_ranges[range];
-        commands[b] = {r.indexCount, 0, r.firstIndex, r.vertexOffset, 0};
+        commands[bucket] = {r.indexCount, 0, r.firstIndex, r.vertexOffset, 0};
     }
     vkCmdUpdateBuffer(cmd, m_commands.buffer, 0, sizeof(commands), commands.data());
+    const CandidateHeader header{glm::uvec4(0, 1, 1, 0), glm::uvec4(0)};
+    vkCmdUpdateBuffer(cmd, m_candidates.buffer, 0, sizeof(header), &header);
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
@@ -624,11 +656,16 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     splitAddress(m_renderer.bufferAddress(m_commands), push.commands);
     splitAddress(m_renderer.bufferAddress(m_kinds), push.kinds);
     push.shadow = glm::vec4(params.shadowDistance, 0.0f, 0.0f, 0.0f);
+    push.occ = glm::uvec4(occlusion ? 1u : 0u, kMaxCandidates, bucketBase(kOccludedBucket), kOccludedBucket);
+    splitAddress(m_renderer.bufferAddress(m_candidates), push.candidates);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cull);
     const VkDescriptorSet frameSet = m_renderer.frameSet();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullLayout, 0, 1, &frameSet, 0, nullptr);
     vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, (maxTrees + 63) / 64, count, 1);
+    static_assert(sizeof(push) == sizeof(m_cullPush));
+    std::memcpy(m_cullPush.data(), &push, sizeof(push));
+    m_occlusion = occlusion;
 
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
@@ -636,6 +673,35 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     m_tile = glm::vec4(static_cast<float>(std::fmod(floatingOrigin.x, kTilePeriod)),
                        static_cast<float>(std::fmod(floatingOrigin.z, kTilePeriod)), 0.0f, 0.0f);
     m_ready = true;
+}
+
+void TreeRenderer::cullOccluded(VkCommandBuffer cmd) {
+    if (!m_ready || !m_occlusion) return;
+    // Kandydaci z przebiegu 1 (zapis compute) -> naglowek jako dispatch posredni, lista i liczniki.
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    CullPush push;
+    std::memcpy(&push, m_cullPush.data(), sizeof(push));
+    push.occ.x = 2;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cull);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullLayout, 0, 1, &frameSet, 0, nullptr);
+    vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatchIndirect(cmd, m_candidates.buffer, 0);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_COPY_BIT,
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                      VK_ACCESS_2_TRANSFER_READ_BIT);
+    // Statystyki (odczyt w prepare za kFramesInFlight klatek).
+    const std::uint32_t fi = m_renderer.frameIndex();
+    const VkBufferCopy region{0, 0, sizeof(CandidateHeader)};
+    vkCmdCopyBuffer(cmd, m_candidates.buffer, m_readback[fi].buffer, 1, &region);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+                  VK_ACCESS_2_HOST_READ_BIT);
+    m_readbackValid[fi] = true;
 }
 
 void TreeRenderer::bindDraw(VkCommandBuffer cmd, VkPipeline pipeline, bool atlas) {
@@ -675,10 +741,19 @@ void TreeRenderer::render(VkCommandBuffer cmd) {
     drawBuckets(cmd, kImpostorBucket, 1, 0.0f);
 }
 
+void TreeRenderer::renderOccluded(VkCommandBuffer cmd) {
+    if (!m_ready || !m_occlusion || !m_pipeline) return;
+    bindDraw(cmd, m_pipeline, false);
+    drawBuckets(cmd, kOccludedBucket, 2 * K, 0.0f);
+    bindDraw(cmd, m_impostorPipeline, true);
+    drawBuckets(cmd, kOccludedBucket + kImpostorBucket, 1, 0.0f);
+}
+
 void TreeRenderer::renderVelocity(VkCommandBuffer cmd) {
     if (!m_ready || !m_velocityPipeline || m_params.wind <= 0.0f) return;
     bindDraw(cmd, m_velocityPipeline, false);
     drawBuckets(cmd, 0, 2 * K, 0.0f);
+    if (m_occlusion) drawBuckets(cmd, kOccludedBucket, 2 * K, 0.0f);
 }
 
 } // namespace kaput

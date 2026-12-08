@@ -1,0 +1,26 @@
+#version 450
+
+// Piramida Hi-Z (DepthPyramid): teksel poziomu = najdalsza glebia (reverse-Z: minimum) wszystkich tekseli
+// poziomu wyzej, ktore przykrywa - takze przy nieparzystych rozmiarach (do 3 x 3), wiec piramida jest zachowawcza.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D source; // kopia glebi sceny albo poprzedni mip
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D target;
+
+layout(push_constant) uniform Push {
+    ivec2 sourceSize;
+    ivec2 targetSize;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.targetSize))) return;
+    vec2 scale = vec2(pc.sourceSize) / vec2(pc.targetSize);
+    ivec2 a = ivec2(floor(vec2(p) * scale));
+    ivec2 b = min(ivec2(ceil(vec2(p + 1) * scale)) - 1, pc.sourceSize - 1);
+    float d = 1.0;
+    for (int y = a.y; y <= b.y; ++y)
+        for (int x = a.x; x <= b.x; ++x) d = min(d, texelFetch(source, ivec2(x, y), 0).r);
+    imageStore(target, p, vec4(d));
+}

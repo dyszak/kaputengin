@@ -122,8 +122,10 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   **Trawa** (wyłączona / 45 m / 70 m / 110 m – zasięg i gęstość; na Niskiej bez trawy), **Cienie trawy** (źdźbła
   rzucają cień; od Wysokiej), **Drzewa** (wyłączone / 500 m / 900 m / 1,5 km / 2,5 km – zasięg i odległość
   pełnych siatek), **Odrzucanie małych obiektów** (distance culling: Party mniejsze na ekranie niż próg
-  nie są rysowane; wyłączone / minimalne / słabe / średnie / mocne) (wtedy jakość = Własna). Zmiana od razu; to
-  ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości i drzew w zasięgu.
+  nie są rysowane; wyłączone / minimalne / słabe / średnie / mocne), **Odrzucanie zasłoniętych (Hi-Z)** (occlusion
+  culling: drzewa za wzgórzami i innymi obiektami nie są rysowane) (wtedy jakość = Własna). Zmiana od razu; to
+  ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew
+  w zasięgu i drzew odrzuconych jako zasłonięte.
 
 ## Materiały (własne shadery)
 

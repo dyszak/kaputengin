@@ -209,6 +209,10 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 ImGui::SetTooltip("Distance culling: Party, które z daleka są na ekranie mniejsze niż próg, nie są\n"
                                   "rysowane ani nie rzucają cienia. Odległość dla pojedynczego Partu: Właściwości →\n"
                                   "DrawDistance.");
+            ImGui::MenuItem("Odrzucanie zasłoniętych (Hi-Z)", nullptr, &custom.occlusionCulling);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Occlusion culling: drzewa schowane za wzgórzami i innymi obiektami nie są rysowane\n"
+                                  "(piramida głębi, sprawdzanie w dwóch przebiegach – nic nie znika przy odsłanianiu).");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

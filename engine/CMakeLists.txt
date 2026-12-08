@@ -75,6 +75,7 @@ add_library(kaput STATIC
     src/render/SkyProbe.cpp
     src/render/SceneRenderer.cpp
     src/render/TreeRenderer.cpp
+    src/render/DepthPyramid.cpp
     src/camera/FlyCamera.cpp
     src/ui/ImGuiLayer.cpp
 )
@@ -114,6 +115,7 @@ kaput_compile_shaders(kaput
     shaders/env_capture.comp
     shaders/env_filter.comp
     shaders/tree_cull.comp
+    shaders/hiz.comp
     shaders/tree.vert
     shaders/tree.frag
     shaders/tree_shadow.vert

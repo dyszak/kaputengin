@@ -1449,6 +1449,10 @@ void surfaceEffects() {
     farTrees.treeDistance = 1e6f;
     farTrees.treeDetail = 0.0f;
     CHECK(sanitized(farTrees).treeDistance == 5000.0f && sanitized(farTrees).treeDetail == 0.25f);
+    // Odrzucanie zaslonietych (Hi-Z) tanie - wlaczone we wszystkich presetach i domyslnie.
+    CHECK(GraphicsSettings{}.occlusionCulling);
+    for (GraphicsQuality q : {GraphicsQuality::Low, GraphicsQuality::Medium, GraphicsQuality::High, GraphicsQuality::Epic})
+        CHECK(graphicsPreset(q).occlusionCulling);
     GraphicsSettings hugeCull;
     hugeCull.minObjectSize = 5.0f;
     CHECK(sanitized(hugeCull).minObjectSize == 0.05f);

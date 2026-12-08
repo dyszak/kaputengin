@@ -74,6 +74,7 @@ Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) 
     m_post = std::make_unique<PostProcess>(*this, kSceneColorFormat, m_swapchain->format());
     m_effects = std::make_unique<ScreenEffects>(*this);
     m_skyProbe = std::make_unique<SkyProbe>(*this);
+    m_hiz = std::make_unique<DepthPyramid>(*this);
     writeEnvironmentDescriptors();
     createSwapchainResources();
     createShadowMap(m_graphics.shadowMapSize);
@@ -110,6 +111,7 @@ Renderer::~Renderer() {
 
     destroySwapchainResources();
     m_effects.reset();
+    m_hiz.reset();
     m_skyProbe.reset();
     m_post.reset();
     for (auto& f : m_frames) {
@@ -134,6 +136,7 @@ void Renderer::createFrames() {
     // Binding 2-4: swiatla, klastry (offset, liczba) i listy indeksow swiatel (storage buffers).
     // Binding 5-6: kopia koloru i glebi sceny (beginTransparentPass), zapisywane w createSwapchainResources.
     // Binding 7-8: oswietlenie z otoczenia (SkyProbe: odbicia, swiatlo rozproszone).
+    // Binding 9: piramida Hi-Z (DepthPyramid), zapisywana w createSwapchainResources.
     // Wszystkie widoczne tez w compute (np. niebo do SkyProbe).
     constexpr VkShaderStageFlags kFrameStages =
         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
@@ -174,16 +177,20 @@ void Renderer::createFrames() {
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
          .descriptorCount = 1,
          .stageFlags = kFrameStages},
+        {.binding = 9,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .descriptorCount = 1,
+         .stageFlags = kFrameStages},
     };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 9,
+        .bindingCount = 10,
         .pBindings = bindings,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &layoutInfo, nullptr, &m_frameSetLayout));
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * 5},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * 6},
                                               {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight * 3}};
     const VkDescriptorPoolCreateInfo descPoolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -367,22 +374,25 @@ void Renderer::createSwapchainResources() {
     depthCopyView.image = m_depthCopyImage;
     KAPUT_VK_CHECK(vkCreateImageView(dev, &depthCopyView, nullptr, &m_depthCopyView));
     m_copiesInitialized = false;
+    m_hiz->resize(m_sceneExtent, m_depthCopyView, m_depthSampler);
+    m_hizBuiltFrame = kNoFrame;
     for (auto& f : m_frames) {
         const VkDescriptorImageInfo images[] = {
             {m_copySampler, m_sceneCopyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {m_depthSampler, m_depthCopyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-        VkWriteDescriptorSet writes[2];
-        for (std::uint32_t i = 0; i < 2; ++i) {
+            {m_depthSampler, m_depthCopyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {m_hiz->sampler(), m_hiz->view(), VK_IMAGE_LAYOUT_GENERAL}};
+        VkWriteDescriptorSet writes[3];
+        for (std::uint32_t i = 0; i < 3; ++i) {
             writes[i] = VkWriteDescriptorSet{
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .dstSet = f.frameSet,
-                .dstBinding = 5 + i,
+                .dstBinding = i < 2 ? 5 + i : 9,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                 .pImageInfo = &images[i],
             };
         }
-        vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
+        vkUpdateDescriptorSets(dev, 3, writes, 0, nullptr);
     }
 
     if (m_samples != VK_SAMPLE_COUNT_1_BIT) {
@@ -408,6 +418,7 @@ void Renderer::destroySwapchainResources() {
     for (auto s : m_renderFinished) vkDestroySemaphore(dev, s, nullptr);
     m_renderFinished.clear();
     if (m_effects) m_effects->destroyTargets();
+    if (m_hiz) m_hiz->destroyTargets();
     if (m_depthView) vkDestroyImageView(dev, m_depthView, nullptr);
     if (m_depthImage) vmaDestroyImage(m_context->allocator(), m_depthImage, m_depthAllocation);
     m_depthView = VK_NULL_HANDLE;
@@ -684,6 +695,7 @@ FrameContext* Renderer::beginFrame() {
     m_uniformsSet = false;
     m_envUpdated = false;
     m_velocityDraw = nullptr;
+    m_occlusionPass = nullptr;
     // TAA: przesuniecie subpikselowe tej klatki (NDC) - SceneRenderer dokleja je do macierzy kamery.
     if (m_graphics.taa) {
         const glm::vec2 j = ScreenEffects::jitter(m_frameNumber);
@@ -826,6 +838,13 @@ void Renderer::beginTransparentPass() {
     VkCommandBuffer cmd = m_current.cmd;
     vkCmdEndRendering(cmd);
     copySceneForTransparent(cmd);
+    // Piramida Hi-Z z glebi nieprzezroczystych, potem drugi przebieg odrzucania zaslonietych (setOcclusionPass).
+    if (m_graphics.occlusionCulling) {
+        m_hiz->build(cmd);
+        m_hizBuiltFrame = m_frameNumber;
+        if (m_occlusionPass) m_occlusionPass(cmd);
+    }
+    m_occlusionPass = nullptr;
     // SSAO z glebi nieprzezroczystych, nakladane na obraz przed woda i przezroczystymi.
     const bool ssao = m_graphics.ssao && m_uniformsSet;
     if (ssao) m_effects->computeAo(cmd, frameSet(), m_frameNumber, m_graphics.ssaoSamples, 1.0f, 1.0f);
@@ -1158,6 +1177,28 @@ GpuBuffer Renderer::createMappedBuffer(VkDeviceSize size, VkBufferUsageFlags usa
 
 void Renderer::flushMappedBuffer(const GpuBuffer& buffer) {
     if (buffer) vmaFlushAllocation(m_context->allocator(), buffer.allocation, 0, buffer.size);
+}
+
+GpuBuffer Renderer::createReadbackBuffer(VkDeviceSize size, void** mapped) {
+    GpuBuffer result;
+    result.size = size;
+    const VkBufferCreateInfo info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                  .size = size,
+                                  .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo alloc{};
+    alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+    alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo allocInfo{};
+    KAPUT_VK_CHECK(vmaCreateBuffer(m_context->allocator(), &info, &alloc, &result.buffer, &result.allocation, &allocInfo));
+    if (mapped) {
+        *mapped = allocInfo.pMappedData;
+        std::memset(*mapped, 0, static_cast<std::size_t>(size));
+    }
+    return result;
+}
+
+void Renderer::invalidateMappedBuffer(const GpuBuffer& buffer) {
+    if (buffer) vmaInvalidateAllocation(m_context->allocator(), buffer.allocation, 0, buffer.size);
 }
 
 GpuTexture Renderer::createTexture(const std::uint8_t* rgba, std::uint32_t width, std::uint32_t height) {

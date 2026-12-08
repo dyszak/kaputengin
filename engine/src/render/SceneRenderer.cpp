@@ -193,7 +193,11 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                 .density = terrain.forestDensity,
                                 .wind = terrain.wind,
                                 .shadowDistance = shadows ? shadowDistance : 0.0f};
-    m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams);
+    // Odrzucanie zaslonietych: przebieg 1 z piramida Hi-Z poprzedniej klatki, przebieg 2 po nieprzezroczystych.
+    m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams,
+                            sceneCopy && m_renderer.hizHistoryValid());
+    if (m_treeRenderer->occlusionActive())
+        m_renderer.setOcclusionPass([this](VkCommandBuffer occlusionCmd) { m_treeRenderer->cullOccluded(occlusionCmd); });
     if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
@@ -214,6 +218,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_meshRenderer->renderOpaque(cmd);
     m_environment->renderSky(cmd, uniforms.invViewProj);
     if (sceneCopy) m_renderer.beginTransparentPass();
+    m_treeRenderer->renderOccluded(cmd); // drzewa odsloniete w tej klatce (przebieg 2 Hi-Z)
     if (water && !options.wireframe) {
         const double radius = std::max(2, terrain.viewDistance) * world::kDefaultChunkSize;
         m_environment->renderWater(cmd, camera.position, m_origin.origin(), radius, terrain.waterColor,

@@ -33,6 +33,8 @@ struct GraphicsSettings {
                                         // ekranu) nie sa rysowane ani nie rzucaja cienia; 0 = wylaczone
     float treeDistance = 1500.0f;       // zasieg drzew (m; dalej impostory znikaja), 0 = bez drzew
     float treeDetail = 1.0f;            // mnoznik odleglosci pelnych siatek drzew (dalej uproszczone i impostory)
+    bool occlusionCulling = true;       // odrzucanie zaslonietych (piramida Hi-Z, dwa przebiegi): drzewa za
+                                        // wzgorzami i innymi obiektami nie sa rysowane
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };
@@ -52,16 +54,16 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
     s.quality = q;
     switch (q) {
     case GraphicsQuality::Low:
-        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0, false, false, 8, 0.0f, 20.0f, false, false, 0.006f, 500.0f, 0.5f};
+        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0, false, false, 8, 0.0f, 20.0f, false, false, 0.006f, 500.0f, 0.5f, true};
         break;
     case GraphicsQuality::Medium:
-        s = {q, 1, 0.75f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f, true, false, 0.004f, 900.0f, 0.75f}; // upscaling TAA
+        s = {q, 1, 0.75f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f, true, false, 0.004f, 900.0f, 0.75f, true}; // upscaling TAA
         break;
     case GraphicsQuality::High:
-        s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12, 70.0f, 45.0f, true, true, 0.0025f, 1500.0f, 1.0f};
+        s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12, 70.0f, 45.0f, true, true, 0.0025f, 1500.0f, 1.0f, true};
         break;
     case GraphicsQuality::Epic:
-        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16, 110.0f, 70.0f, true, true, 0.0015f, 2500.0f, 1.5f};
+        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16, 110.0f, 70.0f, true, true, 0.0015f, 2500.0f, 1.5f, true};
         break;
     default:
         break;

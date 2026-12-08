@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kaput/render/DepthPyramid.h"
 #include "kaput/render/GraphicsSettings.h"
 #include "kaput/render/PostProcess.h"
 #include "kaput/render/ScreenEffects.h"
@@ -145,6 +146,15 @@ public:
     // ScreenEffects::kVelocityFormat, bez glebi, 1 probka; set 0 = dane klatki), wywolywana w beginOverlayPass
     // po koncowej kopii glebi. Wazna tylko w tej klatce (beginFrame ja czysci).
     void setVelocityPass(std::function<void(VkCommandBuffer)> draw) { m_velocityDraw = std::move(draw); }
+    // Odrzucanie zaslonietych (GraphicsSettings::occlusionCulling): piramida Hi-Z z glebi nieprzezroczystych
+    // powstaje w beginTransparentPass (set 0 / binding 9). hizHistoryValid() = jest piramida z poprzedniej
+    // klatki (do pierwszego przebiegu odrzucania, z FrameUniforms::prevViewProj). Funkcja z setOcclusionPass
+    // (compute, poza renderowaniem) wola sie zaraz po zbudowaniu piramidy tej klatki - drugi przebieg
+    // odrzucania; obiekty, ktore wybierze, rysuje sie po beginTransparentPass. Wazna tylko w tej klatce.
+    void setOcclusionPass(std::function<void(VkCommandBuffer)> cull) { m_occlusionPass = std::move(cull); }
+    [[nodiscard]] bool hizHistoryValid() const {
+        return m_graphics.occlusionCulling && m_hizBuiltFrame != kNoFrame && m_hizBuiltFrame + 1 == m_frameNumber;
+    }
     // Upscaling TAA aktywny (renderScale < 1 i TAA): postprocess w rozdzielczosci okna.
     [[nodiscard]] bool taaUpscaling() const { return m_appliedUpscale; }
 
@@ -180,6 +190,10 @@ public:
     // na klatke w locie). *mapped dostaje wskaznik do zapisu.
     GpuBuffer createMappedBuffer(VkDeviceSize size, VkBufferUsageFlags usage, void** mapped);
     void flushMappedBuffer(const GpuBuffer& buffer);
+    // Bufor do odczytu wynikow GPU przez CPU (cel kopii; po jednym na klatke w locie, czytany po jej
+    // zakonczeniu, np. w nastepnym uzyciu tego frameIndex). Przed odczytem invalidateMappedBuffer.
+    GpuBuffer createReadbackBuffer(VkDeviceSize size, void** mapped);
+    void invalidateMappedBuffer(const GpuBuffer& buffer);
     // Indeks biezacej klatki w locie (0..kFramesInFlight-1) - do wyboru zasobow per klatka.
     [[nodiscard]] std::uint32_t frameIndex() const { return static_cast<std::uint32_t>(m_frameNumber % kFramesInFlight); }
     // Tekstura RGBA8 (UNORM - jak swapchain) z mipmapami liczonymi na GPU; gotowa od najblizszej klatki.
@@ -283,6 +297,10 @@ private:
     float m_appliedScale = 1.0f;
     bool m_appliedUpscale = false;
     std::function<void(VkCommandBuffer)> m_velocityDraw;
+    std::function<void(VkCommandBuffer)> m_occlusionPass;
+    std::unique_ptr<DepthPyramid> m_hiz; // piramida Hi-Z (set 0 / binding 9)
+    static constexpr std::uint64_t kNoFrame = ~std::uint64_t{0};
+    std::uint64_t m_hizBuiltFrame = kNoFrame;
     [[nodiscard]] bool wantsUpscale() const { return m_graphics.taa && m_graphics.renderScale < 0.999f; }
     std::unique_ptr<PostProcess> m_post;
     std::unique_ptr<ScreenEffects> m_effects; // SSAO, TAA

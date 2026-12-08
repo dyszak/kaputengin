@@ -67,13 +67,33 @@
      i impostory (atlas 8 kierunków, kolor + normalne) z przejściami ditherem, wiatr w koronach (te same powiewy
      co trawa), cienie, wektory ruchu, kolizje pni. Dalej: więcej gatunków i opadłe liście, impostory oktaedryczne
      (widok z góry), cienie impostorów w dalekiej kaskadzie, edycja/sadzenie drzew w edytorze.
-   - [ ] 1.5 **Cienie lamp** – mapy cieni dla reflektorów i lamp punktowych (atlas, budżet wg odległości).
-   - [ ] 1.6 **Mgła wolumetryczna** – mgła i promienie słońca (god rays) przez froxele, światła lamp w mgle.
-   - [ ] 1.7 **Chmury taniej i ostrzej** – raymarching w niższej rozdzielczości z akumulacją w czasie.
-   - [ ] 1.8 **Lepsze AO** – GTAO / AO z normalnych zamiast z samej głębi.
-   - [ ] 1.9 **Woda dalej** – widok spod wody, fale słabnące na płyciźnie, ocean FFT (widmo fal na GPU,
+   - [x] 1.5 **Hi-Z i odrzucanie zasłoniętych** – piramida głębi (compute, najdalsza głębia w mipach) z głębi
+     nieprzezroczystych, dostępna shaderom (set 0 / binding 9, `kaputHiZOccluded`); dwa przebiegi: najpierw
+     z piramidą poprzedniej klatki, potem kandydaci sprawdzani z piramidą bieżącej klatki (bez znikania przy
+     odsłanianiu); drzewa (za wzgórzem ~13 tys. mniej), przełącznik w Widok → Grafika, licznik w statystykach.
+     Dalej: Party (instancje na GPU), klastry (1.6), SSGI (1.9); test odrzucania także dla cieni.
+   - [ ] 1.6 **Wirtualna geometria (cluster LOD)** – siatki dzielone na klastry (~128 trójkątów) z hierarchią
+     uproszczeń (DAG, meshoptimizer `clusterlod`) i błędem geometrycznym; compute wybiera cięcie hierarchii (błąd
+     < piksel), odrzuca klastry (kadr, stożek normalnych, Hi-Z) i rysuje jednym poleceniem pośrednim (vertex
+     pulling; mesh shadery, gdy GPU je ma). Bez przeskoków LOD i ditheru. Najpierw drzewa – nowy generator
+     z tysiącami drobnych liści i koronami z wielu brył, cienie z tej samej hierarchii; potem Party i modele.
+   - [ ] 1.7 **Woksele dla daleka** – każdy rodzaj drzewa wypiekany do rzadkiej siatki wokseli (pokrycie, kolor,
+     normalna); najwyższe poziomy hierarchii to woksele zamiast trójkątów – korona z daleka ma objętość i wygląda
+     dobrze z każdego kąta (także z góry). Zastępuje impostory (zostają dla Niskiej, dopóki trzeba).
+   - [ ] 1.8 **Proxy bez danych instancji** – najdalszy las jako jedna bryła na chunk (scalona siatka / woksele
+     z kolorem, liczona w wątku z rozmieszczenia jak siatka terenu): kilometry lasu w koszcie terenu.
+   - [ ] 1.9 **Hybrydowe GI (ekran + woksele, bez raytracingu)** – clipmapa wokseli wokół kamery (teren, drzewa,
+     Party) oświetlona słońcem z mapą cieni; SSGI po Hi-Z, a promienie wychodzące poza ekran lub zasłonięte
+     dokańczane w wokselach; akumulacja w czasie i odszumianie. Ciemne wnętrze lasu, światło odbite pod
+     koronami, pochmurny dzień bez płaskości.
+   - [ ] 1.10 **Łąka i las dalej** – kwiaty i odmiany trawy (kępy, kłosy, plamy), kamienie rozrzucane jak drzewa
+     (z kolizją), drobna rzeźba terenu blisko kamery, podszyt na skraju lasu, zachmurzenie całkowite (stratus).
+   - [ ] 1.11 **Cienie lamp** – mapy cieni dla reflektorów i lamp punktowych (atlas, budżet wg odległości).
+   - [ ] 1.12 **Mgła wolumetryczna** – mgła i promienie słońca (god rays) przez froxele, światła lamp w mgle.
+   - [ ] 1.13 **Chmury taniej i ostrzej** – raymarching w niższej rozdzielczości z akumulacją w czasie.
+   - [ ] 1.14 **Lepsze AO** – GTAO / AO z normalnych zamiast z samej głębi (część zastąpi GI z 1.9).
+   - [ ] 1.15 **Woda dalej** – widok spod wody, fale słabnące na płyciźnie, ocean FFT (widmo fal na GPU,
      łamiące się fale), bryzgi i piana z cząsteczek.
-   - [ ] 1.10 **Globalne oświetlenie (GI)** – światło odbite (np. sondy / DDGI), na końcu.
 2. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
 3. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
 4. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,

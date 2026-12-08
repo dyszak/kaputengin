@@ -53,6 +53,48 @@ layout(set = 0, binding = 6) uniform sampler2D kaputSceneDepth;
 layout(set = 0, binding = 7) uniform samplerCube kaputEnvSpecular;
 layout(set = 0, binding = 8) uniform samplerCube kaputEnvIrradiance;
 
+// Piramida Hi-Z (DepthPyramid): mipy najdalszej glebi nieprzezroczystych (reverse-Z: minimum), mip 0 = pol
+// rozdzielczosci sceny. Budowana po nieprzezroczystych (beginTransparentPass); wczesniej w klatce - z poprzedniej
+// klatki (porownuj wtedy z frame.prevViewProj). Uzywaj przez kaputHiZOccluded.
+layout(set = 0, binding = 9) uniform sampler2D kaputHiZ;
+
+// Czy prostopadloscian (przestrzen renderowania) jest na pewno zasloniety wg piramidy Hi-Z: najblizszy jego
+// punkt jest dalej niz najdalsza glebia na calym jego obrysie na ekranie. Przed kamera (lub przecinajacy plaszczyzne
+// bliska) - nigdy zasloniety. viewProj: frame.viewProj (piramida tej klatki) albo frame.prevViewProj (poprzedniej).
+bool kaputHiZOccluded(vec3 bmin, vec3 bmax, mat4 viewProj) {
+    vec2 lo = vec2(1e9), hi = vec2(-1e9);
+    float nearest = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        vec3 p = vec3((i & 1) != 0 ? bmax.x : bmin.x, (i & 2) != 0 ? bmax.y : bmin.y, (i & 4) != 0 ? bmax.z : bmin.z);
+        vec4 c = viewProj * vec4(p, 1.0);
+        if (c.w <= 1e-4) return false;
+        vec3 n = c.xyz / c.w;
+        vec2 uv = vec2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5);
+        lo = min(lo, uv);
+        hi = max(hi, uv);
+        nearest = max(nearest, n.z);
+    }
+    if (nearest >= 1.0) return false; // przed plaszczyzna bliska
+    if (any(lessThan(hi, vec2(0.0))) || any(greaterThan(lo, vec2(1.0)))) return true; // poza ekranem
+    vec2 size = vec2(textureSize(kaputHiZ, 0));
+    lo = clamp(lo - 0.5 / size, 0.0, 1.0); // pol teksela zapasu (jitter TAA, zaokraglenia)
+    hi = clamp(hi + 0.5 / size, 0.0, 1.0);
+    vec2 extent = (hi - lo) * size;
+    int levels = textureQueryLevels(kaputHiZ);
+    int level = clamp(int(ceil(log2(max(max(extent.x, extent.y), 1.0)))), 0, levels - 1);
+    ivec2 a, b;
+    for (;;) { // obrys na poziomie miesci sie w 2 x 2 tekselach
+        ivec2 ls = textureSize(kaputHiZ, level);
+        a = clamp(ivec2(lo * vec2(ls)), ivec2(0), ls - 1);
+        b = clamp(ivec2(hi * vec2(ls)), ivec2(0), ls - 1);
+        if (all(lessThanEqual(b - a, ivec2(1))) || level >= levels - 1) break;
+        ++level;
+    }
+    float d = min(min(texelFetch(kaputHiZ, a, level).r, texelFetch(kaputHiZ, ivec2(b.x, a.y), level).r),
+                  min(texelFetch(kaputHiZ, ivec2(a.x, b.y), level).r, texelFetch(kaputHiZ, b, level).r));
+    return nearest < d;
+}
+
 const float KAPUT_PI = 3.14159265;
 
 vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }

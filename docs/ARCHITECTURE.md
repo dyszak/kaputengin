@@ -47,7 +47,8 @@ Renderer::endFrame                    submit + present
   macierz modelu + kolor Partu (80 B; w przebiegu cieni `color.x` = kaskada).
 - **Przebiegi klatki**: `beginFrame` → [`beginShadowPass(k)` … `endShadowPass` dla 4 kaskad] → `beginMainPass`
   (scena do obrazu **HDR** `kSceneColorFormat` = RGBA16F w rozdzielczości `sceneExtent` = okno × `renderScale`;
-  przy MSAA obraz wielopróbkowy rozwiązywany do HDR; w środku `beginTransparentPass`: kopia sceny + SSAO) →
+  przy MSAA obraz wielopróbkowy rozwiązywany do HDR; w środku `beginTransparentPass`: kopia sceny, piramida Hi-Z
+  i drugi przebieg odrzucania zasłoniętych, SSAO) →
   `beginOverlayPass` (najpierw przebieg ruchu, TAA – przy `renderScale` < 1 z upscalingiem do rozdzielczości
   okna – i postprocess, potem przebieg
   swapchaina: kompozycja + UI, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam.
@@ -129,6 +130,13 @@ Renderer::endFrame                    submit + present
   - **wiatr** (`treeWind`): pień ugina się z wiatrem i kołysze, gałęzie drgają z własną fazą, liście trzepoczą;
     siła z tych samych powiewów co trawa (`meadowGust`, `terrain.wind`). Wektory ruchu dla TAA
     (`renderVelocity`, `tree_velocity.*`) przy wietrze > 0;
+  - **odrzucanie zasłoniętych** (Hi-Z, niżej): drzewa w kadrze sprawdzane w dwóch przebiegach – w `prepare`
+    obrys drzewa (prostopadłościan z zapasem na wiatr) z piramidą poprzedniej klatki (`prevViewProj`); zasłonięte
+    nie trafiają do kubełków, tylko na listę kandydatów (do 65 536; cienie zawsze). Po zbudowaniu piramidy tej klatki
+    `cullOccluded` (`vkCmdDispatchIndirect`, liczba grup z przebiegu 1) sprawdza kandydatów z bieżącą piramidą,
+    odsłonięte idą do drugiego kompletu kubełków kadru, które `renderOccluded` rysuje zaraz po
+    `beginTransparentPass` (przed wodą; w kopii sceny i SSAO ich nie ma – tylko w klatce odsłonięcia). Wektory
+    ruchu obejmują oba komplety. Liczba odrzuconych – w statystykach (odczyt z GPU z opóźnieniem klatek w locie);
   - **koszt**: `treeDistance` / `treeDetail` w presetach (Niska 500 m / 0,5 … Epicka 2,5 km / 1,5); pojemności
     kubełków stałe (`TreeRenderer.cpp`: `kCaps`), nadmiar instancji jest pomijany.
 - **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
@@ -144,6 +152,17 @@ Renderer::endFrame                    submit + present
   samym celu (`LOAD`). Set 0 / binding 5 = kolor, 6 = głębia; w shaderach `sceneColor`, `sceneDepth`,
   `scenePosition`, `screenUv`, SSR `kaputScreenReflection` (z `FrameUniforms::invViewProj` i `sceneParams`). Woda
   i materiały przezroczyste dostają refrakcję, głębokość wody i odbicia; nieprzezroczyste widzą poprzednią klatkę.
+- **Piramida Hi-Z** (`render/DepthPyramid`, `hiz.comp`; `GraphicsSettings::occlusionCulling`, włączone we wszystkich
+  presetach): w `beginTransparentPass` zaraz po kopii głębi compute buduje mipy najdalszej głębi (reverse-Z:
+  minimum) – mip 0 = pół rozdzielczości sceny, dalej po połowie do 1 × 1; przy nieparzystych rozmiarach teksel bierze
+  wszystkie przykryte (do 3 × 3), więc piramida jest zachowawcza. Obraz R32F stale w `GENERAL`, set 0 / binding 9
+  (`kaputHiZ`), widoczny w compute, wierzchołkach i fragmentach; po zmianie rozmiaru tworzony od nowa.
+  `frame.glsl: kaputHiZOccluded(bmin, bmax, viewProj)` – rzut 8 narożników, obrys + pół teksela zapasu (jitter TAA),
+  poziom, na którym obrys mieści się w 2 × 2 tekselach, zasłonięty, gdy najbliższy punkt jest dalej niż najdalsza
+  głębia obrysu. Odrzucanie w dwóch przebiegach: przed renderowaniem z piramidą poprzedniej klatki
+  (`Renderer::hizHistoryValid()` – zbudowana w poprzedniej klatce, ten sam rozmiar; porównanie z `prevViewProj`),
+  kandydaci jeszcze raz w `Renderer::setOcclusionPass` (compute zaraz po zbudowaniu piramidy tej klatki) – nic nie
+  znika przy odsłanianiu. Na razie drzewa; dalej klastry geometrii (ROADMAP 1.6) i SSGI.
 - **SSAO i TAA** (`render/ScreenEffects`, pipeline'y: set 0 = dane klatki, set 1 = własne obrazy):
   - SSAO (`GraphicsSettings::ssao`, `ssaoSamples`): w `beginTransparentPass` po kopii głębi `ssao.frag` liczy
     przysłanianie z głębi nieprzezroczystych (normalne z sąsiednich głębi, próbki w półkuli po spirali, zanik
@@ -209,14 +228,16 @@ w cieniach – osobny frustum każdej kaskady (`ShadowCascades::casterFrustum`).
 limitu) albo na ekranie mniejszy niż `GraphicsSettings::minObjectSize` (średnica / wysokość ekranu; presety 0,6%
 → 0,15%) nie jest rysowany ani nie rzuca cienia i nie ugina trawy; zaznaczony w edytorze – zawsze widoczny.
 Teren ma własny zasięg (`viewDistance` w chunkach), trawa – `grassDistance`, drzewa – `treeDistance` (kadr,
-odległość i kaskady cieni sprawdza na GPU `tree_cull.comp`).
+odległość i kaskady cieni sprawdza na GPU `tree_cull.comp`). Occlusion culling (piramida Hi-Z, dwa przebiegi,
+`GraphicsSettings::occlusionCulling`): drzewa (zob. wyżej).
 | `EnvironmentRenderer` | niebo (trójkąt na cały ekran na głębokości 0) i woda morska: pierścienie LOD (clipmapa, instancje) przypięte do siatki świata z płynnym przejściem między poziomami (nic nie przeskakuje przy ruchu kamery), 32 fale Gerstnera (`shaders/common/ocean.glsl`) – duże w wierzchołkach, wszystkie w pikselu (normalne, jakobian → białe grzywy, drobne fale przechodzą w szorstkość), stan morza `waterWaves`, refrakcja i pochłanianie światła wg głębokości (kopia sceny), piana przy brzegu i na grzbietach, odbicia SSR + niebo, odblaski słońca i lamp |
 | `TextureCache` | obrazy z plików (wspólne dla materiałów i terenu), wczytywanie w tle, hot reload |
 | `SceneRenderer` | spina wszystko: kaskady cieni, światła (klastry), przebiegi, teren + Party + niebo + woda, parametry postprocessu, floating origin; tego używają gra i edytor |
 | `PostProcess` | (w `Renderer`) bloom, automatyczna ekspozycja, tonemapping ACES i korekcja barw z obrazu HDR do swapchaina |
 
 Kolejność rysowania w głównym przebiegu: teren → nieprzezroczyste Party → niebo (tylko tam, gdzie głębia = 0) →
-[kopia sceny: `beginTransparentPass`] → woda → przezroczyste Party od najdalszych → obrys zaznaczenia.
+[kopia sceny, Hi-Z: `beginTransparentPass`] → drzewa odsłonięte w tej klatce (`renderOccluded`) → woda →
+przezroczyste Party od najdalszych → obrys zaznaczenia.
 
 Teren (`terrain.frag`): warstwy piasek/trawa/skała/śnieg mieszane z uwzględnieniem „wysokości” tekstur (nieregularne
 granice), tekstury bez widocznego powtarzania (dwie próbki obrócone, mieszane szumem), zmienność koloru w dużej skali,

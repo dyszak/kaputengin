@@ -22,6 +22,8 @@ struct TreeParams {
 struct TreeRenderStats {
     std::size_t chunks = 0;  // chunki z drzewami w zasiegu
     std::size_t trees = 0;   // kandydaci w tych chunkach (przed gestoscia i kadrem)
+    std::size_t occlusionCandidates = 0; // Hi-Z: drzewa w kadrze zasloniete w poprzedniej klatce (klatka wczesniej)
+    std::size_t occluded = 0;            // Hi-Z: z nich wciaz zasloniete - nie rysowane
 };
 
 // Drzewa i krzewy (GPU-driven, jak trawa): rozmieszczenie z chunkow (world::placeTrees w watkach WorldStreamer),
@@ -46,10 +48,17 @@ public:
     void clear();
 
     // Poza przebiegami (przed cieniami), po setFrameUniforms: atlas impostorow (raz) i wybor drzew (compute).
+    // occlusion: pierwszy przebieg odrzucania zaslonietych z piramida Hi-Z poprzedniej klatki
+    // (Renderer::hizHistoryValid); wtedy w tej klatce trzeba wywolac cullOccluded i renderOccluded.
     void prepare(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const world::WorldPos& camera,
-                 const TreeParams& params);
+                 const TreeParams& params, bool occlusion = false);
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade);
     void render(VkCommandBuffer cmd);         // przebieg sceny (siatki + impostory)
+    // Drugi przebieg (Renderer::setOcclusionPass, po zbudowaniu piramidy tej klatki): kandydaci zasloniecia
+    // sprawdzani z biezaca piramida; renderOccluded rysuje odsloniete (po beginTransparentPass, przed woda).
+    void cullOccluded(VkCommandBuffer cmd);
+    void renderOccluded(VkCommandBuffer cmd);
+    [[nodiscard]] bool occlusionActive() const { return m_ready && m_occlusion; }
     void renderVelocity(VkCommandBuffer cmd); // przebieg ruchu (siatki na wietrze)
     [[nodiscard]] bool active() const { return m_ready; }
     [[nodiscard]] const TreeRenderStats& stats() const { return m_stats; }
@@ -91,9 +100,12 @@ private:
     GpuBuffer m_vertices, m_indices, m_kinds;
     std::vector<Range> m_ranges; // rodzaj * 2 + lod; na koncu czworokat impostora
     std::vector<KindInfo> m_kindData;
-    GpuBuffer m_draws, m_commands;
+    GpuBuffer m_draws, m_commands, m_candidates;
     std::array<GpuBuffer, Renderer::kFramesInFlight> m_chunkList{};
     std::array<void*, Renderer::kFramesInFlight> m_chunkListMapped{};
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_readback{}; // naglowek kandydatow (statystyki)
+    std::array<void*, Renderer::kFramesInFlight> m_readbackMapped{};
+    std::array<bool, Renderer::kFramesInFlight> m_readbackValid{};
 
     AtlasImage m_color, m_normal;
     VkImage m_captureDepth = VK_NULL_HANDLE;
@@ -115,6 +127,8 @@ private:
     TreeParams m_params;
     glm::vec4 m_tile{0.0f};
     bool m_ready = false;
+    bool m_occlusion = false; // przebieg 1 Hi-Z w tej klatce (czekaja kandydaci)
+    std::array<std::uint32_t, 30> m_cullPush{}; // CullPush z prepare (dla przebiegu 2)
     TreeRenderStats m_stats;
 };
 
