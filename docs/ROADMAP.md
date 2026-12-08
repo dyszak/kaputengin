@@ -45,12 +45,25 @@
 
 ## Następne kroki (w kolejności)
 
-1. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
-2. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
-3. **Grafika, dalej** – GTAO / AO z normalnych G-bufora, upscaling TAA przy `renderScale` < 1, wektory ruchu
-   obiektów (TAA dla poruszających się Partów), oświetlenie z mapy środowiska
-   (IBL, odbicia poza ekranem), cienie lamp, mgła wolumetryczna, chmury w niższej rozdzielczości z akumulacją w czasie (taniej, ostrzej), woda pod powierzchnią (widok spod wody), ocean FFT (widmo fal na GPU, łamiące się fale, bryzgi z cząsteczek), fale słabnące na płyciźnie,
-   roślinność dalej (cienie trawy, drzewa i krzewy z LOD/impostorami, ugniatanie trawy przez gracza i Party); później GI. Każda technika z przełącznikiem w `GraphicsSettings`.
+1. **Grafika** (priorytet; realizujemy po kolei, każda technika z przełącznikiem/presetem w `GraphicsSettings`):
+   - [ ] 1.1 **Oświetlenie z otoczenia (IBL)** – mapa nieba (cubemap) aktualizowana przy zmianie słońca/chmur,
+     irradiancja (światło rozproszone z nieba) i przefiltrowane odbicia dla PBR; odbicia poza ekranem (zamiast
+     samego koloru nieba, gdy SSR nic nie trafi).
+   - [ ] 1.2 **Wektory ruchu i TAA dalej** – wektory ruchu obiektów (TAA bez smużenia przy ruchomych Partach
+     i trawie na wietrze), upscaling TAA przy `renderScale` < 1 (szybciej przy tej samej jakości).
+   - [ ] 1.3 **Trawa dalej** – cienie trawy (bliska kaskada), uginanie trawy przez gracza i Party, kwiaty/odmiany
+     źdźbeł, kępy na plaży.
+   - [ ] 1.4 **Drzewa i krzewy** – proceduralne drzewa rozmieszczane na terenie (jak trawa: na GPU), LOD
+     i impostory w oddali, wiatr w koronach, cienie.
+   - [ ] 1.5 **Cienie lamp** – mapy cieni dla reflektorów i lamp punktowych (atlas, budżet wg odległości).
+   - [ ] 1.6 **Mgła wolumetryczna** – mgła i promienie słońca (god rays) przez froxele, światła lamp w mgle.
+   - [ ] 1.7 **Chmury taniej i ostrzej** – raymarching w niższej rozdzielczości z akumulacją w czasie.
+   - [ ] 1.8 **Lepsze AO** – GTAO / AO z normalnych zamiast z samej głębi.
+   - [ ] 1.9 **Woda dalej** – widok spod wody, fale słabnące na płyciźnie, ocean FFT (widmo fal na GPU,
+     łamiące się fale), bryzgi i piana z cząsteczek.
+   - [ ] 1.10 **Globalne oświetlenie (GI)** – światło odbite (np. sondy / DDGI), na końcu.
+2. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
+3. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
 4. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
    materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.
 5. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.
