@@ -49,8 +49,10 @@
    - [x] 1.1 **Oświetlenie z otoczenia (IBL)** – niebo z chmurami w cubemapie (jedna ściana na klatkę),
      światło rozproszone i przefiltrowane odbicia GGX w `shade()`, woda odbija chmury wolumetryczne (gdy SSR nic nie
      trafi); `environment` / `environmentDiffuse` dla shaderów użytkownika. Dalej: lokalne sondy odbić (wnętrza).
-   - [ ] 1.2 **Wektory ruchu i TAA dalej** – wektory ruchu obiektów (TAA bez smużenia przy ruchomych Partach
-     i trawie na wietrze), upscaling TAA przy `renderScale` < 1 (szybciej przy tej samej jakości).
+   - [x] 1.2 **Wektory ruchu i TAA dalej** – przebieg ruchu (ruchome Party, trawa na wietrze; reszta z głębi i ruchu
+     kamery), ruch bez jittera, upscaling TAA przy `renderScale` < 1 (wynik i postprocess w rozdzielczości okna,
+     wyostrzanie), Średnia = 75% z upscalingiem. Dalej: ujemny LOD bias tekstur przy upscalingu, wektory ruchu
+     dla wierzchołków przesuwanych w shaderach materiałów.
    - [ ] 1.3 **Trawa dalej** – cienie trawy (bliska kaskada), uginanie trawy przez gracza i Party, kwiaty/odmiany
      źdźbeł, kępy na plaży.
    - [ ] 1.4 **Drzewa i krzewy** – proceduralne drzewa rozmieszczane na terenie (jak trawa: na GPU), LOD

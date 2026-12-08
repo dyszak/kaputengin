@@ -97,9 +97,10 @@ ScreenEffects::ScreenEffects(Renderer& renderer) : m_renderer(renderer), m_devic
     const VkDescriptorSetLayoutBinding bindings[] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-                                                  .bindingCount = 2,
+                                                  .bindingCount = 3,
                                                   .pBindings = bindings};
     KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(m_device, &setInfo, nullptr, &m_setLayout));
     const VkDescriptorSetLayout sets[] = {renderer.frameSetLayout(), m_setLayout};
@@ -164,12 +165,16 @@ void ScreenEffects::createApplyPipeline(VkSampleCountFlagBits samples) {
 }
 
 ScreenEffects::Target ScreenEffects::createTarget(VkFormat format, VkImageUsageFlags usage) {
+    return createTarget(format, usage, m_extent);
+}
+
+ScreenEffects::Target ScreenEffects::createTarget(VkFormat format, VkImageUsageFlags usage, VkExtent2D extent) {
     Target t;
     const VkImageCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = format,
-        .extent = {m_extent.width, m_extent.height, 1},
+        .extent = {extent.width, extent.height, 1},
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -204,12 +209,14 @@ void ScreenEffects::destroyTargets() {
     m_taaSets = {};
     destroyTarget(m_aoRaw);
     destroyTarget(m_ao);
+    destroyTarget(m_velocity);
+    destroyTarget(m_output);
     for (auto& h : m_history) destroyTarget(h);
     m_targetsInitialized = false;
     m_historyValid = false;
 }
 
-VkDescriptorSet ScreenEffects::allocSet(VkImageView a, VkImageView b) {
+VkDescriptorSet ScreenEffects::allocSet(VkImageView a, VkImageView b, VkImageView c) {
     const VkDescriptorSetAllocateInfo info{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
                                            .descriptorPool = m_pool,
                                            .descriptorSetCount = 1,
@@ -217,27 +224,34 @@ VkDescriptorSet ScreenEffects::allocSet(VkImageView a, VkImageView b) {
     VkDescriptorSet set = VK_NULL_HANDLE;
     KAPUT_VK_CHECK(vkAllocateDescriptorSets(m_device, &info, &set));
     const VkDescriptorImageInfo images[] = {{m_sampler, a, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                                            {m_sampler, b ? b : a, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-    VkWriteDescriptorSet writes[2];
-    for (std::uint32_t i = 0; i < 2; ++i)
+                                            {m_sampler, b ? b : a, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                            {m_sampler, c ? c : a, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkWriteDescriptorSet writes[3];
+    for (std::uint32_t i = 0; i < 3; ++i)
         writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                      .dstSet = set,
                      .dstBinding = i,
                      .descriptorCount = 1,
                      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                      .pImageInfo = &images[i]};
-    vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
+    vkUpdateDescriptorSets(m_device, 3, writes, 0, nullptr);
     return set;
 }
 
-void ScreenEffects::resize(VkExtent2D extent, VkImage hdrImage, VkImageView hdrView, VkSampleCountFlagBits samples) {
+void ScreenEffects::resize(VkExtent2D extent, VkExtent2D output, VkImage hdrImage, VkImageView hdrView,
+                           VkSampleCountFlagBits samples) {
     destroyTargets();
     m_extent = extent;
+    m_outputExtent = output;
     m_hdrImage = hdrImage;
+    m_hdrView = hdrView;
     m_aoRaw = createTarget(kAoFormat, 0);
     m_ao = createTarget(kAoFormat, 0);
-    for (auto& h : m_history) h = createTarget(kHistoryFormat, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8};
+    m_velocity = createTarget(kVelocityFormat, 0);
+    for (auto& h : m_history) h = createTarget(kHistoryFormat, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, output);
+    if (output.width != extent.width || output.height != extent.height)
+        m_output = createTarget(kHistoryFormat, VK_IMAGE_USAGE_TRANSFER_DST_BIT, output);
+    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12};
     const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                                               .maxSets = 4,
                                               .poolSizeCount = 1,
@@ -245,8 +259,8 @@ void ScreenEffects::resize(VkExtent2D extent, VkImage hdrImage, VkImageView hdrV
     KAPUT_VK_CHECK(vkCreateDescriptorPool(m_device, &poolInfo, nullptr, &m_pool));
     m_blurSet = allocSet(m_aoRaw.view, nullptr);
     m_applySet = allocSet(m_ao.view, nullptr);
-    m_taaSets[0] = allocSet(hdrView, m_history[1].view);
-    m_taaSets[1] = allocSet(hdrView, m_history[0].view);
+    m_taaSets[0] = allocSet(hdrView, m_history[1].view, m_velocity.view);
+    m_taaSets[1] = allocSet(hdrView, m_history[0].view, m_velocity.view);
     createApplyPipeline(samples);
 }
 
@@ -258,7 +272,12 @@ glm::vec2 ScreenEffects::jitter(std::uint64_t frame) {
 void ScreenEffects::initTargets(VkCommandBuffer cmd) {
     if (m_targetsInitialized) return;
     // Pierwsze uzycie: wszystkie obrazy w stan "do odczytu" (deskryptory zawsze wskazuja poprawny uklad).
-    const VkImageMemoryBarrier2 init[] = {
+    const auto toReadInit = [](VkImage image) {
+        return barrier(image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    };
+    VkImageMemoryBarrier2 init[6] = {
         barrier(m_aoRaw.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
         barrier(m_ao.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -267,7 +286,10 @@ void ScreenEffects::initTargets(VkCommandBuffer cmd) {
                 VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
         barrier(m_history[1].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)};
-    const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 4, .pImageMemoryBarriers = init};
+    std::uint32_t count = 4;
+    init[count++] = toReadInit(m_velocity.image);
+    if (m_output.image) init[count++] = toReadInit(m_output.image);
+    const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = count, .pImageMemoryBarriers = init};
     vkCmdPipelineBarrier2(cmd, &dep);
     m_targetsInitialized = true;
 }
@@ -313,10 +335,14 @@ void ScreenEffects::temporalResolve(VkCommandBuffer cmd, VkDescriptorSet frameSe
     m_historyIndex ^= 1u;
     const Target& out = m_history[m_historyIndex];
     Push push;
-    push.a = glm::vec4(m_historyValid ? 0.0f : 1.0f, 0.1f, 0.0f, 0.0f);
+    push.a = glm::vec4(m_historyValid ? 0.0f : 1.0f, 0.1f, m_velocityValid ? 1.0f : 0.0f, upscaling() ? 1.0f : 0.0f);
+    push.b = glm::vec4(static_cast<float>(m_outputExtent.width), static_cast<float>(m_outputExtent.height),
+                       1.0f / static_cast<float>(m_outputExtent.width), 1.0f / static_cast<float>(m_outputExtent.height));
+    m_velocityValid = false;
+    const VkImage target = m_output.image ? m_output.image : m_hdrImage;
 
     submitBarriers(cmd, {toTarget(out.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)});
-    beginTargetPass(cmd, out.view, m_extent);
+    beginTargetPass(cmd, out.view, m_outputExtent);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taa);
     const VkDescriptorSet sets[] = {frameSet, m_taaSets[m_historyIndex]};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 2, sets, 0, nullptr);
@@ -324,25 +350,85 @@ void ScreenEffects::temporalResolve(VkCommandBuffer cmd, VkDescriptorSet frameSe
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
 
-    // Wynik -> obraz HDR (wejscie postprocesu); historia zostaje na nastepna klatke.
+    // Wynik -> wejscie postprocesu (obraz HDR albo obraz wyniku upscalingu); historia zostaje na nastepna klatke.
     submitBarriers(cmd, {barrier(out.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                                  VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT),
-                         barrier(m_hdrImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         barrier(target, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                                  VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT)});
     const VkImageCopy region{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                             .extent = {m_extent.width, m_extent.height, 1}};
-    vkCmdCopyImage(cmd, out.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_hdrImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             .extent = {m_outputExtent.width, m_outputExtent.height, 1}};
+    vkCmdCopyImage(cmd, out.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &region);
     submitBarriers(cmd, {barrier(out.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                  VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
                                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
-                         barrier(m_hdrImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         barrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                  VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)});
     m_historyValid = true;
+}
+
+void ScreenEffects::beginVelocityPass(VkCommandBuffer cmd) {
+    if (!m_pool) return;
+    initTargets(cmd);
+    submitBarriers(cmd, {toTarget(m_velocity.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)});
+    VkRenderingAttachmentInfo color{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = m_velocity.view,
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    color.clearValue.color = {{100.0f, 100.0f, 0.0f, 0.0f}}; // brak ruchu obiektu - TAA liczy ruch kamery
+    const VkRenderingInfo info{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = {{0, 0}, m_extent},
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &color,
+    };
+    vkCmdBeginRendering(cmd, &info);
+    // Jak w przebiegu sceny: ujemna wysokosc viewportu (Y w gore).
+    const VkViewport viewport{0.0f, static_cast<float>(m_extent.height), static_cast<float>(m_extent.width),
+                              -static_cast<float>(m_extent.height), 0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, m_extent};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+}
+
+void ScreenEffects::endVelocityPass(VkCommandBuffer cmd) {
+    if (!m_pool) return;
+    vkCmdEndRendering(cmd);
+    submitBarriers(cmd, {toRead(m_velocity.image)});
+    m_velocityValid = true;
+}
+
+void ScreenEffects::scaleWithoutTaa(VkCommandBuffer cmd) {
+    if (!m_output.image) return;
+    initTargets(cmd);
+    m_velocityValid = false;
+    submitBarriers(cmd, {barrier(m_hdrImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT,
+                                 VK_ACCESS_2_TRANSFER_READ_BIT),
+                         barrier(m_output.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT)});
+    const VkImageBlit blit{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                           .srcOffsets = {{0, 0, 0}, {static_cast<std::int32_t>(m_extent.width), static_cast<std::int32_t>(m_extent.height), 1}},
+                           .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                           .dstOffsets = {{0, 0, 0}, {static_cast<std::int32_t>(m_outputExtent.width), static_cast<std::int32_t>(m_outputExtent.height), 1}}};
+    vkCmdBlitImage(cmd, m_hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_output.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   1, &blit, VK_FILTER_LINEAR);
+    submitBarriers(cmd, {barrier(m_hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
+                         barrier(m_output.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)});
 }
 
 } // namespace kaput

@@ -14,6 +14,8 @@
 #include "shaders/grass.frag.h"
 #include "shaders/grass_cull.comp.h"
 #include "shaders/grass.vert.h"
+#include "shaders/grass_velocity.vert.h"
+#include "shaders/velocity.frag.h"
 #include "shaders/shadow_terrain.vert.h"
 #include "shaders/terrain.frag.h"
 #include "shaders/terrain.vert.h"
@@ -207,11 +209,22 @@ void TerrainRenderer::createPipelines() {
     grass.samples = m_samples;
     grass.cullMode = VK_CULL_MODE_NONE; // zdzbla dwustronne
     m_grassPipeline = vk::createGraphicsPipeline(dev, grass);
+
+    vk::GraphicsPipelineDesc grassVelocity;
+    grassVelocity.vertexSpirv = kSpv_grass_velocity_vert;
+    grassVelocity.fragmentSpirv = kSpv_velocity_frag;
+    grassVelocity.layout = m_layout;
+    grassVelocity.colorFormat = ScreenEffects::kVelocityFormat;
+    grassVelocity.cullMode = VK_CULL_MODE_NONE;
+    grassVelocity.depthTest = false;
+    grassVelocity.depthWrite = false;
+    m_grassVelocityPipeline = vk::createGraphicsPipeline(dev, grassVelocity);
 }
 
 void TerrainRenderer::destroyPipelines() {
     VkDevice dev = m_renderer.device();
-    for (VkPipeline* p : {&m_pipeline, &m_wireframePipeline, &m_shadowPipeline, &m_grassPipeline}) {
+    for (VkPipeline* p : {&m_pipeline, &m_wireframePipeline, &m_shadowPipeline, &m_grassPipeline,
+                          &m_grassVelocityPipeline}) {
         if (!*p) continue;
         VkPipeline old = *p;
         m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
@@ -441,6 +454,23 @@ void TerrainRenderer::renderGrass(const FrameContext& frame, const GrassParams& 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_grassPipeline);
     const std::array<VkDescriptorSet, 2> sets{m_renderer.frameSet(), m_sets[m_renderer.frameIndex()]};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 2, sets.data(), 0, nullptr);
+    GrassDrawPush push{};
+    splitAddress(m_renderer.bufferAddress(m_grassBlades), push.blades);
+    push.params = glm::vec4(params.wind, params.distance, 0.0f, 0.0f);
+    for (std::uint32_t lod = 0; lod < 3; ++lod) {
+        push.base = lod * kGrassCapacity;
+        push.verts = kGrassVerts[lod];
+        vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
+        vkCmdDrawIndirect(cmd, m_grassDraws.buffer, lod * sizeof(VkDrawIndirectCommand), 1,
+                          sizeof(VkDrawIndirectCommand));
+    }
+}
+
+void TerrainRenderer::renderGrassVelocity(VkCommandBuffer cmd, const GrassParams& params) {
+    if (!m_grassReady || !m_grassVelocityPipeline) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_grassVelocityPipeline);
+    const VkDescriptorSet set = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
     GrassDrawPush push{};
     splitAddress(m_renderer.bufferAddress(m_grassBlades), push.blades);
     push.params = glm::vec4(params.wind, params.distance, 0.0f, 0.0f);

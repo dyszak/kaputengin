@@ -25,7 +25,7 @@ struct PostProcessParams {
 //   1. zmniejszanie obrazu (lancuch mipow bloomu, srednia Karisa na pierwszym kroku),
 //   2. pomiar jasnosci i adaptacja ekspozycji (compute, bufor zostaje miedzy klatkami),
 //   3. powiekszanie z dodawaniem (bloom), gdy wlaczony,
-//   4. composite(): ekspozycja + tonemapping ACES + korekcja koloru do swapchaina.
+//   4. composite(): [wyostrzanie] + ekspozycja + tonemapping ACES + korekcja koloru do swapchaina.
 // Obraz HDR i lancuch bloomu sa wspolne dla klatek w locie - kolejnosc zapewniaja bariery.
 class PostProcess {
 public:
@@ -39,8 +39,8 @@ public:
     void resize(VkImageView hdrView, VkExtent2D extent);
     // hdr: w SHADER_READ_ONLY_OPTIMAL. Poza przebiegiem renderowania.
     void execute(VkCommandBuffer cmd, const PostProcessParams& params, bool bloom, float dt);
-    // W przebiegu na swapchainie (viewport bez odwracania).
-    void composite(VkCommandBuffer cmd, const PostProcessParams& params, bool bloom, float time);
+    // W przebiegu na swapchainie (viewport bez odwracania). sharpen > 0: wyostrzanie (np. po upscalingu TAA).
+    void composite(VkCommandBuffer cmd, const PostProcessParams& params, bool bloom, float time, float sharpen = 0.0f);
 
 private:
     void createPipelines(VkFormat hdrFormat, VkFormat outputFormat);

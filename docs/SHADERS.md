@@ -49,7 +49,8 @@ void vertex(inout Vertex v) {   // opcjonalnie: deformacja w przestrzeni obiektu
 ```
 
 Użytkownik pisze tylko te funkcje; silnik dokleja wejścia wierzchołka, `frame`, push constants, oświetlenie i mgłę.
-Numery linii w błędach to linie Twojego kodu.
+Numery linii w błędach to linie Twojego kodu. Wektory ruchu dla TAA (docs/ARCHITECTURE.md) biorą tylko ruch Partu,
+nie deformację z `vertex()` – przy szybko falujących wierzchołkach smugom zapobiega samo przycinanie historii.
 
 **Parametry** – linia `uniform <typ> Nazwa = wartość; // opis`. Typy: `float`, `int`, `bool`, `vec2`, `vec3`,
 `vec4`, `color` (= `vec3`, w edytorze próbnik koloru) oraz `sampler2D` (tekstura). Domyślna wartość z kodu

@@ -340,8 +340,10 @@ void Renderer::createSwapchainResources() {
     hdrView.format = kSceneColorFormat;
     hdrView.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     KAPUT_VK_CHECK(vkCreateImageView(dev, &hdrView, nullptr, &m_hdrView));
-    m_post->resize(m_hdrView, m_sceneExtent);
-    m_effects->resize(m_sceneExtent, m_hdrImage, m_hdrView, m_samples);
+    // Upscaling TAA: wynik TAA (i postprocess) w rozdzielczosci okna; bez niego - w rozdzielczosci sceny.
+    m_appliedUpscale = wantsUpscale();
+    m_effects->resize(m_sceneExtent, m_appliedUpscale ? window : m_sceneExtent, m_hdrImage, m_hdrView, m_samples);
+    m_post->resize(m_effects->outputView(), m_effects->outputExtent());
 
     // Kopie sceny dla przezroczystych: kolor z mipami (rozmycie przez LOD) i glebia (jedna probka).
     m_sceneCopyMips = 1;
@@ -571,7 +573,7 @@ FrameContext* Renderer::beginFrame() {
     const glm::ivec2 size = m_window.framebufferSize();
     if (size.x <= 0 || size.y <= 0) return nullptr;
     const VkSampleCountFlagBits wantSamples = pickSamples(m_context->msaaCounts(), m_requestedMsaa);
-    if (wantSamples != m_samples || m_graphics.renderScale != m_appliedScale) {
+    if (wantSamples != m_samples || m_graphics.renderScale != m_appliedScale || wantsUpscale() != m_appliedUpscale) {
         vkDeviceWaitIdle(m_context->device());
         destroySwapchainResources();
         if (wantSamples != m_samples) log::info("MSAA: {}x", static_cast<int>(wantSamples));
@@ -681,6 +683,7 @@ FrameContext* Renderer::beginFrame() {
     m_transparentDone = false;
     m_uniformsSet = false;
     m_envUpdated = false;
+    m_velocityDraw = nullptr;
     // TAA: przesuniecie subpikselowe tej klatki (NDC) - SceneRenderer dokleja je do macierzy kamery.
     if (m_graphics.taa) {
         const glm::vec2 j = ScreenEffects::jitter(m_frameNumber);
@@ -980,9 +983,15 @@ void Renderer::beginOverlayPass() {
     beginMainPass();
     if (m_pass == Pass::Main) vkCmdEndRendering(m_current.cmd);
     VkCommandBuffer cmd = m_current.cmd;
-    // TAA potrzebuje koncowej glebi (z woda) - ponowna kopia.
+    // TAA potrzebuje koncowej glebi (z woda) - ponowna kopia; potem wektory ruchu obiektow (wg tej glebi).
     const bool taa = m_graphics.taa && m_uniformsSet && m_taaJitterUsed;
     if (taa) copyDepth(cmd);
+    if (taa && m_velocityDraw) {
+        m_effects->beginVelocityPass(cmd);
+        m_velocityDraw(cmd);
+        m_effects->endVelocityPass(cmd);
+    }
+    m_velocityDraw = nullptr;
     const VkExtent2D ext = m_swapchain->extent();
 
     // Scena (zapisana albo rozwiazana z MSAA) -> tekstura dla postprocesu.
@@ -997,6 +1006,8 @@ void Renderer::beginOverlayPass() {
     if (taa) {
         if (!m_taaLastFrame) m_effects->resetHistory();
         m_effects->temporalResolve(cmd, frameSet());
+    } else {
+        m_effects->scaleWithoutTaa(cmd); // upscaling bez TAA w tej klatce (np. siatka w edytorze)
     }
     m_taaLastFrame = taa;
     m_post->execute(cmd, m_postParams, m_graphics.bloom, static_cast<float>(m_frameDt));
@@ -1021,7 +1032,9 @@ void Renderer::beginOverlayPass() {
     const VkRect2D scissor{{0, 0}, ext};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    m_post->composite(cmd, m_postParams, m_graphics.bloom, static_cast<float>(m_frameNumber % 1024) * 0.618f);
+    // Upscaling TAA: lekkie wyostrzenie (tym mocniejsze, im mniejsza rozdzielczosc renderowania).
+    const float sharpen = taa && m_appliedUpscale ? std::clamp((1.0f - m_appliedScale) * 0.8f, 0.0f, 0.5f) : 0.0f;
+    m_post->composite(cmd, m_postParams, m_graphics.bloom, static_cast<float>(m_frameNumber % 1024) * 0.618f, sharpen);
     m_pass = Pass::Overlay;
 }
 

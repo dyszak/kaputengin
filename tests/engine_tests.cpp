@@ -1335,6 +1335,8 @@ void surfaceEffects() {
     CHECK(graphicsPreset(GraphicsQuality::Medium).cloudSteps < graphicsPreset(GraphicsQuality::Epic).cloudSteps);
     // TAA od sredniej jakosci, SSAO od wysokiej; liczba probek SSAO przycinana.
     CHECK(!graphicsPreset(GraphicsQuality::Low).taa && graphicsPreset(GraphicsQuality::Medium).taa);
+    // Srednia: upscaling TAA (mniejsza rozdzielczosc renderowania + TAA); Wysoka - pelna rozdzielczosc.
+    CHECK(graphicsPreset(GraphicsQuality::Medium).renderScale < 1.0f && graphicsPreset(GraphicsQuality::High).renderScale == 1.0f);
     CHECK(!graphicsPreset(GraphicsQuality::Medium).ssao && graphicsPreset(GraphicsQuality::High).ssao);
     GraphicsSettings manySamples;
     manySamples.ssaoSamples = 1000;

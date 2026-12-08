@@ -59,6 +59,8 @@ public:
                       const world::WorldPos& floatingOrigin, const world::WorldPos& camera, const GrassParams& params);
     // Krok 2 - w przebiegu sceny (po render): trzy vkCmdDrawIndirect (poziomy szczegolowosci zdzbel).
     void renderGrass(const FrameContext& frame, const GrassParams& params);
+    // Wektory ruchu trawy na wietrze (TAA, Renderer::setVelocityPass) - te same zdzbla co renderGrass.
+    void renderGrassVelocity(VkCommandBuffer cmd, const GrassParams& params);
     // Przebieg cieni (Renderer::beginShadowPass(cascade)).
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum,
                       const world::WorldPos& floatingOrigin);
@@ -95,6 +97,7 @@ private:
     VkPipeline m_wireframePipeline = VK_NULL_HANDLE;
     VkPipeline m_shadowPipeline = VK_NULL_HANDLE;
     VkPipeline m_grassPipeline = VK_NULL_HANDLE;
+    VkPipeline m_grassVelocityPipeline = VK_NULL_HANDLE;
     VkPipelineLayout m_grassCullLayout = VK_NULL_HANDLE;
     VkPipeline m_grassCull = VK_NULL_HANDLE;
     GpuBuffer m_grassBlades;   // zdzbla wybrane przez compute (3 poziomy po kGrassCapacity)

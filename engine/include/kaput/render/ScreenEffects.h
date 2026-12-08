@@ -14,7 +14,10 @@ class Renderer;
 //   - SSAO: po nieprzezroczystych (kopia glebi z beginTransparentPass) liczy przyslanianie otoczenia,
 //     rozmywa je z zachowaniem krawedzi i naklada mnozeniem na obraz sceny (przed woda i przezroczystymi);
 //   - TAA: na koncu sceny miesza obraz (z przesunieciem subpikselowym kamery) z historia przerzutowana
-//     wg ruchu kamery (FrameUniforms::prevViewProj), wynik wraca do obrazu HDR przed postprocesem.
+//     wg ruchu kamery (FrameUniforms::prevViewProj) albo wektorow ruchu obiektow (przebieg ruchu: ruchome
+//     Party, trawa na wietrze), wynik idzie do postprocesu (outputView);
+//   - upscaling TAA: gdy rozdzielczosc wyniku (okno) > rozdzielczosc renderowania, historia i wynik sa
+//     w rozdzielczosci okna, a kazda probka trafia tam, gdzie lezy (jitter) - pelna ostrosc z kilku klatek.
 // Pipeline'y: set 0 = dane klatki (frame.glsl, w tym kopia glebi), set 1 = wlasne obrazy.
 class ScreenEffects {
 public:
@@ -24,8 +27,15 @@ public:
     ScreenEffects(const ScreenEffects&) = delete;
     ScreenEffects& operator=(const ScreenEffects&) = delete;
 
+    static constexpr VkFormat kVelocityFormat = VK_FORMAT_R16G16_SFLOAT; // przebieg ruchu (pipeline'y rysujacych)
+
     // Po (od)tworzeniu obrazow sceny; samples = MSAA przebiegu sceny (pipeline nakladania AO).
-    void resize(VkExtent2D extent, VkImage hdrImage, VkImageView hdrView, VkSampleCountFlagBits samples);
+    // output != extent: upscaling TAA (wlasny obraz wyniku w rozdzielczosci output).
+    void resize(VkExtent2D extent, VkExtent2D output, VkImage hdrImage, VkImageView hdrView, VkSampleCountFlagBits samples);
+    // Wejscie postprocesu: wynik TAA w rozdzielczosci wyniku (przy upscalingu) albo obraz HDR.
+    [[nodiscard]] VkImageView outputView() const { return m_output.view ? m_output.view : m_hdrView; }
+    [[nodiscard]] VkExtent2D outputExtent() const { return m_outputExtent; }
+    [[nodiscard]] bool upscaling() const { return m_output.image != VK_NULL_HANDLE; }
     // Przed zniszczeniem obrazow sceny (GPU bezczynne).
     void destroyTargets();
 
@@ -34,8 +44,15 @@ public:
                    float strength);
     // W przebiegu sceny (po computeAo): obraz *= AO.
     void applyAo(VkCommandBuffer cmd, VkDescriptorSet frameSet);
-    // TAA poza przebiegiem: obraz HDR w SHADER_READ_ONLY (zostaje w nim, z nowa zawartoscia).
+    // Przebieg ruchu (po kopii koncowej glebi, poza innymi przebiegami): cel RG16F w rozdzielczosci renderowania,
+    // wyczyszczony do "brak ruchu obiektu", viewport jak w scenie (Y w gore). Bez glebi - shader porownuje
+    // z kaputSceneDepth.
+    void beginVelocityPass(VkCommandBuffer cmd);
+    void endVelocityPass(VkCommandBuffer cmd);
+    // TAA poza przebiegiem: obraz HDR w SHADER_READ_ONLY; wynik w outputView (SHADER_READ_ONLY).
     void temporalResolve(VkCommandBuffer cmd, VkDescriptorSet frameSet);
+    // Upscaling bez TAA w tej klatce: obraz HDR rozciagniety do obrazu wyniku.
+    void scaleWithoutTaa(VkCommandBuffer cmd);
     // Nastepna klatka bez historii (np. przeskok kamery, wlaczenie TAA).
     void resetHistory() { m_historyValid = false; }
 
@@ -50,7 +67,8 @@ private:
     };
     Target createTarget(VkFormat format, VkImageUsageFlags usage);
     void destroyTarget(Target& t);
-    VkDescriptorSet allocSet(VkImageView a, VkImageView b);
+    Target createTarget(VkFormat format, VkImageUsageFlags usage, VkExtent2D extent);
+    VkDescriptorSet allocSet(VkImageView a, VkImageView b, VkImageView c = VK_NULL_HANDLE);
     void createApplyPipeline(VkSampleCountFlagBits samples);
     void initTargets(VkCommandBuffer cmd);
 
@@ -65,15 +83,19 @@ private:
     VkSampler m_sampler = VK_NULL_HANDLE;
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
 
-    VkExtent2D m_extent{};
+    VkExtent2D m_extent{};       // rozdzielczosc renderowania
+    VkExtent2D m_outputExtent{}; // rozdzielczosc wyniku TAA (okno przy upscalingu)
     VkImage m_hdrImage = VK_NULL_HANDLE;
-    Target m_aoRaw, m_ao;
+    VkImageView m_hdrView = VK_NULL_HANDLE;
+    Target m_aoRaw, m_ao, m_velocity;
+    Target m_output; // tylko przy upscalingu
     std::array<Target, 2> m_history;
     VkDescriptorSet m_blurSet = VK_NULL_HANDLE;
     VkDescriptorSet m_applySet = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, 2> m_taaSets{}; // [i]: biezacy obraz + historia (1 - i), zapis do historii i
     std::uint32_t m_historyIndex = 0;
     bool m_historyValid = false;
+    bool m_velocityValid = false; // przebieg ruchu w tej klatce
     bool m_targetsInitialized = false;
 };
 

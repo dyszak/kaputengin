@@ -20,6 +20,7 @@ namespace {
 struct Push {
     glm::vec4 a{0.0f};
     glm::vec4 b{0.0f};
+    glm::vec4 c{0.0f}; // composite: x = wyostrzanie
 };
 
 constexpr std::uint32_t kMaxMips = 8;
@@ -338,7 +339,8 @@ void PostProcess::execute(VkCommandBuffer cmd, const PostProcessParams& params, 
     }
 }
 
-void PostProcess::composite(VkCommandBuffer cmd, const PostProcessParams& params, bool bloom, float time) {
+void PostProcess::composite(VkCommandBuffer cmd, const PostProcessParams& params, bool bloom, float time,
+                            float sharpen) {
     if (!m_compositeSet) return;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_composite);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &m_compositeSet, 0, nullptr);
@@ -347,6 +349,7 @@ void PostProcess::composite(VkCommandBuffer cmd, const PostProcessParams& params
     push.a = glm::vec4(strength, params.contrast, params.saturation, params.temperature);
     push.b = glm::vec4(params.vignette, time, params.tonemap ? 0.0f : 1.0f,
                        1.0f / static_cast<float>(std::max<std::size_t>(m_mipSizes.size(), 1)));
+    push.c = glm::vec4(std::clamp(sharpen, 0.0f, 2.0f), 0.0f, 0.0f, 0.0f);
     vkCmdPushConstants(cmd, m_layout, kStages, 0, sizeof(Push), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }

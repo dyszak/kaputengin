@@ -14,7 +14,8 @@ enum class GraphicsQuality { Low, Medium, High, Epic, Custom };
 struct GraphicsSettings {
     GraphicsQuality quality = GraphicsQuality::High;
     int msaa = 1;                       // probki MSAA sceny (1 = wylaczone; przy TAA zwykle niepotrzebne)
-    float renderScale = 1.0f;           // rozdzielczosc sceny wzgledem okna (0.5 - 2.0); UI zawsze w pelnej
+    float renderScale = 1.0f;           // rozdzielczosc sceny wzgledem okna (0.5 - 2.0); UI zawsze w pelnej.
+                                        // < 1 z TAA = upscaling TAA (wynik w rozdzielczosci okna), bez TAA - zwykle skalowanie
     std::uint32_t shadowMapSize = 2048; // rozdzielczosc jednej kaskady cieni
     float shadowDistanceScale = 1.0f;   // mnoznik zasiegu cieni ze sceny
     bool bloom = true;                  // poswiata jasnych miejsc
@@ -49,7 +50,7 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0, false, false, 8, 0.0f, 20.0f, false};
         break;
     case GraphicsQuality::Medium:
-        s = {q, 1, 1.0f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f, true};
+        s = {q, 1, 0.75f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f, true}; // upscaling TAA
         break;
     case GraphicsQuality::High:
         s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12, 70.0f, 45.0f, true};

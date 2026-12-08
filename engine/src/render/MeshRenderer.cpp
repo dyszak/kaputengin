@@ -15,6 +15,8 @@
 #include "shaders/mesh.frag.h"
 #include "shaders/mesh.vert.h"
 #include "shaders/shadow_mesh.vert.h"
+#include "shaders/velocity.frag.h"
+#include "shaders/velocity_mesh.vert.h"
 
 namespace kaput {
 namespace {
@@ -24,6 +26,12 @@ struct MeshPush {
     glm::vec4 color;
 };
 static_assert(sizeof(MeshPush) <= 128, "push constants: budzet 128 B (docs/SHADERS.md)");
+
+struct VelocityPush {
+    glm::mat4 model;
+    glm::mat4 prevModel;
+};
+static_assert(sizeof(VelocityPush) <= 128, "push constants: budzet 128 B (docs/SHADERS.md)");
 
 constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 const glm::vec4 kSelectionColor{0.10f, 0.65f, 1.0f, 2.0f}; // a > 1.5 = bez oswietlenia
@@ -89,7 +97,7 @@ MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs, TextureCache& te
     KAPUT_VK_CHECK(vkCreateDescriptorPool(dev, &poolInfo, nullptr, &m_materialPool));
 
     const std::array<VkDescriptorSetLayout, 2> setLayouts{renderer.frameSetLayout(), m_materialSetLayout};
-    const VkPushConstantRange pushRange{kPushStages, 0, sizeof(MeshPush)};
+    const VkPushConstantRange pushRange{kPushStages, 0, std::max(sizeof(MeshPush), sizeof(VelocityPush))};
     const VkPipelineLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = static_cast<std::uint32_t>(setLayouts.size()),
@@ -134,13 +142,25 @@ void MeshRenderer::createPipelines() {
     shadow.depthClamp = m_renderer.context().depthClampSupported();
     m_shadowPipeline = vk::createGraphicsPipeline(dev, shadow);
 
+    vk::GraphicsPipelineDesc velocity;
+    velocity.vertexSpirv = kSpv_velocity_mesh_vert;
+    velocity.fragmentSpirv = kSpv_velocity_frag;
+    velocity.layout = m_layout;
+    velocity.bindings = kBindings;
+    velocity.attributes = std::span(kAttributes).first(1);
+    velocity.colorFormat = ScreenEffects::kVelocityFormat;
+    velocity.cullMode = VK_CULL_MODE_NONE; // widocznosc rozstrzyga porownanie z glebia sceny
+    velocity.depthTest = false;
+    velocity.depthWrite = false;
+    m_velocityPipeline = vk::createGraphicsPipeline(dev, velocity);
+
     for (auto& [id, m] : m_materials)
         if (m.pipeline) buildPipeline(m); // stary pipeline zwalniany z opoznieniem
 }
 
 void MeshRenderer::destroyPipelines() {
     VkDevice dev = m_renderer.device();
-    for (VkPipeline* p : {&m_pipeline, &m_outlinePipeline, &m_shadowPipeline}) {
+    for (VkPipeline* p : {&m_pipeline, &m_outlinePipeline, &m_shadowPipeline, &m_velocityPipeline}) {
         if (!*p) continue;
         VkPipeline old = *p;
         m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
@@ -400,9 +420,13 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
 
     m_draws.clear();
     m_casters.clear();
+    m_moving.clear();
+    m_world.clear();
     for (auto [handle, part] : scene.registry().view<scene::PartComponent>().each()) {
         ++m_stats.parts;
-        const glm::mat4 model(toRender * scene.worldMatrix({handle, &scene}));
+        const glm::dmat4 world = scene.worldMatrix({handle, &scene});
+        m_world.emplace(handle, world);
+        const glm::mat4 model(toRender * world);
 
         // AABB z 8 naroznikow jednostkowego szescianu.
         glm::vec3 mn(std::numeric_limits<float>::max()), mx(std::numeric_limits<float>::lowest());
@@ -429,6 +453,12 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
                                     : nullptr;
         m_draws.push_back({&mesh, model, glm::vec4(part.color, 1.0f), material, overrides, distance});
         ++m_stats.drawnParts;
+        // Ruch od poprzedniej klatki (poprzednie polozenie w biezacej przestrzeni renderowania).
+        if (!(material && material->transparent)) {
+            const auto prev = m_prevWorld.find(handle);
+            if (prev != m_prevWorld.end() && prev->second != world)
+                m_moving.push_back({&mesh, model, glm::mat4(toRender * prev->second)});
+        }
 
         if (handle == selected) {
             m_selectedModel = model;
@@ -470,6 +500,7 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
     });
     m_firstTransparent = static_cast<std::size_t>(
         std::find_if(m_draws.begin(), m_draws.end(), transparent) - m_draws.begin());
+    m_prevWorld.swap(m_world);
 }
 
 void MeshRenderer::drawRange(VkCommandBuffer cmd, std::size_t begin, std::size_t end) {
@@ -500,6 +531,21 @@ void MeshRenderer::renderTransparent(VkCommandBuffer cmd) {
     if (m_selectedMesh && m_outlinePipeline) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_outlinePipeline);
         draw(cmd, *m_selectedMesh, m_selectedModel * glm::scale(glm::mat4(1.0f), glm::vec3(1.002f)), kSelectionColor);
+    }
+}
+
+void MeshRenderer::renderVelocity(VkCommandBuffer cmd) {
+    if (m_moving.empty() || !m_velocityPipeline) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_velocityPipeline);
+    const VkDescriptorSet set = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
+    for (const Moving& m : m_moving) {
+        const VelocityPush push{m.model, m.prevModel};
+        vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
+        const VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &m.mesh->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, m.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, m.mesh->indexCount, 1, 0, 0, 0);
     }
 }
 

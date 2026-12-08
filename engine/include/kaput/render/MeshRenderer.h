@@ -48,6 +48,10 @@ public:
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum);
     void renderOpaque(VkCommandBuffer cmd);
     void renderTransparent(VkCommandBuffer cmd);
+    // Wektory ruchu (TAA, Renderer::setVelocityPass): nieprzezroczyste Party, ktore poruszyly sie od poprzedniej
+    // klatki. hasMoving() - czy jest co rysowac.
+    void renderVelocity(VkCommandBuffer cmd);
+    [[nodiscard]] bool hasMoving() const { return !m_moving.empty(); }
 
     [[nodiscard]] const MeshRenderStats& stats() const { return m_stats; }
 
@@ -89,6 +93,10 @@ private:
         glm::mat4 model;
         glm::vec3 min, max;
     };
+    struct Moving {
+        const GpuMesh* mesh;
+        glm::mat4 model, prevModel; // przestrzen renderowania tej klatki
+    };
     struct DrawItem {
         const GpuMesh* mesh;
         glm::mat4 model;
@@ -121,6 +129,7 @@ private:
     VkPipeline m_pipeline = VK_NULL_HANDLE;
     VkPipeline m_outlinePipeline = VK_NULL_HANDLE; // linie (jesli GPU wspiera fillModeNonSolid)
     VkPipeline m_shadowPipeline = VK_NULL_HANDLE;  // tylko glebia, do mapy cieni
+    VkPipeline m_velocityPipeline = VK_NULL_HANDLE; // wektory ruchu (TAA)
     VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT; // MSAA, z jakim zbudowano pipeline'y
     std::unordered_map<std::uint64_t, GpuMaterial> m_materials; // klucz: UUID obiektu materialu
     // Bufor parametrow (UBO dynamiczny) - jeden na klatke w locie, rosnie w razie potrzeby.
@@ -130,6 +139,9 @@ private:
     std::vector<DrawItem> m_draws;
     std::size_t m_firstTransparent = 0;
     std::vector<Caster> m_casters;
+    std::vector<Moving> m_moving;
+    // Polozenie Partow (swiat, double) w poprzedniej i tej klatce - do wektorow ruchu.
+    std::unordered_map<entt::entity, glm::dmat4> m_prevWorld, m_world;
     bool m_wire = false;
     glm::mat4 m_selectedModel{1.0f};
     const GpuMesh* m_selectedMesh = nullptr;

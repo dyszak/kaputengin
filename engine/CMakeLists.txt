@@ -104,6 +104,9 @@ kaput_compile_shaders(kaput
     shaders/grass.vert
     shaders/grass.frag
     shaders/grass_cull.comp
+    shaders/grass_velocity.vert
+    shaders/velocity_mesh.vert
+    shaders/velocity.frag
     shaders/env_capture.comp
     shaders/env_filter.comp
 )

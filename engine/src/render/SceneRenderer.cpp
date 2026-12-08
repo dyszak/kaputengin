@@ -189,6 +189,15 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     }
     m_meshRenderer->renderTransparent(cmd);
 
+    // Wektory ruchu dla TAA: ruchome Party i trawa na wietrze (reszta sceny - ruch kamery z glebi).
+    const bool grassMotion = grass && grassParams.wind > 0.001f;
+    if (taa && (grassMotion || m_meshRenderer->hasMoving())) {
+        m_renderer.setVelocityPass([this, grassMotion, grassParams](VkCommandBuffer velocityCmd) {
+            if (grassMotion) m_terrainRenderer->renderGrassVelocity(velocityCmd, grassParams);
+            m_meshRenderer->renderVelocity(velocityCmd);
+        });
+    }
+
     m_stats.terrain = m_terrainRenderer->stats();
     m_stats.meshes = m_meshRenderer->stats();
 }

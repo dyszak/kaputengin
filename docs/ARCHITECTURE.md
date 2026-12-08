@@ -48,7 +48,8 @@ Renderer::endFrame                    submit + present
 - **Przebiegi klatki**: `beginFrame` → [`beginShadowPass(k)` … `endShadowPass` dla 4 kaskad] → `beginMainPass`
   (scena do obrazu **HDR** `kSceneColorFormat` = RGBA16F w rozdzielczości `sceneExtent` = okno × `renderScale`;
   przy MSAA obraz wielopróbkowy rozwiązywany do HDR; w środku `beginTransparentPass`: kopia sceny + SSAO) →
-  `beginOverlayPass` (najpierw TAA i postprocess, potem przebieg
+  `beginOverlayPass` (najpierw przebieg ruchu, TAA – przy `renderScale` < 1 z upscalingiem do rozdzielczości
+  okna – i postprocess, potem przebieg
   swapchaina: kompozycja + UI, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam.
 - **Oświetlenie z otoczenia (IBL)** (`render/SkyProbe`, `env_capture.comp`, `env_filter.comp`): przed pierwszym
   przebiegiem klatki (`Renderer::updateEnvironment`) compute rysuje niebo z chmurami (bez tarczy słońca – słońce liczy
@@ -94,7 +95,24 @@ Renderer::endFrame                    submit + present
     bez jittera, przeliczona o przesunięcie floating origin) oraz `taaParams`. W `beginOverlayPass` głębia jest
     kopiowana ponownie (z wodą), `taa.frag` przerzutowuje historię (najbliższa głębia 3×3, próbkowanie Catmull-Rom),
     przycina ją do wariancji sąsiedztwa w YCoCg i miesza (10% bieżącej, więcej przy ruchu); wynik trafia do historii
-    (ping-pong) i z powrotem do obrazu HDR przed postprocesem. Historia zerowana po włączeniu TAA i zmianie rozmiaru.
+    (ping-pong) i do wejścia postprocesu (`ScreenEffects::outputView`). Historia zerowana po włączeniu TAA i zmianie
+    rozmiaru. Ruch liczony bez jittera (nieruchoma kamera = historia z tego samego piksela).
+  - **Wektory ruchu**: ruch kamery wynika z głębi i `prevViewProj`; obiekty ruchome rysują w `beginOverlayPass`, po
+    kopii końcowej głębi, **przebieg ruchu** (`Renderer::setVelocityPass` – funkcja zgłaszana co klatkę przez
+    `SceneRenderer`) do obrazu RG16F (`ScreenEffects::kVelocityFormat`, rozdzielczość renderowania): UV w poprzedniej
+    klatce − UV teraz, wyczyszczony do „brak” (100) – tam TAA bierze ruch kamery. Bez własnej głębi: `velocity.frag`
+    odrzuca fragmenty za `kaputSceneDepth`. Rysują: `MeshRenderer::renderVelocity` (nieprzezroczyste Party, których
+    macierz świata zmieniła się od poprzedniej klatki – mapa `entity → dmat4`, poprzednia macierz w bieżącej
+    przestrzeni renderowania; push 128 B: model + poprzedni model) i `TerrainRenderer::renderGrassVelocity` (trawa
+    przy wietrze > 0: to samo źdźbło w czasie `t` i `t − dt`, wspólny kod `common/grass.glsl`). Wierzchołki
+    przesuwane w shaderach materiałów nie mają wektorów ruchu (tylko macierz Partu).
+  - **Upscaling TAA** (`renderScale` < 1 przy włączonym TAA, `Renderer::taaUpscaling`): historia i wynik TAA
+    w rozdzielczości okna (`ScreenEffects` ma własny obraz wyniku, postprocess – bloom, ekspozycja – też w niej).
+    Każda próbka bieżącej klatki ma pozycję z jitterem; piksel wyniku bierze próbki 3×3 z wagą
+    `exp(−1.5·d²)` (d w pikselach wyniku), a waga bieżącej klatki rośnie z bliskością najbliższej próbki – kolejne
+    klatki (Halton) wypełniają pełną rozdzielczość. Kompozycja lekko wyostrza (`(1 − renderScale)·0.8`, ograniczone
+    do zakresu sąsiadów). Klatka bez TAA przy aktywnym upscalingu (np. siatka) – zwykłe rozciągnięcie (blit).
+    Zmiana TAA/`renderScale` odtwarza cele klatki (jak MSAA).
 - **HDR i postprocess** (`render/PostProcess`): shadery sceny piszą kolor przez `kaputOutput` (liniowy, może
   przekraczać 1). Potem: łańcuch bloom w dół (filtr 13 próbek, średnia Karisa na pierwszym kroku, do 8 mipów,
   B10G11R11), **automatyczna ekspozycja** (compute: średnia logarytmiczna jasności, płynna adaptacja, bufor 16 B),

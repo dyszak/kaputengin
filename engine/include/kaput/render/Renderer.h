@@ -141,6 +141,12 @@ public:
     [[nodiscard]] std::uint32_t sceneCopyMips() const { return m_sceneCopyMips; }
     // Przesuniecie subpikselowe TAA tej klatki w NDC (0, gdy TAA wylaczone) - dla macierzy kamery.
     [[nodiscard]] glm::vec2 taaJitter() const { return m_taaJitter; }
+    // Wektory ruchu obiektow dla TAA: funkcja rysujaca ruchome obiekty (pipeline'y z kolorem
+    // ScreenEffects::kVelocityFormat, bez glebi, 1 probka; set 0 = dane klatki), wywolywana w beginOverlayPass
+    // po koncowej kopii glebi. Wazna tylko w tej klatce (beginFrame ja czysci).
+    void setVelocityPass(std::function<void(VkCommandBuffer)> draw) { m_velocityDraw = std::move(draw); }
+    // Upscaling TAA aktywny (renderScale < 1 i TAA): postprocess w rozdzielczosci okna.
+    [[nodiscard]] bool taaUpscaling() const { return m_appliedUpscale; }
 
     // Jakosc grafiki: zmiany (MSAA, skala, rozmiar mapy cieni) wchodza od nastepnej klatki.
     void setGraphics(const GraphicsSettings& settings);
@@ -275,6 +281,9 @@ private:
     bool m_transparentDone = false;
     GraphicsSettings m_graphics;
     float m_appliedScale = 1.0f;
+    bool m_appliedUpscale = false;
+    std::function<void(VkCommandBuffer)> m_velocityDraw;
+    [[nodiscard]] bool wantsUpscale() const { return m_graphics.taa && m_graphics.renderScale < 0.999f; }
     std::unique_ptr<PostProcess> m_post;
     std::unique_ptr<ScreenEffects> m_effects; // SSAO, TAA
     std::unique_ptr<SkyProbe> m_skyProbe;     // oswietlenie z otoczenia (IBL)

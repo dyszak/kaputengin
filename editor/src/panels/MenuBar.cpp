@@ -123,14 +123,14 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Rozdzielczość sceny")) {
-                for (float scale : {0.5f, 0.75f, 1.0f, 1.5f, 2.0f}) {
+                for (float scale : {0.5f, 0.67f, 0.75f, 1.0f, 1.5f, 2.0f}) {
                     const std::string label = std::to_string(static_cast<int>(scale * 100.0f)) + "%";
                     if (ImGui::MenuItem(label.c_str(), nullptr, std::abs(g.renderScale - scale) < 0.01f)) custom.renderScale = scale;
                 }
                 ImGui::EndMenu();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Mniej niż 100%% = szybciej (obraz skalowany), więcej = ostrzej (supersampling).\nInterfejs zawsze w pełnej rozdzielczości.");
+                ImGui::SetTooltip("Mniej niż 100%% = szybciej: z TAA obraz składany do pełnej rozdzielczości z kolejnych klatek\n(upscaling TAA), bez TAA zwykłe skalowanie. Więcej = ostrzej (supersampling).\nInterfejs zawsze w pełnej rozdzielczości.");
             if (ImGui::BeginMenu("Mapa cieni")) {
                 for (std::uint32_t size : {1024u, 2048u, 4096u}) {
                     const std::string label = std::to_string(size) + " px";

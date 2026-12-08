@@ -1,5 +1,5 @@
 #version 450
-// Koniec klatki: HDR sceny + bloom -> ekspozycja -> balans bieli -> tonemapping ACES -> kontrast, nasycenie,
+// Koniec klatki: [wyostrzanie po upscalingu TAA] + HDR sceny + bloom -> ekspozycja -> balans bieli -> tonemapping ACES -> kontrast, nasycenie,
 // winieta -> gamma (swapchain UNORM) + dithering (bez pasow na gradientach nieba).
 layout(set = 0, binding = 0) uniform sampler2D hdr;
 layout(set = 0, binding = 1) uniform sampler2D bloomTex;
@@ -13,6 +13,7 @@ layout(set = 0, binding = 2) readonly buffer Exposure {
 layout(push_constant) uniform Push {
     vec4 a; // x = sila bloomu, y = kontrast, z = nasycenie, w = temperatura (-1 zimno .. 1 cieplo)
     vec4 b; // x = winieta, y = czas (dithering), z = tonemapping (0 = ACES, 1 = brak), w = 1 / liczba poziomow bloomu
+    vec4 c; // x = sila wyostrzania (0 = brak)
 } pc;
 
 layout(location = 0) in vec2 vUv;
@@ -31,6 +32,15 @@ float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.545
 
 void main() {
     vec3 c = texture(hdr, vUv).rgb;
+    if (pc.c.x > 0.0) {
+        // Wyostrzanie ograniczone do zakresu sasiadow (bez obwodek i przestrzeliwania jasnych miejsc).
+        vec2 t = 1.0 / vec2(textureSize(hdr, 0));
+        vec3 n = texture(hdr, vUv + vec2(0.0, -t.y)).rgb, s = texture(hdr, vUv + vec2(0.0, t.y)).rgb;
+        vec3 e = texture(hdr, vUv + vec2(t.x, 0.0)).rgb, w = texture(hdr, vUv + vec2(-t.x, 0.0)).rgb;
+        vec3 lo = min(c, min(min(n, s), min(e, w))), hi = max(c, max(max(n, s), max(e, w)));
+        vec3 sharp = c + (c - (n + s + e + w) * 0.25) * pc.c.x * 2.0;
+        c = clamp(sharp, lo, hi);
+    }
     if (pc.a.x > 0.0) c = mix(c, texture(bloomTex, vUv).rgb * pc.b.w, pc.a.x);
     c *= ex.exposure;
     float t = pc.a.w;

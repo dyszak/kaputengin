@@ -15,6 +15,8 @@
 //            --wind 0..1  (wiatr w trawie)
 //            --grass <m>  (zasieg trawy, 0 = bez trawy)
 //            --ibl 0|1  (oswietlenie z otoczenia)
+//            --scale 0.5..2  (rozdzielczosc sceny; < 1 z TAA = upscaling TAA)
+//            --taa 0|1  (wygladzanie czasowe)
 
 #include <kaput/Engine.h>
 #include <kaput/camera/FlyCamera.h>
@@ -23,6 +25,7 @@
 #include <kaput/scene/Scene.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <imgui.h>
@@ -53,6 +56,12 @@ public:
             part.transform().scale = {8.0, 40.0, 8.0};
             part.get<scene::PartComponent>().color = {0.85f, 0.35f + i * 0.1f, 0.2f};
         }
+        // Ruchomy blok miedzy wiezami (wektory ruchu TAA: bez smug za obiektem).
+        auto block = m_scene.createPart("Wahadlo", geometry::PrimitiveShape::Block);
+        block.transform().position = {-30.0, 165.0, -110.0};
+        block.transform().scale = {6.0, 6.0, 6.0};
+        block.get<scene::PartComponent>().color = {0.2f, 0.45f, 0.9f};
+        m_block = block.handle();
         resetCamera();
         log::info("Controls: RMB/Tab look, WASD+QE move, Shift fast, wheel speed, F1 wireframe, "
                   "F2 teleport +100km, F3 reset, Esc quit");
@@ -75,6 +84,10 @@ public:
             m_camera.position.y = std::max(m_camera.position.y, *ground + 2.0);
         }
         m_sceneRenderer->update(m_scene, m_camera.position);
+
+        m_time += dt;
+        scene::Entity block{m_block, &m_scene};
+        block.transform().position.x = -30.0 + 45.0 * std::sin(m_time * 0.8);
     }
 
     void onGui(Engine&) override {
@@ -112,6 +125,8 @@ private:
     std::unique_ptr<SceneRenderer> m_sceneRenderer;
     FlyCamera m_camera;
     bool m_wireframe = false;
+    entt::entity m_block = entt::null;
+    double m_time = 0.0;
     world::WorldPos m_start{0.0, 200.0, 0.0};
     float m_startYaw = -90.0f;
     float m_startPitch = -10.0f;
@@ -134,6 +149,8 @@ int main(int argc, char** argv) {
         for (int i = 1; i + 1 < argc; ++i)
             if (!std::strcmp(argv[i], "--grass")) config.graphics.grassDistance = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--ibl")) config.graphics.environmentLighting = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--scale")) config.graphics.renderScale = static_cast<float>(std::atof(argv[i + 1]));
+            else if (!std::strcmp(argv[i], "--taa")) config.graphics.taa = std::atoi(argv[i + 1]) != 0;
         Engine engine(config);
         OpenWorldSample app;
         for (int i = 1; i + 5 < argc; ++i) {
