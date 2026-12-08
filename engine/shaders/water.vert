@@ -16,7 +16,7 @@ layout(push_constant) uniform Push {
 } pc;
 
 layout(location = 0) out vec3 vPos;
-layout(location = 1) out vec2 vTile;
+layout(location = 1) centroid out vec2 vTile;
 layout(location = 2) out float vHeight;
 layout(location = 3) flat out vec3 vHole; // xy = srodek dziury (poziom drobniejszy), z = polowa rozmiaru (0 = brak)
 

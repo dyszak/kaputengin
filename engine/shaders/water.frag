@@ -4,7 +4,7 @@
 #include "common/ocean.glsl"
 
 layout(location = 0) in vec3 vPos;
-layout(location = 1) in vec2 vTile;
+layout(location = 1) centroid in vec2 vTile; // centroid: przy MSAA probka zawsze w trojkacie (test dziury LOD)
 layout(location = 2) in float vHeight;
 layout(location = 3) flat in vec3 vHole;
 
@@ -47,7 +47,7 @@ void main() {
     // Ten fragment pokrywa juz poziom drobniejszy (pierscienie LOD).
     if (vHole.z > 0.0) {
         vec2 d = abs(vTile - vHole.xy);
-        if (max(d.x, d.y) < vHole.z * 0.9995) discard;
+        if (max(d.x, d.y) < vHole.z * 0.999) discard;
     }
 
     float t = frame.time.x;
