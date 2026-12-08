@@ -40,7 +40,7 @@ Nowy plik `.cpp` silnika dopisz do odpowiedniej listy w `engine/CMakeLists.txt`
    `kaputOutput(color, alpha)`, `desc.samples = renderer.sampleCount()` i przebudowa, gdy MSAA się zmieni
    (wzór: `TerrainRenderer::render`). Do mapy cieni: bez fragment shadera, `colorFormat` = UNDEFINED,
    `depthFormat = renderer.shadowFormat()`, ujemny depth bias (reverse-Z), `depthClamp`.
-4. Układ: set 0 = `Renderer::frameSetLayout()` (uniformy klatki, mapa cieni, światła), set 1 zarezerwowany dla materiałów,
+4. Układ: set 0 = `Renderer::frameSetLayout()` (uniformy klatki, mapa cieni, światła, kopia sceny), set 1 zarezerwowany dla materiałów,
    dane per obiekt w push constants (≤ 128 B).
 5. Nowe dane klatki: pole na **końcu** `FrameUniforms` i bloku `FrameData` w `frame.glsl` (popraw `static_assert`).
    To kontrakt także dla shaderów użytkownika (materiałów) – zob. [SHADERS.md](SHADERS.md).

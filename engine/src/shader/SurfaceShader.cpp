@@ -199,6 +199,39 @@ struct Vertex {
 };
 )GLSL";
 
+// Tylko w shaderze fragmentow (pochodne ekranowe): normalne z map wysokosci i map normalnych, bez tangentow.
+// Wywoluj poza if-ami zaleznymi od piksela (pochodne wymagaja jednolitego przeplywu sterowania).
+constexpr std::string_view kFragmentLibrary = R"GLSL(
+// Normalna z wysokosci (m) liczonej w pikselu, np. z jasnosci tekstury albo szumu (bump mapping).
+vec3 bumpNormal(vec3 normal, vec3 position, float height) {
+    vec3 dpdx = dFdx(position), dpdy = dFdy(position);
+    float dhdx = dFdx(height), dhdy = dFdy(height);
+    vec3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
+    float det = dot(dpdx, r1);
+    vec3 grad = sign(det) * (dhdx * r1 + dhdy * r2);
+    return normalize(abs(det) * normal - grad);
+}
+// Normalna z mapy normalnych (przestrzen stycznej, xyz w -1..1) - baza styczna z pochodnych pozycji i UV.
+vec3 perturbNormal(vec3 normal, vec3 position, vec2 uv, vec3 tangentNormal) {
+    vec3 dp1 = dFdx(position), dp2 = dFdy(position);
+    vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, normal), dp1perp = cross(normal, dp1);
+    vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+    float scale = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
+    return normalize(mat3(t * scale, b * scale, normal) * tangentNormal);
+}
+// Mapa normalnych (tekstura RGB jak z Blendera/Substance, OpenGL: zielony = w gore). strength 0 = plasko.
+// Brak tekstury (biala 1x1) = bez zmian.
+vec3 normalMap(sampler2D tex, vec2 uv, vec3 normal, vec3 position, float strength) {
+    vec3 m = texture(tex, uv).rgb;
+    if (all(greaterThan(m, vec3(0.99)))) return normal;
+    m = m * 2.0 - 1.0;
+    m.xy *= strength;
+    return perturbNormal(normal, position, uv, normalize(m));
+}
+)GLSL";
+
 std::string commonHeader(const SurfaceInfo& info) {
     std::string out = "#version 450\n#define KAPUT_LOOP_BUDGET " + std::to_string(kLoopBudget) + "\n";
     out += frameGlsl();
@@ -495,8 +528,9 @@ std::string generateSurfaceShader(std::string_view source, const SurfaceInfo& in
                "layout(location = 3) in vec2 vUv;\n"
                "layout(location = 4) in vec3 vLocalNormal;\n"
                "layout(location = 0) out vec4 outColor;\n"
-               "#define KAPUT_FRAGMENT 1\n"
-               "#line 1\n";
+               "#define KAPUT_FRAGMENT 1\n";
+        out += kFragmentLibrary;
+        out += "#line 1\n";
         out += userCode(source, info, Stage::Fragment);
         out += "\n#line " + std::to_string(kTemplateLine) + "\n";
         out += "void main() {\n"

@@ -28,6 +28,12 @@
       (ustawienia w scenie: Lighting → Ekspozycja i efekty), światła punktowe i reflektory (klasa Light, clustered
       forward – setki lamp), skalowalność grafiki (presety Niska–Epicka, rozdzielczość renderowania, cienie, limit
       świateł; Widok → Grafika)
+- [x] Woda i teren: kopia sceny dla przezroczystych (refrakcja, głębia), woda z falami Gerstnera, pochłanianiem
+      światła wg głębokości, pianą przy brzegu, odbiciami SSR i odblaskami lamp; teren z mieszaniem warstw wg
+      wysokości tekstur, bez powtarzania tekstur, z reliefem, mokrym piaskiem i kaustykami; normal mapy
+      w materiałach (`normalMap`, `bumpNormal`) i `sceneColor`/`sceneDepth` dla szkła
+- [x] Ocean: siatka LOD przypięta do świata (bez przeskoków przy ruchu kamery), 32 fale liczone w pikselu,
+      białe grzywy z jakobianu, prześwit turkusu w grzbietach, stan morza (gładko–sztorm) w scenie i w edytorze
 - [x] Fizyka Jolt (double precision): `Anchored`/`CanCollide`, kolizje terenu per chunk, kontakty, prędkość,
       impulsy, raycast; postać gracza (WASD, skok, kamera z trzeciej osoby) w trybie Graj, tryb Uruchom bez postaci
 
@@ -35,9 +41,9 @@
 
 1. **Edytor: wygoda** – zaznaczanie wielu obiektów (Ctrl/ramka), kopiuj/wklej, natywne okna plików, ikony.
 2. **Assety** – import modeli glTF, menedżer zasobów, miniatury w panelu Wstaw.
-3. **Grafika, dalej** – normal mapy (tangenty), SSAO/GTAO, TAA (i upscaling przy `renderScale` < 1), oświetlenie
-   z mapy środowiska (IBL), cienie lamp, mgła wolumetryczna, odbicia w wodzie (nie tylko niebo), chmury;
-   później GI. Każda technika z przełącznikiem w `GraphicsSettings`.
+3. **Grafika, dalej** – SSAO/GTAO, TAA (i upscaling przy `renderScale` < 1), oświetlenie z mapy środowiska
+   (IBL, odbicia poza ekranem), cienie lamp, mgła wolumetryczna, chmury, woda pod powierzchnią (widok spod wody), ocean FFT (widmo fal na GPU, łamiące się fale, bryzgi z cząsteczek), fale słabnące na płyciźnie,
+   roślinność na terenie; później GI. Każda technika z przełącznikiem w `GraphicsSettings`.
 4. **Rozgrywka** – zdrowie i odrodzenie gracza, UI gry z Lua (napisy, przyciski), dźwięki; fizyka: spawy/zawiasy,
    materiały fizyczne, czujniki (strefy), łączenie Partów w jedno ciało.
 5. **Świat** – edycja terenu (pędzle) zapisywana per chunk, streaming obiektów razem z chunkami.

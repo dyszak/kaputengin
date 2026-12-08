@@ -19,6 +19,7 @@ struct GraphicsSettings {
     float shadowDistanceScale = 1.0f;   // mnoznik zasiegu cieni ze sceny
     bool bloom = true;                  // poswiata jasnych miejsc
     int maxLights = 512;                // swiatla punktowe/reflektory w klatce (najblizsze kamerze)
+    bool screenReflections = true;      // odbicia w przestrzeni ekranu (SSR) na wodzie i w przezroczystych
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };
@@ -38,16 +39,16 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
     s.quality = q;
     switch (q) {
     case GraphicsQuality::Low:
-        s = {q, 1, 0.75f, 1024, 0.5f, false, 64};
+        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false};
         break;
     case GraphicsQuality::Medium:
-        s = {q, 2, 1.0f, 1024, 0.75f, true, 128};
+        s = {q, 2, 1.0f, 1024, 0.75f, true, 128, false};
         break;
     case GraphicsQuality::High:
-        s = {q, 4, 1.0f, 2048, 1.0f, true, 512};
+        s = {q, 4, 1.0f, 2048, 1.0f, true, 512, true};
         break;
     case GraphicsQuality::Epic:
-        s = {q, 8, 1.0f, 4096, 1.5f, true, 1024};
+        s = {q, 8, 1.0f, 4096, 1.5f, true, 1024, true};
         break;
     default:
         break;

@@ -119,13 +119,34 @@ w shaderach dalej są „jak na ekranie”, ale mogą przekraczać 1: `s.emissiv
 Zapis wyniku robi szablon przez `kaputOutput(color, alpha)` (zamiana na liniowy HDR) – `fragment()` zwraca zwykły
 kolor.
 
+**Normalne z map** (bez tangentów w siatce – baza z pochodnych ekranowych, więc działa na każdym Parcie i przy
+`vertex()`): `s.normal = normalMap(Tekstura, uv, s.normal, s.position, siła)` (mapa normalnych OpenGL, zielony =
+w górę; brak tekstury = bez zmian), `bumpNormal(s.normal, s.position, wysokośćWMetrach)` (relief z szumu albo jasności
+tekstury), `perturbNormal(...)`. Tylko w `surface()`/`fragment()` i poza `if`-ami zależnymi od piksela.
+
+**Kopia sceny (szkło, woda, zniekształcenia)**: w materiale przezroczystym widać to, co już narysowano za obiektem:
+`sceneColor(screenUv(s.position) + przesunięcie, rozmycie)`, `sceneDepth(uv)` (odległość do powierzchni za
+obiektem, np. do mgły w wodzie), `scenePosition(uv)`, `sceneAvailable()`, odbicia `kaputScreenReflection(...)` (SSR,
+gdy włączone w Widok → Grafika). W nieprzezroczystych kopia pochodzi z poprzedniej klatki.
+
+```glsl
+// Szkło z załamaniem (materiał przezroczysty)
+vec4 fragment(Surface s) {
+    vec2 uv = screenUv(s.position) + s.normal.xz * 0.03;
+    vec3 behind = sceneColor(uv, 0.1) * vec3(0.85, 0.95, 1.0);
+    return vec4(behind + shade(vec3(0.0), s.normal, s.position, 0.05, 0.0), 1.0);
+}
+```
+
 **Biblioteka**: `time`, `deltaTime`, `hash(vec3)`, `noise(vec2|vec3)`, `fbm(vec3)`, `remap(v, a, b, c, d)`,
 `texture(tex, uv)`, `triplanar(tex, p, n)`, `shade(...)`, `shadowFactor(p, n)`, `skyColor(dir)`, `sunColor()`,
 `hsv(h, s, v)`, `applyLighting(albedo, normal[, renderPos])` (2 argumenty: stare oświetlenie bez cieni, dla
 zgodności), `applyFog(color, renderPos)`, struktura `frame` (`frame.cameraPos`, `frame.sunDir`, `frame.skyFog`,
 `frame.time`, `frame.origin`, `frame.shadowMatrices`, `frame.cascadeSplits`, `frame.cascadeTexel`,
-`frame.shadowParams`, `frame.viewport`, `frame.clusterGrid`, `frame.clusterDepth`, `frame.cameraForward`),
-`kaputPointLights`, `kaputBrdf`, `kaputOutput` i cały wbudowany GLSL
+`frame.shadowParams`, `frame.viewport`, `frame.clusterGrid`, `frame.clusterDepth`, `frame.cameraForward`,
+`frame.invViewProj`, `frame.sceneParams`), `kaputPointLights`, `kaputBrdf`, `kaputOutput`, `normalMap`, `bumpNormal`,
+`perturbNormal`, `sceneColor`, `sceneDepth`, `scenePosition`, `screenUv`, `sceneAvailable`,
+`kaputScreenReflection` i cały wbudowany GLSL
 (`mix`, `smoothstep`, `sin`, `discard`...). Pełny opis: panel Dokumentacja w Kaput Studio (sekcje Shader).
 
 ## Biblioteka materiałów (`.kmat`)
@@ -159,9 +180,10 @@ zob. [SCENE_FORMAT.md](SCENE_FORMAT.md)). Ścieżki tekstur zapisują się tak, 
 
 | Zasób | Gdzie | Zawartość |
 |---|---|---|
-| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward` |
+| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward`, `invViewProj`, `sceneParams` |
 | set 0, binding 1 | `kaputShadowMap` | mapa cieni słońca (`sampler2DArrayShadow`, warstwa = kaskada) – używaj przez `shadowFactor` |
 | set 0, binding 2–4 | SSBO świateł | lampy (`KaputLight`), klastry (offset, liczba), lista indeksów – używaj przez `kaputPointLights` |
+| set 0, binding 5–6 | `kaputSceneColor`, `kaputSceneDepth` | kopia sceny przed przezroczystymi: kolor HDR z mipmapami i głębia reverse-Z – używaj przez `sceneColor` / `sceneDepth` |
 | wyjście | location 0 | obraz HDR (RGBA16F, liniowy) – zapis przez `kaputOutput` |
 | set 1, binding 0 | generowany z `uniform`-ów materiału | parametry (UBO **dynamiczny**, std140: wspólny bufor klatki, blok na materiał + blok na Part z własnymi wartościami) |
 | set 1, binding 1–8 | `uniform sampler2D` (kolejno) | tekstury materiału (`COMBINED_IMAGE_SAMPLER`, nieużyte = biała 1×1) |

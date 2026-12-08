@@ -598,13 +598,20 @@ void terrainProperties(EditorContext& ctx) {
     row("Woda");
     if (ImGui::Checkbox("##water", &t.water)) ctx.dirty = true;
     trackEdit(ctx);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Morze na wysokości 0 (fale, odbicie nieba).");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Morze na wysokości 0: fale, załamanie światła, piana przy brzegu, odbicia.");
     row("Kolor wody");
     ImGui::ColorEdit3("##waterColor", &t.waterColor.x);
     trackEdit(ctx);
-    row("Krycie wody");
-    ImGui::SliderFloat("##waterOpacity", &t.waterOpacity, 0.2f, 1.0f, "%.2f");
+    row("Mętność wody");
+    ImGui::SliderFloat("##waterOpacity", &t.waterOpacity, 0.0f, 1.0f, "%.2f");
     trackEdit(ctx);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0 = krystalicznie czysta (widać dno głęboko), 1 = mętna. Głębia zabarwia się kolorem wody.");
+    row("Stan morza");
+    ImGui::SliderFloat("##waterWaves", &t.waterWaves, 0.0f, 1.0f, "%.2f");
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0 = gładka tafla, 0.3 = lekka fala, 0.6 = wzburzone morze, 1 = sztorm (wysokie fale, białe grzywy).");
     ImGui::EndTable();
     ImGui::TextDisabled("Teren jest generowany proceduralnie i nieskończony.");
 }

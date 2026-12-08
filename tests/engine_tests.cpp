@@ -1163,10 +1163,12 @@ void graphics() {
     s.settings().terrain.water = false;
     s.settings().terrain.waterColor = {0.1f, 0.2f, 0.3f};
     s.settings().terrain.waterOpacity = 0.5f;
+    s.settings().terrain.waterWaves = 0.8f;
     scene::Scene loaded;
     CHECK(scene::SceneSerializer::fromJson(loaded, scene::SceneSerializer::toJson(s)));
     CHECK(!loaded.settings().lighting.shadows && loaded.settings().lighting.shadowDistance == 123.0f);
     CHECK(!loaded.settings().terrain.water && loaded.settings().terrain.waterOpacity == 0.5f);
+    CHECK(loaded.settings().terrain.waterWaves == 0.8f);
     CHECK(loaded.settings().terrain.waterColor == glm::vec3(0.1f, 0.2f, 0.3f));
     scene::Scene defaults; // stary plik bez nowych pol = wartosci domyslne
     CHECK(scene::SceneSerializer::fromJson(defaults, R"({"format":"kaputengin.scene","version":1,"lighting":{},"terrain":{}})"));
@@ -1288,6 +1290,35 @@ void lights() {
     CHECK(lit.ok());
 }
 
+// Woda, szklo, mapy normalnych: kopia sceny i normalne bez tangentow w shaderach uzytkownika.
+void surfaceEffects() {
+    // Szklo: refrakcja przez kopie sceny, odbicie SSR, mapa normalnych z tekstury i bump z szumu.
+    const shader::CompiledSurface glass = shader::compileSurfaceShader(
+        "uniform sampler2D Normalna;\n"
+        "uniform float Sila = 1.0;\n"
+        "vec4 fragment(Surface s) {\n"
+        "    vec3 n = normalMap(Normalna, s.uv * 4.0, s.normal, s.position, Sila);\n"
+        "    n = bumpNormal(n, s.position, noise(s.worldPos * 3.0) * 0.02);\n"
+        "    vec2 uv = screenUv(s.position) + n.xz * 0.02;\n"
+        "    vec3 behind = sceneAvailable() ? sceneColor(uv, 0.2) : skyColor(-s.viewDir);\n"
+        "    float d = sceneDepth(uv) - length(s.position - frame.cameraPos.xyz);\n"
+        "    vec3 p = scenePosition(uv);\n"
+        "    vec4 r = kaputScreenReflection(s.position, reflect(-s.viewDir, n), 0.5);\n"
+        "    return vec4(behind * exp(-d * vec3(0.3, 0.1, 0.05)) + r.rgb * r.a + p * 0.0, 1.0);\n"
+        "}\n");
+    CHECK(glass.ok());
+    if (!glass.ok())
+        for (const auto& e : glass.errors) std::printf("  linia %d: %s\n", e.line, e.message.c_str());
+    // Funkcje fragmentowe nie psuja etapu wierzcholka (vertex() nie widzi bumpNormal).
+    const shader::CompiledSurface waves = shader::compileSurfaceShader(
+        "void vertex(inout Vertex v) { v.position.y += sin(time + v.position.x) * 0.1; }\n"
+        "void surface(inout Surface s) { s.normal = bumpNormal(s.normal, s.position, noise(s.worldPos) * 0.1); }\n");
+    CHECK(waves.ok());
+
+    // Odbicia SSR wylaczone na niskiej jakosci (koszt), wlaczone na wysokiej.
+    CHECK(!graphicsPreset(GraphicsQuality::Low).screenReflections && graphicsPreset(GraphicsQuality::High).screenReflections);
+}
+
 int main() {
     log::setMinLevel(log::Level::Warn);
 
@@ -1297,7 +1328,7 @@ int main() {
         {"frustum", frustum},               {"streaming", streaming},
         {"sceneHierarchy", sceneHierarchy}, {"sceneSerialization", sceneSerialization},
         {"picking", picking},               {"primitives", primitives},
-        {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
+        {"surfaceEffects", surfaceEffects}, {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
         {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},
         {"deleteDuringPlay", deleteDuringPlay},     {"sceneSettingsSerialization", sceneSettingsSerialization},
         {"luaLexer", luaLexer},             {"apiDocs", apiDocs},

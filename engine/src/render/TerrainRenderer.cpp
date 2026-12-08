@@ -22,7 +22,7 @@ struct TerrainPush {
 };
 static_assert(sizeof(TerrainPush) <= 128);
 
-// Okres powtarzania wspolrzednych tekstur: wielokrotnosc skal z terrain.frag (6, 8, 9, 41 m) -
+// Okres powtarzania wspolrzednych tekstur i szumu: wielokrotnosc skal z terrain.frag (3, 6, 8, 9, 12, 18, 41, 72, 246 m) -
 // liczymy go w double, wiec tekstury sa dokladne takze tysiace km od poczatku swiata.
 constexpr double kTilePeriod = 2952.0;
 constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;

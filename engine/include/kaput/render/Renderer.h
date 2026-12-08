@@ -64,10 +64,13 @@ struct FrameUniforms {
     glm::vec4 clusterGrid{0.0f};   // xyz = klastry (kafle X, Y, plastry glebi), w = liczba swiatel
     glm::vec4 clusterDepth{0.0f};  // x = skala, y = przesuniecie plastra (log glebokosci), z = near, w = far
     glm::vec4 cameraForward{0.0f}; // xyz = kierunek patrzenia kamery
+    // Kopia sceny dla przezroczystych (Renderer::beginTransparentPass): set 0, binding 5 = kolor, 6 = glebia.
+    glm::mat4 invViewProj{1.0f};   // odwrotnosc viewProj (glebia -> pozycja)
+    glm::vec4 sceneParams{0.0f};   // x = kopia sceny dostepna (0/1), y = liczba mipow koloru, z = odbicia SSR, w = zarezerwowane
     // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
     // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
-static_assert(sizeof(FrameUniforms) == 512, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+static_assert(sizeof(FrameUniforms) == 592, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
 
 // Swiatlo punktowe / reflektor na GPU (std430, frame.glsl: KaputLight). Kolor liniowy, juz razy jasnosc.
 struct GpuLight {
@@ -91,7 +94,8 @@ struct RendererDesc {
 // glebia reverse-Z: czyszczona do 0, test GREATER_OR_EQUAL.
 //
 // Przebiegi klatki (dynamic rendering): [beginShadowPass(k)/endShadowPass x kaskady] -> beginMainPass (scena do
-// obrazu HDR RGBA16F w skali renderowania, MSAA rozwiazywane do niego) -> beginOverlayPass (postprocess: bloom,
+// obrazu HDR RGBA16F w skali renderowania, MSAA rozwiazywane do niego) -> [beginTransparentPass: kopia koloru
+// (z mipami) i glebi sceny dla wody i przezroczystych, dalej ten sam cel] -> beginOverlayPass (postprocess: bloom,
 // ekspozycja, tonemapping do swapchaina; potem UI na swapchainie, bez glebi i MSAA) -> endFrame.
 // Kazdy krok jest opcjonalny: endFrame/beginOverlayPass same rozpoczna glowny przebieg (czyszczenie ekranu).
 class Renderer {
@@ -120,7 +124,12 @@ public:
     void beginShadowPass(std::uint32_t cascade);
     void endShadowPass();
     void beginMainPass();
+    // Po nieprzezroczystych: kopiuje kolor (z mipami) i glebie sceny do tekstur czytanych w shaderach
+    // (sceneColor/sceneDepth w frame.glsl) i wznawia rysowanie w tym samym celu. Najwyzej raz na klatke.
+    void beginTransparentPass();
     void beginOverlayPass();
+    // Liczba poziomow mip kopii koloru sceny (do FrameUniforms::sceneParams.y).
+    [[nodiscard]] std::uint32_t sceneCopyMips() const { return m_sceneCopyMips; }
 
     // Jakosc grafiki: zmiany (MSAA, skala, rozmiar mapy cieni) wchodza od nastepnej klatki.
     void setGraphics(const GraphicsSettings& settings);
@@ -203,6 +212,8 @@ private:
     };
 
     void createFrames();
+    void copySceneForTransparent(VkCommandBuffer cmd);
+    void beginSceneRendering(bool load);
     void createShadowMap(std::uint32_t size);
     void destroyShadowMap();
     void createSwapchainResources();
@@ -233,6 +244,18 @@ private:
     VmaAllocation m_hdrAllocation = nullptr;
     VkImageView m_hdrView = VK_NULL_HANDLE;
     VkExtent2D m_sceneExtent{};
+    // Kopie sceny dla przezroczystych (set 0, binding 5 i 6), zawsze w SHADER_READ_ONLY poza kopiowaniem.
+    VkImage m_sceneCopyImage = VK_NULL_HANDLE;
+    VmaAllocation m_sceneCopyAllocation = nullptr;
+    VkImageView m_sceneCopyView = VK_NULL_HANDLE;
+    std::uint32_t m_sceneCopyMips = 1;
+    VkImage m_depthCopyImage = VK_NULL_HANDLE;
+    VmaAllocation m_depthCopyAllocation = nullptr;
+    VkImageView m_depthCopyView = VK_NULL_HANDLE;
+    VkSampler m_copySampler = VK_NULL_HANDLE;  // liniowy, mipy, clamp
+    VkSampler m_depthSampler = VK_NULL_HANDLE; // najblizszy, clamp
+    bool m_copiesInitialized = false;
+    bool m_transparentDone = false;
     GraphicsSettings m_graphics;
     float m_appliedScale = 1.0f;
     std::unique_ptr<PostProcess> m_post;

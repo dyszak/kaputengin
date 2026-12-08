@@ -7,9 +7,9 @@
 
 namespace kaput {
 
-// Otoczenie sceny: niebo (gradient, slonce - skyColor() z frame.glsl) i woda morska na poziomie 0
-// (siatka wokol kamery, fale, odbicie nieba, odblask slonca, cienie). Rysowane w glownym przebiegu
-// po obiektach nieprzezroczystych, przed przezroczystymi.
+// Otoczenie sceny: niebo (gradient, slonce - skyColor() z frame.glsl) i woda morska na poziomie 0.
+// Woda: pierscienie LOD (clipmapa) przypiete do siatki swiata, fale Gerstnera (common/ocean.glsl) liczone
+// w wierzcholkach (ksztalt) i w pikselach (normalne, piana). Rysowane po kopii sceny, przed przezroczystymi.
 class EnvironmentRenderer {
 public:
     explicit EnvironmentRenderer(Renderer& renderer);
@@ -20,9 +20,11 @@ public:
 
     // invViewProj: odwrotnosc macierzy kamery (przestrzen renderowania).
     void renderSky(VkCommandBuffer cmd, const glm::mat4& invViewProj);
-    // radius = polowa rozmiaru siatki wody (m), zwykle zasieg terenu.
+    // radius = zasieg wody (m), zwykle zasieg terenu. waves = stan morza 0 (gladko) .. 1 (sztorm).
     void renderWater(VkCommandBuffer cmd, const world::WorldPos& camera, const world::WorldPos& floatingOrigin,
-                     double radius, const glm::vec3& color, float opacity);
+                     double radius, const glm::vec3& color, float opacity, float waves);
+    // Liczba poziomow LOD wody potrzebna na dany zasieg (kazdy kolejny 2x wiekszy).
+    static int waterLevelCount(double radius);
 
 private:
     void createPipelines();

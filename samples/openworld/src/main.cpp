@@ -7,6 +7,10 @@
 //   Shift / Ctrl              - szybciej x10 / wolniej x0.1
 //   Kolko myszy               - zmiana predkosci bazowej
 //   F1 wireframe, F2 teleport +100 km, F3 powrot na start, Esc wyjscie
+//
+// Argumenty: --camera x y z yaw pitch  (pozycja startowa kamery, np. do zrzutow ekranu)
+//            --quality low|medium|high|epic  (jakosc grafiki, domyslnie high)
+//            --waves 0..1  (stan morza: 0 = gladko, 1 = sztorm)
 
 #include <kaput/Engine.h>
 #include <kaput/camera/FlyCamera.h>
@@ -15,6 +19,8 @@
 #include <kaput/scene/Scene.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <imgui.h>
 #include <memory>
 
@@ -22,6 +28,15 @@ using namespace kaput;
 
 class OpenWorldSample final : public Application {
 public:
+    // Pozycja startowa (x, y, z, yaw, pitch) zamiast domyslnej.
+    void setStartCamera(const double (&v)[5]) {
+        m_start = {v[0], v[1], v[2]};
+        m_startYaw = static_cast<float>(v[3]);
+        m_startPitch = static_cast<float>(v[4]);
+    }
+
+    void setWaves(float waves) { m_scene.settings().terrain.waterWaves = waves; }
+
     void onInit(Engine& engine) override {
         m_sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
 
@@ -80,25 +95,44 @@ public:
 
 private:
     void resetCamera() {
-        m_camera.position = {0.0, 200.0, 0.0};
-        m_camera.yawDeg = -90.0f;
-        m_camera.pitchDeg = -10.0f;
+        m_camera.position = m_start;
+        m_camera.yawDeg = m_startYaw;
+        m_camera.pitchDeg = m_startPitch;
     }
 
     scene::Scene m_scene;
     std::unique_ptr<SceneRenderer> m_sceneRenderer;
     FlyCamera m_camera;
     bool m_wireframe = false;
+    world::WorldPos m_start{0.0, 200.0, 0.0};
+    float m_startYaw = -90.0f;
+    float m_startPitch = -10.0f;
 };
 
-int main() {
+int main(int argc, char** argv) {
     try {
         EngineConfig config;
         config.window.title = "kaputengin - openworld";
         config.enableImGui = true;
         config.imgui.iniFile = ""; // overlay nie potrzebuje zapisu ukladu
+        for (int i = 1; i + 1 < argc; ++i) {
+            if (std::strcmp(argv[i], "--quality") != 0) continue;
+            const char* q = argv[i + 1];
+            if (!std::strcmp(q, "low")) config.graphics = graphicsPreset(GraphicsQuality::Low);
+            if (!std::strcmp(q, "medium")) config.graphics = graphicsPreset(GraphicsQuality::Medium);
+            if (!std::strcmp(q, "high")) config.graphics = graphicsPreset(GraphicsQuality::High);
+            if (!std::strcmp(q, "epic")) config.graphics = graphicsPreset(GraphicsQuality::Epic);
+        }
         Engine engine(config);
         OpenWorldSample app;
+        for (int i = 1; i + 5 < argc; ++i) {
+            if (std::strcmp(argv[i], "--camera") != 0) continue;
+            double v[5];
+            for (int k = 0; k < 5; ++k) v[k] = std::atof(argv[i + 1 + k]);
+            app.setStartCamera(v);
+        }
+        for (int i = 1; i + 1 < argc; ++i)
+            if (!std::strcmp(argv[i], "--waves")) app.setWaves(static_cast<float>(std::atof(argv[i + 1])));
         return engine.run(app);
     } catch (const std::exception& e) {
         log::error("Fatal: {}", e.what());

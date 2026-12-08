@@ -59,6 +59,22 @@ const ApiEntry kShaderEntries[] = {
      "Tekstura rzutowana z trzech osi - bez UV, bez szwów na dowolnych kształtach (Kaput).",
      "p = pozycja (np. s.worldPos / 2.0 - tekstura co 2 m w świecie), n = normalna.\n\n"
      "s.albedo = triplanar(Cegly, s.worldPos * 0.5, s.normal).rgb;"},
+    {"glsl", "normalMap", K::Function, "", "vec3", "vec3 normalMap(sampler2D tex, vec2 uv, vec3 normal, vec3 position, float strength)",
+     "Normalna z mapy normalnych (tekstura RGB z Blendera/Substance, zielony = w górę). Detal reliefu bez dodatkowej "
+     "geometrii. strength 0 = płasko, 1 = jak w teksturze. Brak tekstury = bez zmian. Tylko w surface()/fragment(), "
+     "poza if-ami zależnymi od piksela.",
+     "uniform sampler2D Normalna = \"assets/textures/cegla_n.png\";\n"
+     "void surface(inout Surface s) {\n"
+     "    s.normal = normalMap(Normalna, s.tiledUv / 2.0, s.normal, s.position, 1.0);\n"
+     "}"},
+    {"glsl", "bumpNormal", K::Function, "", "vec3", "vec3 bumpNormal(vec3 normal, vec3 position, float height)",
+     "Normalna z wysokości (w metrach) liczonej w pikselu - np. z jasności tekstury albo szumu (bump mapping). "
+     "Tylko w surface()/fragment().",
+     "float h = noise(s.worldPos * 4.0) * 0.03; // wypukłości do 3 cm\n"
+     "s.normal = bumpNormal(s.normal, s.position, h);"},
+    {"glsl", "perturbNormal", K::Function, "", "vec3", "vec3 perturbNormal(vec3 normal, vec3 position, vec2 uv, vec3 tangentNormal)",
+     "Normalna z wektora w przestrzeni stycznej (xyz w -1..1, z = od powierzchni). Baza styczna liczona z pochodnych "
+     "pozycji i UV - z tego korzysta normalMap.", ""},
     {"glsl", "Surface", K::Module, "Surface", "", "struct Surface",
      "Dane powierzchni przekazywane do surface(s).", ""},
     {"glsl", "Vertex", K::Module, "Vertex", "", "struct Vertex", "Dane wierzchołka przekazywane do vertex(v).", ""},
@@ -203,6 +219,34 @@ const ApiEntry kShaderEntries[] = {
      "s.emissive += toGamma(lamps) * 0.2; // np. dodatkowe podświetlenie"},
     {"frame", "kaputBrdf", K::Function, "", "vec3", "vec3 kaputBrdf(vec3 n, vec3 v, vec3 l, vec3 albedo, float roughness, float metallic, vec3 f0)",
      "BRDF silnika (GGX + Lambert) dla światła z kierunku l, razy cos - do własnych świateł (wartości liniowe).", ""},
+    {"frame", "invViewProj", K::Field, "mat4", "", "frame.invViewProj: mat4",
+     "Odwrotność viewProj: (uv, głębia) z ekranu -> pozycja. Zwykle wygodniej: scenePosition(uv).", ""},
+    {"frame", "sceneParams", K::Field, "vec4", "", "frame.sceneParams: vec4",
+     "x = kopia sceny dostępna (1/0), y = liczba mipmap koloru, z = odbicia SSR włączone (Widok -> Grafika).", ""},
+    {"frame", "sceneAvailable", K::Function, "", "bool", "bool sceneAvailable()",
+     "Czy w tej klatce jest kopia sceny (kolor i głębia za obiektem). Jest dla wody i materiałów przezroczystych; "
+     "w nieprzezroczystych to obraz z poprzedniej klatki.", ""},
+    {"frame", "screenUv", K::Function, "", "vec2", "vec2 screenUv(vec3 position)",
+     "Punkt (s.position) -> współrzędne na ekranie 0..1 (lewy górny róg = 0,0) - do sceneColor / sceneDepth.", ""},
+    {"frame", "sceneColor", K::Function, "", "vec3", "vec3 sceneColor(vec2 uv, float blur)",
+     "Kolor sceny za obiektem (to, co już narysowano: teren, Party nieprzezroczyste, niebo). blur 0..1 = rozmycie "
+     "(matowe szkło). Wersja sceneColor(uv) bez rozmycia. Do szkła, wody, zniekształceń - w materiale przezroczystym.",
+     "// Szkło z załamaniem światła\n"
+     "vec4 fragment(Surface s) {\n"
+     "    vec2 uv = screenUv(s.position) + s.normal.xz * 0.03;\n"
+     "    vec3 behind = sceneColor(uv, 0.1) * vec3(0.85, 0.95, 1.0);\n"
+     "    return vec4(behind + shade(vec3(0.0), s.normal, s.position, 0.05, 0.0), 1.0);\n"
+     "}"},
+    {"frame", "sceneDepth", K::Function, "", "float", "float sceneDepth(vec2 uv)",
+     "Odległość (m) od kamery do nieprzezroczystej powierzchni w uv (niebo = 1e7). Grubość warstwy za obiektem: "
+     "sceneDepth(uv) - length(s.position - frame.cameraPos.xyz) - np. mgła w wodzie, miękkie krawędzie.", ""},
+    {"frame", "scenePosition", K::Function, "", "vec3", "vec3 scenePosition(vec2 uv)",
+     "Pozycja (jak s.position) nieprzezroczystej powierzchni widocznej w uv.", ""},
+    {"frame", "kaputScreenReflection", K::Function, "", "vec4", "vec4 kaputScreenReflection(vec3 position, vec3 dir, float jitter)",
+     "Odbicie w przestrzeni ekranu (SSR): marsz promienia po głębi sceny. rgb = kolor (liniowy), a = pewność "
+     "(0 = nic nie trafiono - użyj nieba). jitter 0..1 rozmywa schodki. Zwraca 0, gdy SSR wyłączone.",
+     "vec4 r = kaputScreenReflection(s.position, reflect(-s.viewDir, s.normal), 0.5);\n"
+     "vec3 odbicie = mix(skyColor(reflect(-s.viewDir, s.normal)), toGamma(r.rgb), r.a);"},
     {"frame", "kaputOutput", K::Function, "", "vec4", "vec4 kaputOutput(vec3 color, float alpha)",
      "Zamiana koloru ekranowego na zapis do obrazu sceny (liniowy HDR). Szablon materiału robi to sam - "
      "fragment() zwraca zwykły kolor, wartości > 1 świecą (bloom).", ""},
@@ -279,7 +323,8 @@ const ApiEntry* resolveWord(std::string_view text, std::size_t begin, std::size_
         return type.empty() ? nullptr : findShaderMember(type, word);
     }
     for (std::string_view f : {"applyLighting", "applyFog", "shade", "shadowFactor", "skyColor", "sunColor", "toLinear", "toGamma",
-                               "kaputPointLights", "kaputBrdf", "kaputOutput"})
+                               "kaputPointLights", "kaputBrdf", "kaputOutput", "sceneAvailable", "screenUv", "sceneColor",
+                               "sceneDepth", "scenePosition", "kaputScreenReflection"})
         if (word == f) return findShaderMember("frame", word == "toGamma" ? std::string_view("toLinear") : word);
     return findShaderMember("glsl", word);
 }

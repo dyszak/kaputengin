@@ -108,6 +108,11 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const VkExtent2D sceneExtent = frame.sceneExtent;
     uniforms.viewport = glm::vec4(static_cast<float>(sceneExtent.width), static_cast<float>(sceneExtent.height),
                                   1.0f / static_cast<float>(sceneExtent.width), 1.0f / static_cast<float>(sceneExtent.height));
+    // Kopia sceny dla wody i przezroczystych (beginTransparentPass); w siatce nie ma sensu.
+    const bool sceneCopy = !options.wireframe;
+    uniforms.invViewProj = glm::inverse(uniforms.viewProj);
+    uniforms.sceneParams = glm::vec4(sceneCopy ? 1.0f : 0.0f, static_cast<float>(m_renderer.sceneCopyMips()),
+                                     m_renderer.graphics().screenReflections ? 1.0f : 0.0f, 0.0f);
     const Frustum frustum = Frustum::fromMatrix(uniforms.viewProj);
     gatherLights(scene, camera, frustum, uniforms);
     m_renderer.setFrameUniforms(uniforms);
@@ -140,11 +145,12 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const bool water = terrain.enabled && terrain.water;
     m_terrainRenderer->render(frame, frustum, m_origin.origin(), options.wireframe, water);
     m_meshRenderer->renderOpaque(cmd);
-    m_environment->renderSky(cmd, glm::inverse(uniforms.viewProj));
+    m_environment->renderSky(cmd, uniforms.invViewProj);
+    if (sceneCopy) m_renderer.beginTransparentPass();
     if (water && !options.wireframe) {
         const double radius = std::max(2, terrain.viewDistance) * world::kDefaultChunkSize;
         m_environment->renderWater(cmd, camera.position, m_origin.origin(), radius, terrain.waterColor,
-                                   terrain.waterOpacity);
+                                   terrain.waterOpacity, terrain.waterWaves);
     }
     m_meshRenderer->renderTransparent(cmd);
 

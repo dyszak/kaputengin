@@ -43,6 +43,7 @@ struct TerrainSettings {
     bool water = true;     // morze na poziomie 0
     glm::vec3 waterColor{0.05f, 0.20f, 0.28f};
     float waterOpacity = 0.8f;
+    float waterWaves = 0.35f; // stan morza: 0 = gladko, 1 = sztorm (wysokie fale, biale grzywy)
 };
 
 // Fizyka sceny (w Eksploratorze: "Physics").

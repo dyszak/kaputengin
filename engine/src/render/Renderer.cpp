@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <stdexcept>
 
 namespace kaput {
@@ -100,6 +101,8 @@ Renderer::~Renderer() {
     m_pendingImages.clear();
     flushDeletions(true);
     vkDestroySampler(dev, m_sampler, nullptr);
+    vkDestroySampler(dev, m_copySampler, nullptr);
+    vkDestroySampler(dev, m_depthSampler, nullptr);
     destroyShadowMap();
 
     destroySwapchainResources();
@@ -124,6 +127,7 @@ void Renderer::createFrames() {
     // Uklad descriptor setu klatki: jeden uniform buffer widoczny w vertex i fragment shaderze.
     // Binding 1: mapa cieni (sampler2DArrayShadow), zapisywana w createShadowMap.
     // Binding 2-4: swiatla, klastry (offset, liczba) i listy indeksow swiatel (storage buffers).
+    // Binding 5-6: kopia koloru i glebi sceny (beginTransparentPass), zapisywane w createSwapchainResources.
     const VkDescriptorSetLayoutBinding bindings[] = {
         {.binding = 0,
          .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -145,16 +149,24 @@ void Renderer::createFrames() {
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
          .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+        {.binding = 5,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .descriptorCount = 1,
+         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
+        {.binding = 6,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .descriptorCount = 1,
+         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
     };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 5,
+        .bindingCount = 7,
         .pBindings = bindings,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &layoutInfo, nullptr, &m_frameSetLayout));
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * 3},
                                               {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight * 3}};
     const VkDescriptorPoolCreateInfo descPoolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -163,6 +175,24 @@ void Renderer::createFrames() {
         .pPoolSizes = poolSizes,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorPool(dev, &descPoolInfo, nullptr, &m_descriptorPool));
+
+    // Samplery kopii sceny: kolor liniowo z mipami (rozmyta refrakcja), glebia bez filtrowania.
+    VkSamplerCreateInfo copySampler{
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_LINEAR,
+        .minFilter = VK_FILTER_LINEAR,
+        .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .maxLod = VK_LOD_CLAMP_NONE,
+    };
+    KAPUT_VK_CHECK(vkCreateSampler(dev, &copySampler, nullptr, &m_copySampler));
+    copySampler.magFilter = VK_FILTER_NEAREST;
+    copySampler.minFilter = VK_FILTER_NEAREST;
+    copySampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    copySampler.maxLod = 0.0f;
+    KAPUT_VK_CHECK(vkCreateSampler(dev, &copySampler, nullptr, &m_depthSampler));
 
     for (auto& f : m_frames) {
         const VkBufferCreateInfo bufferInfo{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -263,7 +293,7 @@ void Renderer::createSwapchainResources() {
         .arrayLayers = 1,
         .samples = m_samples,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
     VmaAllocationCreateInfo allocInfo{};
@@ -285,7 +315,7 @@ void Renderer::createSwapchainResources() {
     VkImageCreateInfo hdrInfo = imageInfo;
     hdrInfo.format = kSceneColorFormat;
     hdrInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    hdrInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    hdrInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     KAPUT_VK_CHECK(vmaCreateImage(m_context->allocator(), &hdrInfo, &allocInfo, &m_hdrImage, &m_hdrAllocation, nullptr));
     VkImageViewCreateInfo hdrView = viewInfo;
     hdrView.image = m_hdrImage;
@@ -294,10 +324,50 @@ void Renderer::createSwapchainResources() {
     KAPUT_VK_CHECK(vkCreateImageView(dev, &hdrView, nullptr, &m_hdrView));
     m_post->resize(m_hdrView, m_sceneExtent);
 
+    // Kopie sceny dla przezroczystych: kolor z mipami (rozmycie przez LOD) i glebia (jedna probka).
+    m_sceneCopyMips = 1;
+    for (std::uint32_t m = std::max(extent.width, extent.height); m > 1 && m_sceneCopyMips < 6; m /= 2) ++m_sceneCopyMips;
+    VkImageCreateInfo copyInfo = hdrInfo;
+    copyInfo.mipLevels = m_sceneCopyMips;
+    copyInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    KAPUT_VK_CHECK(vmaCreateImage(m_context->allocator(), &copyInfo, &allocInfo, &m_sceneCopyImage,
+                                  &m_sceneCopyAllocation, nullptr));
+    VkImageViewCreateInfo copyView = hdrView;
+    copyView.image = m_sceneCopyImage;
+    copyView.subresourceRange.levelCount = m_sceneCopyMips;
+    KAPUT_VK_CHECK(vkCreateImageView(dev, &copyView, nullptr, &m_sceneCopyView));
+    VkImageCreateInfo depthCopyInfo = imageInfo;
+    depthCopyInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthCopyInfo.usage =
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    KAPUT_VK_CHECK(vmaCreateImage(m_context->allocator(), &depthCopyInfo, &allocInfo, &m_depthCopyImage,
+                                  &m_depthCopyAllocation, nullptr));
+    VkImageViewCreateInfo depthCopyView = viewInfo;
+    depthCopyView.image = m_depthCopyImage;
+    KAPUT_VK_CHECK(vkCreateImageView(dev, &depthCopyView, nullptr, &m_depthCopyView));
+    m_copiesInitialized = false;
+    for (auto& f : m_frames) {
+        const VkDescriptorImageInfo images[] = {
+            {m_copySampler, m_sceneCopyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {m_depthSampler, m_depthCopyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        VkWriteDescriptorSet writes[2];
+        for (std::uint32_t i = 0; i < 2; ++i) {
+            writes[i] = VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = f.frameSet,
+                .dstBinding = 5 + i,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = &images[i],
+            };
+        }
+        vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
+    }
+
     if (m_samples != VK_SAMPLE_COUNT_1_BIT) {
         VkImageCreateInfo colorInfo = imageInfo;
         colorInfo.format = kSceneColorFormat;
-        colorInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        colorInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; // zachowany miedzy przebiegami (beginTransparentPass)
         KAPUT_VK_CHECK(vmaCreateImage(m_context->allocator(), &colorInfo, &allocInfo, &m_msaaImage,
                                       &m_msaaAllocation, nullptr));
         VkImageViewCreateInfo colorView = viewInfo;
@@ -331,6 +401,16 @@ void Renderer::destroySwapchainResources() {
     m_hdrView = VK_NULL_HANDLE;
     m_hdrImage = VK_NULL_HANDLE;
     m_hdrAllocation = nullptr;
+    if (m_sceneCopyView) vkDestroyImageView(dev, m_sceneCopyView, nullptr);
+    if (m_sceneCopyImage) vmaDestroyImage(m_context->allocator(), m_sceneCopyImage, m_sceneCopyAllocation);
+    m_sceneCopyView = VK_NULL_HANDLE;
+    m_sceneCopyImage = VK_NULL_HANDLE;
+    m_sceneCopyAllocation = nullptr;
+    if (m_depthCopyView) vkDestroyImageView(dev, m_depthCopyView, nullptr);
+    if (m_depthCopyImage) vmaDestroyImage(m_context->allocator(), m_depthCopyImage, m_depthCopyAllocation);
+    m_depthCopyView = VK_NULL_HANDLE;
+    m_depthCopyImage = VK_NULL_HANDLE;
+    m_depthCopyAllocation = nullptr;
 }
 
 void Renderer::setMsaa(int samples) {
@@ -523,7 +603,7 @@ FrameContext* Renderer::beginFrame() {
                                               : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     const VkPipelineStageFlags2 depthStages =
         VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-    VkImageMemoryBarrier2 barriers[5] = {
+    VkImageMemoryBarrier2 barriers[7] = {
         imageBarrier(m_swapchain->image(m_imageIndex), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT),
@@ -554,6 +634,19 @@ FrameContext* Renderer::beginFrame() {
         barriers[barrierCount++] = b;
         m_shadowInitialized = true;
     }
+    if (!m_copiesInitialized) { // kopie sceny zawsze w SHADER_READ_ONLY poza kopiowaniem
+        VkImageMemoryBarrier2 b = imageBarrier(m_sceneCopyImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        b.subresourceRange.levelCount = m_sceneCopyMips;
+        barriers[barrierCount++] = b;
+        barriers[barrierCount++] =
+            imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        m_copiesInitialized = true;
+    }
     const VkDependencyInfo dependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
                                       .imageMemoryBarrierCount = barrierCount,
                                       .pImageMemoryBarriers = barriers};
@@ -565,6 +658,7 @@ FrameContext* Renderer::beginFrame() {
     m_lastFrameTime = now;
     m_pass = Pass::None;
     m_mainDone = false;
+    m_transparentDone = false;
     m_shadowWritten = false;
     m_inFrame = true;
     return &m_current;
@@ -636,12 +730,21 @@ void Renderer::beginMainPass() {
         vkCmdPipelineBarrier2(cmd, &dep);
     }
 
+    beginSceneRendering(false);
+    m_mainDone = true;
+}
+
+void Renderer::beginSceneRendering(bool load) {
+    VkCommandBuffer cmd = m_current.cmd;
     const VkExtent2D ext = m_sceneExtent;
+    // Pierwszy przebieg zapisuje MSAA i glebie (moga byc wznowione w beginTransparentPass), drugi juz nie.
+    const VkAttachmentStoreOp keep = load ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+    const VkAttachmentLoadOp loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     VkRenderingAttachmentInfo color{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageView = m_hdrView,
         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .loadOp = loadOp,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
     };
     if (m_msaaView) { // MSAA: rysujemy do obrazu wieloprobkowego, usrednienie trafia do obrazu HDR
@@ -649,7 +752,7 @@ void Renderer::beginMainPass() {
         color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
         color.resolveImageView = m_hdrView;
         color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        color.storeOp = keep;
     }
     const glm::vec3 clear = glm::pow(glm::max(m_clearColor, glm::vec3(0.0f)), glm::vec3(2.2f)); // HDR jest liniowy
     color.clearValue.color = {{clear.r, clear.g, clear.b, 1.0f}};
@@ -657,8 +760,8 @@ void Renderer::beginMainPass() {
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageView = m_depthView,
         .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .loadOp = loadOp,
+        .storeOp = keep,
     };
     depth.clearValue.depthStencil = {0.0f, 0}; // reverse-Z: 0 = nieskonczenie daleko
 
@@ -679,7 +782,148 @@ void Renderer::beginMainPass() {
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     m_pass = Pass::Main;
-    m_mainDone = true;
+}
+
+void Renderer::beginTransparentPass() {
+    if (!m_inFrame || m_transparentDone) return;
+    if (m_pass != Pass::Main) beginMainPass();
+    if (m_pass != Pass::Main) return; // po beginOverlayPass juz za pozno
+    m_transparentDone = true;
+    vkCmdEndRendering(m_current.cmd);
+    copySceneForTransparent(m_current.cmd);
+    beginSceneRendering(true);
+}
+
+void Renderer::copySceneForTransparent(VkCommandBuffer cmd) {
+    const VkImageAspectFlags depthAspect =
+        m_depthFormat == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                              : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+    const VkPipelineStageFlags2 depthStages =
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    const VkPipelineStageFlags2 attachmentStages = depthStages | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    const VkAccessFlags2 attachmentWrite =
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    auto barrier = [cmd](std::initializer_list<VkImageMemoryBarrier2> list) {
+        const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                                   .imageMemoryBarrierCount = static_cast<std::uint32_t>(list.size()),
+                                   .pImageMemoryBarriers = list.begin()};
+        vkCmdPipelineBarrier2(cmd, &dep);
+    };
+
+    // 1. Glebia. MSAA: rozwiazanie (probka 0) w pustym przebiegu; bez MSAA: zwykla kopia.
+    if (m_msaaView) {
+        barrier({imageBarrier(m_depthImage, depthAspect, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                              VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depthStages,
+                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthStages,
+                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
+                 imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                              VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, attachmentStages, attachmentWrite)});
+        VkRenderingAttachmentInfo depth{
+            .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            .imageView = m_depthView,
+            .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            .resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+            .resolveImageView = m_depthCopyView,
+            .resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        };
+        const VkRenderingInfo info{
+            .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+            .renderArea = {{0, 0}, m_sceneExtent},
+            .layerCount = 1,
+            .pDepthAttachment = &depth,
+        };
+        vkCmdBeginRendering(cmd, &info);
+        vkCmdEndRendering(cmd);
+        barrier({imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, attachmentStages, attachmentWrite,
+                              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
+                 imageBarrier(m_depthImage, depthAspect, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                              VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depthStages,
+                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthStages,
+                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)});
+    } else {
+        barrier({imageBarrier(m_depthImage, depthAspect, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depthStages,
+                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                              VK_ACCESS_2_TRANSFER_READ_BIT),
+                 imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                              VK_ACCESS_2_TRANSFER_WRITE_BIT)});
+        const VkImageCopy region{.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                                 .dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                                 .extent = {m_sceneExtent.width, m_sceneExtent.height, 1}};
+        vkCmdCopyImage(cmd, m_depthImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_depthCopyImage,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        barrier({imageBarrier(m_depthImage, depthAspect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                              VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                              VK_ACCESS_2_TRANSFER_READ_BIT, depthStages,
+                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
+                 imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                              VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)});
+    }
+
+    // 2. Kolor: obraz HDR (juz rozwiazany z MSAA) -> mip 0 kopii, potem kolejne mipy przez blit.
+    VkImageMemoryBarrier2 copyAll = imageBarrier(
+        m_sceneCopyImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    copyAll.subresourceRange.levelCount = m_sceneCopyMips;
+    barrier({imageBarrier(m_hdrImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                          VK_ACCESS_2_TRANSFER_READ_BIT),
+             copyAll});
+    const VkImageCopy colorRegion{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                  .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                  .extent = {m_sceneExtent.width, m_sceneExtent.height, 1}};
+    vkCmdCopyImage(cmd, m_hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_sceneCopyImage,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &colorRegion);
+    auto w = static_cast<std::int32_t>(m_sceneExtent.width);
+    auto h = static_cast<std::int32_t>(m_sceneExtent.height);
+    for (std::uint32_t level = 1; level < m_sceneCopyMips; ++level) {
+        VkImageMemoryBarrier2 toSrc = imageBarrier(
+            m_sceneCopyImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        toSrc.subresourceRange.baseMipLevel = level - 1;
+        barrier({toSrc});
+        const std::int32_t nw = std::max(1, w / 2), nh = std::max(1, h / 2);
+        const VkImageBlit blit{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1},
+                               .srcOffsets = {{0, 0, 0}, {w, h, 1}},
+                               .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1},
+                               .dstOffsets = {{0, 0, 0}, {nw, nh, 1}}};
+        vkCmdBlitImage(cmd, m_sceneCopyImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_sceneCopyImage,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        w = nw;
+        h = nh;
+    }
+    // Mipy 0..n-2 sa w TRANSFER_SRC, ostatni w TRANSFER_DST -> wszystkie do odczytu w shaderach.
+    VkImageMemoryBarrier2 srcLevels = imageBarrier(
+        m_sceneCopyImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    srcLevels.subresourceRange.levelCount = m_sceneCopyMips - 1;
+    VkImageMemoryBarrier2 lastLevel = imageBarrier(
+        m_sceneCopyImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    lastLevel.subresourceRange.baseMipLevel = m_sceneCopyMips - 1;
+    const VkImageMemoryBarrier2 hdrBack = imageBarrier(
+        m_hdrImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    if (m_sceneCopyMips > 1) barrier({srcLevels, lastLevel, hdrBack});
+    else barrier({lastLevel, hdrBack});
 }
 
 void Renderer::beginOverlayPass() {

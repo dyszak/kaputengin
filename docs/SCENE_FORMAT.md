@@ -44,7 +44,8 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `lighting.shadowDistance` | float | zasięg cieni od kamery w metrach (domyślnie 350) |
 | `terrain.water` | bool | morze na wysokości 0 (domyślnie `true`) |
 | `terrain.waterColor` | vec3 | kolor głębokiej wody |
-| `terrain.waterOpacity` | float | krycie wody patrzącej z góry (0.2–1, przy krawędziach rośnie samo) |
+| `terrain.waterOpacity` | float | mętność wody 0–1 (0 = krystalicznie czysta; im wyżej, tym szybciej głębia przechodzi w `waterColor`) |
+| `terrain.waterWaves` | float | stan morza 0–1 (0 = gładko, 0.35 = domyślnie, 1 = sztorm: fale do kilku metrów, białe grzywy) |
 | `terrain.seed` | uint32 | ziarno generatora – ten sam seed = ten sam świat |
 | `terrain.viewDistance` | int | zasięg streamingu w chunkach (256 m) |
 | `camera` | – | ostatni widok kamery edytora |

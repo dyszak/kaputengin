@@ -138,6 +138,8 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 ImGui::EndMenu();
             }
             ImGui::MenuItem("Bloom (poświata)", nullptr, &custom.bloom);
+            ImGui::MenuItem("Odbicia na wodzie (SSR)", nullptr, &custom.screenReflections);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Odbicia terenu i obiektów w wodzie i szkle (przestrzeń ekranu).");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

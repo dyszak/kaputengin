@@ -49,6 +49,12 @@ Renderer::endFrame                    submit + present
   (scena do obrazu **HDR** `kSceneColorFormat` = RGBA16F w rozdzielczości `sceneExtent` = okno × `renderScale`;
   przy MSAA obraz wielopróbkowy rozwiązywany do HDR) → `beginOverlayPass` (najpierw postprocess, potem przebieg
   swapchaina: kompozycja + UI, bez głębi i MSAA) → `endFrame`. Pominięty krok wykona się sam.
+- **Kopia sceny dla przezroczystych** (`Renderer::beginTransparentPass`, wołane przez `SceneRenderer` po niebie):
+  przerywa główny przebieg, kopiuje obraz HDR do tekstury z mipmapami (blit) i głębię do osobnego obrazu (bez MSAA:
+  `vkCmdCopyImage`; z MSAA: pusty przebieg z rozwiązaniem głębi `SAMPLE_ZERO`), po czym wznawia rysowanie w tym
+  samym celu (`LOAD`). Set 0 / binding 5 = kolor, 6 = głębia; w shaderach `sceneColor`, `sceneDepth`,
+  `scenePosition`, `screenUv`, SSR `kaputScreenReflection` (z `FrameUniforms::invViewProj` i `sceneParams`). Woda
+  i materiały przezroczyste dostają refrakcję, głębokość wody i odbicia; nieprzezroczyste widzą poprzednią klatkę.
 - **HDR i postprocess** (`render/PostProcess`): shadery sceny piszą kolor przez `kaputOutput` (liniowy, może
   przekraczać 1). Potem: łańcuch bloom w dół (filtr 13 próbek, średnia Karisa na pierwszym kroku, do 8 mipów,
   B10G11R11), **automatyczna ekspozycja** (compute: średnia logarytmiczna jasności, płynna adaptacja, bufor 16 B),
@@ -77,13 +83,18 @@ Renderery wysokiego poziomu:
 |---|---|
 | `TerrainRenderer` | bufory chunków, frustum culling, teren z warstwami tekstur (splatting), teren do mapy cieni |
 | `MeshRenderer` | jedna siatka na prymityw (współdzielona), materiały (kompilacja w tle, pipeline'y, UBO parametrów); klatka: `prepare` → `renderShadow` → `renderOpaque` → `renderTransparent` (+ obrys zaznaczenia) |
-| `EnvironmentRenderer` | niebo (trójkąt na cały ekran na głębokości 0) i woda morska (siatka wokół kamery, fale, odbicie nieba) |
+| `EnvironmentRenderer` | niebo (trójkąt na cały ekran na głębokości 0) i woda morska: pierścienie LOD (clipmapa, instancje) przypięte do siatki świata z płynnym przejściem między poziomami (nic nie przeskakuje przy ruchu kamery), 32 fale Gerstnera (`shaders/common/ocean.glsl`) – duże w wierzchołkach, wszystkie w pikselu (normalne, jakobian → białe grzywy, drobne fale przechodzą w szorstkość), stan morza `waterWaves`, refrakcja i pochłanianie światła wg głębokości (kopia sceny), piana przy brzegu i na grzbietach, odbicia SSR + niebo, odblaski słońca i lamp |
 | `TextureCache` | obrazy z plików (wspólne dla materiałów i terenu), wczytywanie w tle, hot reload |
 | `SceneRenderer` | spina wszystko: kaskady cieni, światła (klastry), przebiegi, teren + Party + niebo + woda, parametry postprocessu, floating origin; tego używają gra i edytor |
 | `PostProcess` | (w `Renderer`) bloom, automatyczna ekspozycja, tonemapping ACES i korekcja barw z obrazu HDR do swapchaina |
 
 Kolejność rysowania w głównym przebiegu: teren → nieprzezroczyste Party → niebo (tylko tam, gdzie głębia = 0) →
-woda (przezroczysta) → przezroczyste Party od najdalszych → obrys zaznaczenia.
+[kopia sceny: `beginTransparentPass`] → woda → przezroczyste Party od najdalszych → obrys zaznaczenia.
+
+Teren (`terrain.frag`): warstwy piasek/trawa/skała/śnieg mieszane z uwzględnieniem „wysokości” tekstur (nieregularne
+granice), tekstury bez widocznego powtarzania (dwie próbki obrócone, mieszane szumem), zmienność koloru w dużej skali,
+relief z jasności tekstur (bump mapping z pochodnych ekranowych), mokry piasek przy wodzie i kaustyki na dnie.
+Wszystkie skale tekstur i szumu dzielą okres `kTilePeriod` (2952 m), żeby nie było szwów.
 
 ## Cienie (CSM)
 

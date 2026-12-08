@@ -20,6 +20,8 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 clusterGrid;       // xyz = liczba klastrow swiatel (kafle X, Y, plastry), w = liczba swiatel
     vec4 clusterDepth;      // x, y = plaster = log(glebokosc) * x + y; z = near, w = far
     vec4 cameraForward;     // xyz = kierunek patrzenia kamery
+    mat4 invViewProj;       // odwrotnosc viewProj (glebia ekranu -> pozycja)
+    vec4 sceneParams;       // x = kopia sceny dostepna, y = liczba mipow koloru, z = odbicia SSR wlaczone
 } frame;
 
 // Mapa cieni slonca (warstwa = kaskada). Uzywaj przez shadowFactor().
@@ -34,6 +36,11 @@ struct KaputLight {
 layout(std430, set = 0, binding = 2) readonly buffer KaputLightBuffer { KaputLight kaputLights[]; };
 layout(std430, set = 0, binding = 3) readonly buffer KaputClusterBuffer { uvec2 kaputClusters[]; };
 layout(std430, set = 0, binding = 4) readonly buffer KaputLightIndexBuffer { uint kaputLightIndices[]; };
+
+// Kopia sceny (nieprzezroczyste + niebo), robiona przed woda i przezroczystymi Partami. Liniowy HDR z mipami
+// i glebia reverse-Z. Uzywaj przez sceneColor / sceneDepth / scenePosition (w nieprzezroczystych: poprzednia klatka).
+layout(set = 0, binding = 5) uniform sampler2D kaputSceneColor;
+layout(set = 0, binding = 6) uniform sampler2D kaputSceneDepth;
 
 const float KAPUT_PI = 3.14159265;
 
@@ -200,6 +207,64 @@ vec3 applyFog(vec3 color, vec3 renderPos) {
     // Mgla w kolorze nieba w tym kierunku (pod horyzontem: horyzont) - plynne przejscie w niebo.
     vec3 fogColor = kaputSky(vec3(dir.x, max(dir.y, 0.0), dir.z), 0.0);
     return mix(color, fogColor, clamp(fog, 0.0, 1.0));
+}
+
+// --- Kopia sceny (do wody, szkla, refrakcji). uv: (0,0) = lewy gorny rog obrazu.
+bool sceneAvailable() { return frame.sceneParams.x > 0.5; }
+
+// Punkt w przestrzeni renderowania -> uv na ekranie (xy) i glebia reverse-Z (z).
+vec3 kaputProject(vec3 renderPos) {
+    vec4 clip = frame.viewProj * vec4(renderPos, 1.0);
+    vec3 ndc = clip.xyz / max(clip.w, 1e-6);
+    return vec3(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
+}
+vec2 screenUv(vec3 renderPos) { return kaputProject(renderPos).xy; }
+
+// Pozycja (przestrzen renderowania) z uv i glebi reverse-Z.
+vec3 kaputUnproject(vec2 uv, float depth) {
+    vec4 p = frame.invViewProj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(depth, 1e-7), 1.0);
+    return p.xyz / p.w;
+}
+float kaputSceneRawDepth(vec2 uv) { return textureLod(kaputSceneDepth, uv, 0.0).r; }
+vec3 scenePosition(vec2 uv) { return kaputUnproject(uv, kaputSceneRawDepth(uv)); }
+// Odleglosc (m) od kamery do nieprzezroczystej powierzchni w uv; niebo = 1e7.
+float sceneDepth(vec2 uv) {
+    float d = kaputSceneRawDepth(uv);
+    return d <= 0.0 ? 1e7 : length(kaputUnproject(uv, d) - frame.cameraPos.xyz);
+}
+// Kolor sceny (liniowy HDR); blur 0 = ostry, 1 = najmocniej rozmyty (mipy).
+vec3 kaputSceneColorLinear(vec2 uv, float blur) {
+    return textureLod(kaputSceneColor, uv, clamp(blur, 0.0, 1.0) * max(frame.sceneParams.y - 1.0, 0.0)).rgb;
+}
+// Kolor sceny "jak na ekranie" (jak inne kolory w shaderach, moze przekraczac 1).
+vec3 sceneColor(vec2 uv, float blur) { return toGamma(kaputSceneColorLinear(uv, blur)); }
+vec3 sceneColor(vec2 uv) { return sceneColor(uv, 0.0); }
+
+// Odbicie w przestrzeni ekranu (SSR): marsz promienia po glebi sceny. Zwraca rgb (liniowe) i a = pewnosc
+// trafienia (0 = uzyj nieba). Dziala tylko po kopii sceny (woda, przezroczyste).
+vec4 kaputScreenReflection(vec3 renderPos, vec3 dir, float jitter) {
+    if (frame.sceneParams.x < 0.5 || frame.sceneParams.z < 0.5) return vec4(0.0);
+    float dist = length(renderPos - frame.cameraPos.xyz);
+    float stepLen = clamp(dist * 0.06, 0.4, 40.0);
+    vec3 p = renderPos + dir * stepLen * jitter;
+    for (int i = 0; i < 28; ++i) {
+        p += dir * stepLen;
+        stepLen *= 1.12;
+        vec3 s = kaputProject(p);
+        if (s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0 || s.z <= 0.0) break;
+        float sceneD = kaputSceneRawDepth(s.xy);
+        if (sceneD <= 0.0) continue; // niebo
+        vec3 hit = kaputUnproject(s.xy, sceneD);
+        float rayDist = length(p - frame.cameraPos.xyz);
+        float hitDist = length(hit - frame.cameraPos.xyz);
+        float diff = rayDist - hitDist;
+        if (diff > 0.0 && diff < stepLen * 2.5) {
+            vec2 edge = smoothstep(vec2(0.0), vec2(0.08), s.xy) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - s.xy);
+            float conf = edge.x * edge.y * (1.0 - float(i) / 28.0);
+            return vec4(kaputSceneColorLinear(s.xy, 0.0), conf);
+        }
+    }
+    return vec4(0.0);
 }
 
 // Zapis do obrazu sceny: kolory w shaderach sa "jak na ekranie" (gamma, moga przekraczac 1), a obraz sceny
