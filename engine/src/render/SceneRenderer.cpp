@@ -1,5 +1,7 @@
 #include "kaput/render/SceneRenderer.h"
 
+#include "kaput/world/Vegetation.h"
+
 #include "kaput/core/Log.h"
 #include "kaput/math/ShadowCascades.h"
 
@@ -39,12 +41,16 @@ void SceneRenderer::rebuildTerrain(const scene::TerrainSettings& settings) {
 
     world::StreamingSettings streaming;
     streaming.viewDistance = std::max(2, settings.viewDistance);
-    streaming.placeTrees = true; // drzewa liczone zawsze (wlaczenie/gestosc - bez ponownego generowania)
+    streaming.forestGrid = true; // siatka lasu liczona zawsze (wlaczenie/gestosc - bez ponownego generowania)
+    m_treeRenderer->setSeed(world::forestSeed(*m_terrain));
     m_streamer = std::make_unique<world::WorldStreamer>(m_terrain, m_jobs, streaming);
     m_streamer->setCallbacks(
         [this](world::ChunkMeshData&& mesh) {
-            m_treeRenderer->onChunkReady(mesh.coord, mesh.trees);
+            const world::ChunkCoord coord = mesh.coord;
+            m_treeRenderer->onChunkReady(mesh);
             m_terrainRenderer->onChunkReady(std::move(mesh));
+            const auto [vertices, resolution] = m_terrainRenderer->chunkVertices(coord);
+            m_treeRenderer->setTerrain(coord, vertices, resolution);
         },
         [this](world::ChunkCoord coord) {
             m_treeRenderer->onChunkUnloaded(coord);

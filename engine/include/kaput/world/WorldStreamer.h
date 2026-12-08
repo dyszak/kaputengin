@@ -21,7 +21,7 @@ struct StreamingSettings {
     int maxUploadsPerFrame = 6;                      // budzet: ile gotowych chunkow oddac na klatke
     int maxJobsInFlight = 0;                         // 0 -> 2 * liczba watkow roboczych
     double unloadHysteresis = 1.5;                   // zapas (w chunkach) przed wyladowaniem
-    bool placeTrees = false;                         // ChunkMeshData::trees (world::placeTrees) w tym samym zadaniu
+    bool forestGrid = false;                         // ChunkMeshData::forest (world::forestGrid) w tym samym zadaniu
 };
 
 struct StreamingStats {

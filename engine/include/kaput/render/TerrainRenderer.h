@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace kaput {
@@ -72,6 +73,13 @@ public:
                       const world::WorldPos& floatingOrigin);
 
     [[nodiscard]] const TerrainRenderStats& stats() const { return m_stats; }
+    // Adres wierzcholkow siatki chunka na GPU (siatka wysokosci = pierwsze (res+1)^2) i jej rozdzielczosc;
+    // {0, 0}, gdy chunka nie ma. Wazny do nastepnego onChunkReady/onChunkUnloaded tego chunka.
+    [[nodiscard]] std::pair<VkDeviceAddress, int> chunkVertices(world::ChunkCoord coord) const {
+        auto it = m_chunks.find(coord);
+        if (it == m_chunks.end()) return {0, 0};
+        return {it->second.vertexAddress, it->second.resolution};
+    }
 
 private:
     struct Entry {

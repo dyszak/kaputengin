@@ -1,7 +1,7 @@
 #pragma once
 
 #include "kaput/render/Renderer.h"
-#include "kaput/world/TreeInstance.h"
+#include "kaput/world/ChunkMesher.h"
 #include "kaput/world/WorldTypes.h"
 
 #include <array>
@@ -20,14 +20,19 @@ struct TreeParams {
 };
 
 struct TreeRenderStats {
-    std::size_t chunks = 0;  // chunki z drzewami w zasiegu
-    std::size_t trees = 0;   // kandydaci w tych chunkach (przed gestoscia i kadrem)
-    std::size_t occlusionCandidates = 0; // Hi-Z: drzewa w kadrze zasloniete w poprzedniej klatce (klatka wczesniej)
-    std::size_t occluded = 0;            // Hi-Z: z nich wciaz zasloniete - nie rysowane
+    std::size_t chunks = 0;  // chunki z lasem w zasiegu
+    std::size_t trees = 0;   // kandydaci w tych chunkach (miejsca na drzewo, przed lasem, gestoscia i kadrem)
+    // Z GPU (z opoznieniem kilku klatek):
+    std::size_t cells = 0;       // komorki lasu do przetworzenia (kadr i/lub cienie)
+    std::size_t hiddenCells = 0; // komorki z drzewami zaslonietymi w piramidzie Hi-Z poprzedniej klatki
+    std::size_t present = 0;     // drzewa i krzewy w tych komorkach
+    std::size_t visible = 0;     // drzewa rysowane w kadrze
+    std::size_t occluded = 0;    // drzewa w kadrze odrzucone jako zasloniete (Hi-Z, po drugim przebiegu)
 };
 
-// Drzewa i krzewy (GPU-driven, jak trawa): rozmieszczenie z chunkow (world::placeTrees w watkach WorldStreamer),
-// bufory instancji per chunk; co klatke tree_cull.comp wybiera widoczne drzewa i poziom szczegolowosci:
+// Drzewa i krzewy (GPU-driven, bez danych instancji z CPU): z chunka bierze tylko siatke lasu (world::forestGrid,
+// co 32 m) i wysokosci komorek; co klatke tree_cull.comp hierarchicznie: komorki lasu 32 x 32 m (odleglosc, kadr,
+// Hi-Z, kaskady cieni) -> drzewa widocznych komorek liczone z ziarna (common/forest.glsl = world::placeTree) ->
 //   pelna siatka (do lod0) -> uproszczona (do lod1) -> impostor (czworokat z atlasu, do zasiegu),
 // z przejsciami ditherem; osobne kubelki dla kazdej kaskady cieni. Atlas impostorow (8 kierunkow na rodzaj,
 // kolor + normalne) jest przechwytywany na GPU w pierwszej klatce - po utracie urzadzenia powstaje od nowa
@@ -43,7 +48,11 @@ public:
     TreeRenderer(const TreeRenderer&) = delete;
     TreeRenderer& operator=(const TreeRenderer&) = delete;
 
-    void onChunkReady(world::ChunkCoord coord, const std::vector<world::TreeInstance>& trees);
+    // Chunk z siatka lasu (ChunkMeshData::forest), potem setTerrain z adresem jego wierzcholkow na GPU
+    // (TerrainRenderer; drzewa stoja na tej siatce).
+    void onChunkReady(const world::ChunkMeshData& mesh);
+    void setTerrain(world::ChunkCoord coord, VkDeviceAddress vertices, int resolution);
+    void setSeed(std::uint32_t seed) { m_seed = seed; } // world::forestSeed
     void onChunkUnloaded(world::ChunkCoord coord);
     void clear();
 
@@ -65,10 +74,12 @@ public:
 
 private:
     struct Entry {
-        GpuBuffer instances;
-        std::uint32_t count = 0;
+        GpuBuffer data; // siatka lasu ((cells+1)^2 vec4), potem wysokosci komorek (cells^2 vec4)
         world::WorldPos origin;
-        float minY = 0.0f, maxY = 0.0f;
+        world::ChunkCoord coord;
+        std::uint32_t cells = 0;
+        VkDeviceAddress terrainVertices = 0;
+        int terrainResolution = 0;
     };
     struct Range {
         std::uint32_t firstIndex = 0, indexCount = 0;
@@ -92,6 +103,7 @@ private:
     void capture(VkCommandBuffer cmd);
     void drawBuckets(VkCommandBuffer cmd, std::uint32_t first, std::uint32_t count, float cascade);
     void bindDraw(VkCommandBuffer cmd, VkPipeline pipeline, bool atlas);
+    void copyStats(VkCommandBuffer cmd, VkPipelineStageFlags2 after);
 
     Renderer& m_renderer;
     double m_chunkSize;
@@ -100,10 +112,10 @@ private:
     GpuBuffer m_vertices, m_indices, m_kinds;
     std::vector<Range> m_ranges; // rodzaj * 2 + lod; na koncu czworokat impostora
     std::vector<KindInfo> m_kindData;
-    GpuBuffer m_draws, m_commands, m_candidates;
+    GpuBuffer m_draws, m_commands, m_state; // m_state: listy komorek (tree_cull.comp: CullState)
     std::array<GpuBuffer, Renderer::kFramesInFlight> m_chunkList{};
     std::array<void*, Renderer::kFramesInFlight> m_chunkListMapped{};
-    std::array<GpuBuffer, Renderer::kFramesInFlight> m_readback{}; // naglowek kandydatow (statystyki)
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_readback{}; // stan i polecenia (statystyki)
     std::array<void*, Renderer::kFramesInFlight> m_readbackMapped{};
     std::array<bool, Renderer::kFramesInFlight> m_readbackValid{};
 
@@ -129,7 +141,9 @@ private:
     bool m_ready = false;
     bool m_occlusion = false; // przebieg 1 Hi-Z w tej klatce (czekaja kandydaci)
     std::array<std::uint32_t, 30> m_cullPush{}; // CullPush z prepare (dla przebiegu 2)
-    TreeRenderStats m_stats;
+    TreeRenderStats m_stats, m_lastStats;
+    std::uint32_t m_seed = 0;
+    float m_maxTreeTop = 0.0f, m_maxCrown = 0.0f; // obrys komorek: najwyzsze drzewo, najszersza korona (m)
 };
 
 } // namespace kaput

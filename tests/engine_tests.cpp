@@ -185,6 +185,36 @@ void trees() {
         }
     CHECK(total > 500 && present > 100 && present < total && conifers > 0);
 
+    // Siatka lasu (GPU liczy drzewa z niej i z siatki terenu): probki co 32 m, interpolacja trafia w probki,
+    // wysokosci komorek obejmuja siatke; gestosc prawdziwego lasu (kandydaci co 4 m).
+    {
+        const world::ChunkCoord coord{1, -2};
+        const auto grid = world::forestGrid(terrain, coord, 256.0);
+        CHECK(grid.cells == 8 && grid.samples.size() == 81u);
+        const glm::vec4 s = world::sampleForest(grid, 64.0f, 96.0f);
+        CHECK(glm::length(s - grid.samples[3 * 9 + 2]) < 1e-4f);
+        CHECK(std::abs(grid.samples[0].z - static_cast<float>(terrain.heightAt(256.0, -512.0))) < 1e-3f);
+        const auto mesh = world::buildChunkMesh(terrain, coord, 1, 256.0, 64);
+        const auto heights = world::forestCellHeights(mesh, 256.0);
+        CHECK(heights.size() == 64u);
+        for (const auto& t : world::placeTrees(terrain, mesh, 256.0)) {
+            const auto cell = static_cast<std::size_t>(static_cast<int>(t.position.z / 32.0f) * 8 + static_cast<int>(t.position.x / 32.0f));
+            CHECK(t.position.y >= heights[cell].x - 1e-3f && t.position.y <= heights[cell].y + 1e-3f);
+        }
+    }
+    {
+        // Najgestszy las w okolicy: w pelnym lesie (las ~1) setki drzew na ha.
+        std::size_t best = 0;
+        for (int i = 0; i < 169; ++i) {
+            const world::ChunkCoord coord{(i % 13 - 6) * 2, (i / 13 - 6) * 2};
+            std::size_t n = 0;
+            for (const auto& t : world::placeTrees(terrain, world::buildChunkMesh(terrain, coord, 3, 256.0, 64), 256.0))
+                if (world::treePresent(t, 1.0f)) ++n;
+            best = std::max(best, n);
+        }
+        CHECK(best > 1500); // chunk = 6,55 ha -> > 230 / ha
+    }
+
     // Kolizje pni (fizyka): promien poziomy w pien drzewa trafia; bez drzew w scenie - nie.
     world::ChunkCoord coord{0, 0};
     std::vector<world::TreeInstance> placed;

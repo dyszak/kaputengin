@@ -107,20 +107,35 @@ Renderer::endFrame                    submit + present
     na których kształt rysuje shader (`treeLeafMask`: elipsy liści / dwie warstwy igieł). Normalne kart odchylone
     od środka korony, w wierzchołku dane wiatru (ugięcie pnia h², gałęzi, faza, rodzaj powierzchni + AO).
     LOD 0 (pełny) i LOD 1 (uproszczony: mniej gałęzi, większe karty);
-  - **rozmieszczenie** (`world::placeTrees`, w wątkach `WorldStreamer` przy `StreamingSettings::placeTrees`):
-    siatka kandydatów ~6,4 m z losowym przesunięciem (hash z ziarna terenu i globalnej komórki – niezależne od
-    LOD chunka), las/polany z szumu 650 m + 160 m, gatunek wg wysokości (wyżej iglaste, plamami), bez plaży,
-    stromych stoków i śniegu; wysokość z siatki chunka (`sampleChunkMesh`, ta sama triangulacja – drzewa stoją
-    na tym, co widać). Każdy kandydat ma `presence`; rośnie, gdy `presence < terrain.forestDensity` (zmiana
-    gęstości bez ponownego generowania). Te same dane bierze fizyka (pnie);
-  - **wybór na GPU** (`TreeRenderer::prepare`, przed cieniami): lista chunków w zasięgu
-    (`GraphicsSettings::treeDistance`) idzie do `tree_cull.comp` (wątek na drzewo), który sprawdza gęstość, zasięg
-    (krzewy ×0,25) i kadr, wybiera poziom: pełna siatka do 50 m × `treeDetail`, uproszczona do 170 m × `treeDetail`,
-    dalej impostor; w ostatnich 15% każdego zakresu oba sąsiednie poziomy z przeciwnym ditherem
-    (`treeFadeDiscard`, TAA wygładza). Osobno kubełki cieni: uproszczona siatka w każdej kaskadzie, której
-    dotyka drzewo (także spoza kadru), do zasięgu cieni. Kubełki (rodzaj × poziom, impostory, kaskada × rodzaj)
-    to polecenia `VkDrawIndexedIndirectCommand` (licznik instancji z `atomicAdd`); jedno polecenie na kubełek,
-    początek kubełka w push constants (bez `multiDrawIndirect` / `drawIndirectFirstInstance`);
+  - **rozmieszczenie** – bez danych instancji z CPU. Reguły w `world::placeTree` (C++, testowane, używa fizyka)
+    i ich kopia `shaders/common/forest.glsl: forestPlace` (GPU) – zmiana jednego = zmiana drugiego. Kandydaci
+    co 4 m (`kTreeSpacing`, do ~625 na ha) z losowym przesunięciem; los z hasha (pcg) ziarna terenu
+    (`forestSeed`) i globalnych współrzędnych kandydata. Czy drzewo rośnie, decyduje **siatka lasu** chunka
+    (`world::forestGrid`, co 32 m, z generatora terenu – niezależna od LOD; liczona w wątkach `WorldStreamer` przy
+    `StreamingSettings::forestGrid`, `ChunkMeshData::forest`): las/polany (szum 650 m + 160 m), plamy iglastych,
+    wysokość i nachylenie (bez plaży, stromych stoków i śniegu), gatunek wg wysokości. Z siatki terenu chunka
+    (`sampleChunkMesh`, ta sama triangulacja) bierze się tylko wysokość nasady – drzewa stoją na tym, co widać.
+    Każdy kandydat ma `presence`; rośnie, gdy `presence < terrain.forestDensity` (zmiana gęstości bez ponownego
+    generowania). Różnice zaokrągleń float CPU/GPU mogą rzadko rozstrzygnąć próg inaczej (drzewo bez pnia
+    w fizyce lub odwrotnie);
+  - **wybór na GPU** (`TreeRenderer::prepare`, przed cieniami) – hierarchicznie, `tree_cull.comp` w etapach:
+    TreeRenderer ma per chunk tylko mały bufor: siatkę lasu i zakres wysokości gruntu w **komórkach 32 × 32 m**
+    (`forestCellHeights`), plus adres wierzchołków terenu (`TerrainRenderer::chunkVertices`). Co klatkę lista
+    chunków w zasięgu (`GraphicsSettings::treeDistance`) →
+    etap 0: wątek na komórkę – obrys (grunt + najwyższe drzewo, najszersza korona) sprawdzany z odległością,
+    kadrem, Hi-Z poprzedniej klatki i kaskadami cieni; komórki do przetworzenia idą na listę (stan w buforze,
+    nagłówek = `VkDispatchIndirectCommand`) →
+    etap 1 (`vkCmdDispatchIndirect`, grupa 64 wątków = komórka 8 × 8 kandydatów): drzewo liczone z ziarna,
+    gęstość, zasięg (krzewy ×0,25), kadr, Hi-Z, poziom: pełna siatka do 50 m × `treeDetail`, uproszczona do
+    170 m × `treeDetail`, dalej impostor; w ostatnich 15% każdego zakresu oba sąsiednie poziomy z przeciwnym
+    ditherem (`treeFadeDiscard`, TAA wygładza). Osobno kubełki cieni: uproszczona siatka w każdej kaskadzie,
+    której dotyka drzewo (także spoza kadru), do zasięgu cieni. Kubełki (rodzaj × poziom, impostory, kaskada ×
+    rodzaj) to polecenia `VkDrawIndexedIndirectCommand`; grupa zlicza swoje drzewa w pamięci współdzielonej
+    i rezerwuje miejsce jednym `atomicAdd` na kubełek (nadmiar ponad pojemność `kCaps` jest pomijany).
+    Z `multiDrawIndirect` + `drawIndirectFirstInstance` (`Context::multiDrawIndirect`) jedno wywołanie na pipeline,
+    początek kubełka w `firstInstance`; bez nich – polecenie po poleceniu, początek w push constants.
+    Statystyki (komórki, drzewa w komórkach / w kadrze / zasłonięte) odczytywane z GPU z opóźnieniem klatek
+    w locie;
   - **impostory**: atlas 2D-array (warstwa na rodzaj, 1024 × 512, mipmapy) – 8 kierunków wokół drzewa
     w siatce 4 × 2, kolor (alfa = pokrycie) i normalne w przestrzeni drzewa (a = liście/kora), przechwycone
     w pierwszej klatce z siatek LOD 0 rzutem ortograficznym (`tree_capture.*`). `tree_impostor.vert` obraca
@@ -130,10 +145,11 @@ Renderer::endFrame                    submit + present
   - **wiatr** (`treeWind`): pień ugina się z wiatrem i kołysze, gałęzie drgają z własną fazą, liście trzepoczą;
     siła z tych samych powiewów co trawa (`meadowGust`, `terrain.wind`). Wektory ruchu dla TAA
     (`renderVelocity`, `tree_velocity.*`) przy wietrze > 0;
-  - **odrzucanie zasłoniętych** (Hi-Z, niżej): drzewa w kadrze sprawdzane w dwóch przebiegach – w `prepare`
-    obrys drzewa (prostopadłościan z zapasem na wiatr) z piramidą poprzedniej klatki (`prevViewProj`); zasłonięte
-    nie trafiają do kubełków, tylko na listę kandydatów (do 65 536; cienie zawsze). Po zbudowaniu piramidy tej klatki
-    `cullOccluded` (`vkCmdDispatchIndirect`, liczba grup z przebiegu 1) sprawdza kandydatów z bieżącą piramidą,
+  - **odrzucanie zasłoniętych** (Hi-Z, niżej): komórki i drzewa w kadrze sprawdzane w dwóch przebiegach –
+    w `prepare` obrys (komórki, potem drzewa: prostopadłościan z zapasem na wiatr) z piramidą poprzedniej klatki
+    (`prevViewProj`); zasłonięte nie trafiają do kubełków, tylko na drugą listę (komórka + maska 64 bitów jej
+    drzew; cała zasłonięta komórka = pełna maska; cienie zawsze). Po zbudowaniu piramidy tej klatki
+    `cullOccluded` (`vkCmdDispatchIndirect`, etap 2) sprawdza drzewa z masek z bieżącą piramidą,
     odsłonięte idą do drugiego kompletu kubełków kadru, które `renderOccluded` rysuje zaraz po
     `beginTransparentPass` (przed wodą; w kopii sceny i SSAO ich nie ma – tylko w klatce odsłonięcia). Wektory
     ruchu obejmują oba komplety. Liczba odrzuconych – w statystykach (odczyt z GPU z opóźnieniem klatek w locie);

@@ -3,6 +3,7 @@
 #include "kaput/geometry/TreeGenerator.h"
 #include "kaput/render/ScreenEffects.h"
 #include "kaput/render/vk/Pipeline.h"
+#include "kaput/world/Vegetation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,9 +37,9 @@ constexpr std::uint32_t kBuckets = kShadowBucket + kCascades * K;
 // Drugi komplet kubelkow kadru (pelne, uproszczone, impostory) dla drzew odslonietych w przebiegu 2 Hi-Z.
 constexpr std::uint32_t kOccludedBucket = kBuckets;
 constexpr std::uint32_t kAllBuckets = kBuckets + kShadowBucket;
-constexpr std::uint32_t kMaxCandidates = 65536; // lista kandydatow przebiegu 2
+constexpr std::uint32_t kListCapacity = 65535; // komorek na liste (grupy dispatchu posredniego)
 // Pojemnosc kubelka (instancji): pelne / uproszczone (na rodzaj), impostory (wszystkie), cienie (na kaskade i rodzaj).
-const glm::uvec4 kCaps(2048, 6144, 131072, 4096);
+const glm::uvec4 kCaps(4096, 12288, 262144, 8192);
 constexpr std::uint32_t kMaxChunks = 1024;
 constexpr double kTilePeriod = 2952.0; // jak TerrainRenderer (powiewy wiatru zgodne z trawa)
 
@@ -55,12 +56,15 @@ struct GpuTreeDraw { // common/tree.glsl: TreeDraw
     glm::vec4 pos, info;
 };
 static_assert(sizeof(GpuTreeDraw) == 32);
-struct GpuChunk { // tree_cull.comp: Chunk
-    glm::vec4 offset;
-    std::uint32_t instances[2];
-    std::uint32_t pad[2];
+struct GpuChunk { // common/forest.glsl: ForestChunk
+    glm::vec4 offset;          // xyz: naroznik, w: komorek siatki terenu na bok
+    std::uint32_t vertices[2]; // wierzcholki terenu
+    std::uint32_t data[2];     // siatka lasu + wysokosci komorek
+    std::int32_t coord[2];
+    std::uint32_t cells;
+    std::uint32_t pad;
 };
-static_assert(sizeof(GpuChunk) == 32);
+static_assert(sizeof(GpuChunk) == 48);
 
 struct DrawPush { // common/tree.glsl: Push
     std::uint32_t draws[2];
@@ -77,21 +81,23 @@ static_assert(sizeof(CapturePush) == 80);
 struct CullPush { // tree_cull.comp: Push
     glm::vec4 camera;
     glm::vec4 lod;
+    glm::vec4 shadow;
+    glm::uvec4 occ; // x: Hi-Z z poprzedniej klatki, y: etap, z: pojemnosc listy, w: ziarno lasu
     glm::uvec4 caps;
     std::uint32_t chunks[2];
     std::uint32_t draws[2];
     std::uint32_t commands[2];
     std::uint32_t kinds[2];
-    glm::vec4 shadow;
-    glm::uvec4 occ;
-    std::uint32_t candidates[2];
+    std::uint32_t state[2];
 };
 static_assert(sizeof(CullPush) == 120 && sizeof(CullPush) <= 128);
-struct CandidateHeader { // tree_cull.comp: Candidates (bez listy)
-    glm::uvec4 header;   // VkDispatchIndirectCommand + liczba kandydatow
-    glm::uvec4 counters; // x: zasloniete po przebiegu 2
+struct CullHeader { // tree_cull.comp: CullState (bez list)
+    glm::uvec4 lists[2]; // VkDispatchIndirectCommand + liczba: komorki, drugi przebieg
+    glm::uvec4 counters; // x: zasloniete po przebiegu 2, y: drzewa w kadrze, z: drzewa w komorkach
+    glm::uvec4 pad;
 };
-static_assert(sizeof(CandidateHeader) == 32);
+static_assert(sizeof(CullHeader) == 64);
+constexpr VkDeviceSize kReadbackSize = sizeof(CullHeader) + sizeof(VkDrawIndexedIndirectCommand) * kAllBuckets;
 
 void splitAddress(VkDeviceAddress a, std::uint32_t (&out)[2]) {
     out[0] = static_cast<std::uint32_t>(a & 0xffffffffu);
@@ -227,12 +233,12 @@ TreeRenderer::TreeRenderer(Renderer& renderer, double chunkSize) : m_renderer(re
     m_draws = renderer.createDeviceBuffer(sizeof(GpuTreeDraw) * bucketBase(kAllBuckets), kAddressed); // za ostatnim kubelkiem
     m_commands = renderer.createDeviceBuffer(sizeof(VkDrawIndexedIndirectCommand) * kAllBuckets,
                                              kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    m_candidates = renderer.createDeviceBuffer(sizeof(CandidateHeader) + sizeof(glm::uvec2) * kMaxCandidates,
-                                               kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+                                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    m_state = renderer.createDeviceBuffer(sizeof(CullHeader) + sizeof(glm::uvec4) * 2 * kListCapacity,
+                                          kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     for (std::uint32_t i = 0; i < Renderer::kFramesInFlight; ++i)
-        m_readback[i] = renderer.createReadbackBuffer(sizeof(CandidateHeader), &m_readbackMapped[i]);
+        m_readback[i] = renderer.createReadbackBuffer(kReadbackSize, &m_readbackMapped[i]);
     for (std::uint32_t i = 0; i < Renderer::kFramesInFlight; ++i)
         m_chunkList[i] = renderer.createMappedBuffer(sizeof(GpuChunk) * kMaxChunks, kAddressed, &m_chunkListMapped[i]);
 }
@@ -247,7 +253,7 @@ TreeRenderer::~TreeRenderer() {
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
     vkDestroyDescriptorPool(dev, m_pool, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_setLayout, nullptr);
-    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_kinds, &m_draws, &m_commands, &m_candidates}) m_renderer.destroyBuffer(*b);
+    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_kinds, &m_draws, &m_commands, &m_state}) m_renderer.destroyBuffer(*b);
     for (GpuBuffer& b : m_chunkList) m_renderer.destroyBuffer(b);
     for (GpuBuffer& b : m_readback) m_renderer.destroyBuffer(b);
     destroyAtlas(m_color);
@@ -297,6 +303,12 @@ void TreeRenderer::createMeshes() {
     m_kinds = m_renderer.createBuffer(kinds.data(), kinds.size() * sizeof(KindInfo),
                                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
     m_kindData.assign(kinds.begin(), kinds.end());
+    m_maxTreeTop = 0.0f;
+    m_maxCrown = 0.0f;
+    for (const KindInfo& k : kinds) { // najwieksza skala 1.25 (world::placeTree), wiatr +5%
+        m_maxTreeTop = std::max(m_maxTreeTop, k.size.z * 1.25f * 1.05f + 0.5f);
+        m_maxCrown = std::max(m_maxCrown, k.size.x * 1.25f * 1.05f + 0.5f);
+    }
 }
 
 void TreeRenderer::createAtlas() {
@@ -447,32 +459,38 @@ void TreeRenderer::destroyPipelines() {
     }
 }
 
-void TreeRenderer::onChunkReady(world::ChunkCoord coord, const std::vector<world::TreeInstance>& trees) {
-    onChunkUnloaded(coord);
-    if (trees.empty()) return;
+void TreeRenderer::onChunkReady(const world::ChunkMeshData& mesh) {
+    onChunkUnloaded(mesh.coord);
+    const int cells = static_cast<int>(std::lround(m_chunkSize / world::kForestCell));
+    if (mesh.forest.size() != static_cast<std::size_t>((cells + 1) * (cells + 1))) return;
+    // Bez instancji: siatka lasu i wysokosci komorek - drzewa liczy tree_cull.comp.
+    std::vector<glm::vec4> data = mesh.forest;
+    for (const glm::vec2 h : world::forestCellHeights(mesh, m_chunkSize)) data.emplace_back(h, 0.0f, 0.0f);
     Entry e;
-    e.instances = m_renderer.createBuffer(trees.data(), trees.size() * sizeof(world::TreeInstance),
-                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
-    e.count = static_cast<std::uint32_t>(trees.size());
-    e.origin = world::chunkOrigin(coord, m_chunkSize);
-    e.minY = trees.front().position.y;
-    e.maxY = e.minY;
-    for (const world::TreeInstance& t : trees) {
-        e.minY = std::min(e.minY, t.position.y);
-        e.maxY = std::max(e.maxY, t.position.y);
-    }
-    m_chunks.emplace(coord, std::move(e));
+    e.data = m_renderer.createBuffer(data.data(), data.size() * sizeof(glm::vec4),
+                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+    e.origin = world::chunkOrigin(mesh.coord, m_chunkSize);
+    e.coord = mesh.coord;
+    e.cells = static_cast<std::uint32_t>(cells);
+    m_chunks.emplace(mesh.coord, std::move(e));
+}
+
+void TreeRenderer::setTerrain(world::ChunkCoord coord, VkDeviceAddress vertices, int resolution) {
+    auto it = m_chunks.find(coord);
+    if (it == m_chunks.end()) return;
+    it->second.terrainVertices = vertices;
+    it->second.terrainResolution = resolution;
 }
 
 void TreeRenderer::onChunkUnloaded(world::ChunkCoord coord) {
     auto it = m_chunks.find(coord);
     if (it == m_chunks.end()) return;
-    m_renderer.destroyBuffer(it->second.instances);
+    m_renderer.destroyBuffer(it->second.data);
     m_chunks.erase(it);
 }
 
 void TreeRenderer::clear() {
-    for (auto& [coord, e] : m_chunks) m_renderer.destroyBuffer(e.instances);
+    for (auto& [coord, e] : m_chunks) m_renderer.destroyBuffer(e.data);
     m_chunks.clear();
 }
 
@@ -587,17 +605,19 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     m_ready = false;
     m_occlusion = false;
     m_stats = {};
-    // Wynik odrzucania z klatki, ktora ostatnio uzywala tego frameIndex (juz zakonczona).
+    // Wyniki z klatki, ktora ostatnio uzywala tego frameIndex (juz zakonczona).
     const std::uint32_t fi = m_renderer.frameIndex();
     if (m_readbackValid[fi]) {
         m_renderer.invalidateMappedBuffer(m_readback[fi]);
-        CandidateHeader h;
+        CullHeader h;
         std::memcpy(&h, m_readbackMapped[fi], sizeof(h));
-        m_stats.occluded = h.counters.x;
-        m_stats.occlusionCandidates = std::min<std::uint32_t>(h.header.w, kMaxCandidates);
+        m_lastStats.cells = h.lists[0].x;
+        m_lastStats.hiddenCells = h.lists[1].x;
+        m_lastStats.occluded = h.counters.x;
+        m_lastStats.visible = h.counters.y;
+        m_lastStats.present = h.counters.z;
         m_readbackValid[fi] = false;
     }
-    m_params = params;
     if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA
         destroyPipelines();
         createPipelines();
@@ -605,29 +625,41 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     if (m_chunks.empty() || params.distance <= 0.0f || params.density <= 0.0f) return;
     if (!m_captured) capture(cmd);
 
-    // Chunki z drzewami w zasiegu (najdalszy rodzaj: drzewa, mnoznik 1).
+    // Chunki z lasem w zasiegu (najdalszy rodzaj: drzewa, mnoznik 1) i z siatka terenu na GPU.
     const double reach = params.distance + 40.0;
-    auto* chunks = static_cast<GpuChunk*>(m_chunkListMapped[m_renderer.frameIndex()]);
-    std::uint32_t count = 0, maxTrees = 0;
+    auto* chunks = static_cast<GpuChunk*>(m_chunkListMapped[fi]);
+    std::uint32_t count = 0, maxCells = 0;
     for (auto& [coord, e] : m_chunks) {
         if (count >= kMaxChunks) break;
+        if (e.terrainVertices == 0 || e.terrainResolution <= 0) continue;
         const double cx = std::clamp(camera.x, e.origin.x, e.origin.x + m_chunkSize);
         const double cz = std::clamp(camera.z, e.origin.z, e.origin.z + m_chunkSize);
         if (glm::length(glm::dvec2(cx - camera.x, cz - camera.z)) > reach) continue;
         GpuChunk& c = chunks[count++];
-        c.offset = glm::vec4(glm::vec3(e.origin - floatingOrigin), static_cast<float>(e.count));
-        splitAddress(m_renderer.bufferAddress(e.instances), c.instances);
-        c.pad[0] = c.pad[1] = 0;
-        maxTrees = std::max(maxTrees, e.count);
-        m_stats.trees += e.count;
+        c.offset = glm::vec4(glm::vec3(e.origin - floatingOrigin), static_cast<float>(e.terrainResolution));
+        splitAddress(e.terrainVertices, c.vertices);
+        splitAddress(m_renderer.bufferAddress(e.data), c.data);
+        c.coord[0] = e.coord.x;
+        c.coord[1] = e.coord.z;
+        c.cells = e.cells;
+        c.pad = 0;
+        maxCells = std::max(maxCells, e.cells * e.cells);
+        m_stats.trees += static_cast<std::size_t>(e.cells) * e.cells * world::kForestCellTrees * world::kForestCellTrees;
     }
     m_stats.chunks = count;
     if (count == 0) return;
-    m_renderer.flushMappedBuffer(m_chunkList[m_renderer.frameIndex()]);
+    m_renderer.flushMappedBuffer(m_chunkList[fi]);
+    m_stats.cells = m_lastStats.cells;
+    m_stats.hiddenCells = m_lastStats.hiddenCells;
+    m_stats.occluded = m_lastStats.occluded;
+    m_stats.visible = m_lastStats.visible;
+    m_stats.present = m_lastStats.present;
 
-    // Poprzednia klatka mogla jeszcze czytac polecenia i wybrane drzewa.
-    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, 0,
-                  VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);
+    // Poprzednia klatka mogla jeszcze czytac polecenia, wybrane drzewa i listy.
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                           VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                  0, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);
+    const bool multiDraw = m_renderer.context().multiDrawIndirect();
     std::array<VkDrawIndexedIndirectCommand, kAllBuckets> commands{};
     for (std::uint32_t bucket = 0; bucket < kAllBuckets; ++bucket) {
         const std::uint32_t b = bucket >= kOccludedBucket ? bucket - kOccludedBucket : bucket;
@@ -637,11 +669,12 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
         else if (b == kImpostorBucket) range = static_cast<std::uint32_t>(m_ranges.size() - 1);
         else range = ((b - kShadowBucket) % K) * 2 + 1;
         const Range& r = m_ranges[range];
-        commands[bucket] = {r.indexCount, 0, r.firstIndex, r.vertexOffset, 0};
+        // Z multiDrawIndirect poczatek kubelka to firstInstance (gl_InstanceIndex), bez - push constants.
+        commands[bucket] = {r.indexCount, 0, r.firstIndex, r.vertexOffset, multiDraw ? bucketBase(bucket) : 0};
     }
     vkCmdUpdateBuffer(cmd, m_commands.buffer, 0, sizeof(commands), commands.data());
-    const CandidateHeader header{glm::uvec4(0, 1, 1, 0), glm::uvec4(0)};
-    vkCmdUpdateBuffer(cmd, m_candidates.buffer, 0, sizeof(header), &header);
+    const CullHeader header{{glm::uvec4(0, 1, 1, 0), glm::uvec4(0, 1, 1, 0)}, glm::uvec4(0), glm::uvec4(0)};
+    vkCmdUpdateBuffer(cmd, m_state.buffer, 0, sizeof(header), &header);
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
@@ -650,58 +683,77 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     CullPush push{};
     push.camera = glm::vec4(glm::vec3(camera - floatingOrigin), static_cast<float>(count));
     push.lod = glm::vec4(kLod0Distance * detail, kLod1Distance * detail, params.distance, params.density);
+    push.shadow = glm::vec4(params.shadowDistance, m_maxTreeTop, m_maxCrown, 0.0f);
+    push.occ = glm::uvec4(occlusion ? 1u : 0u, 0u, kListCapacity, m_seed);
     push.caps = kCaps;
-    splitAddress(m_renderer.bufferAddress(m_chunkList[m_renderer.frameIndex()]), push.chunks);
+    splitAddress(m_renderer.bufferAddress(m_chunkList[fi]), push.chunks);
     splitAddress(m_renderer.bufferAddress(m_draws), push.draws);
     splitAddress(m_renderer.bufferAddress(m_commands), push.commands);
     splitAddress(m_renderer.bufferAddress(m_kinds), push.kinds);
-    push.shadow = glm::vec4(params.shadowDistance, 0.0f, 0.0f, 0.0f);
-    push.occ = glm::uvec4(occlusion ? 1u : 0u, kMaxCandidates, bucketBase(kOccludedBucket), kOccludedBucket);
-    splitAddress(m_renderer.bufferAddress(m_candidates), push.candidates);
+    splitAddress(m_renderer.bufferAddress(m_state), push.state);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cull);
     const VkDescriptorSet frameSet = m_renderer.frameSet();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullLayout, 0, 1, &frameSet, 0, nullptr);
+
+    // Etap 0: komorki (watek na komorke, grupa na chunk).
     vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, (maxTrees + 63) / 64, count, 1);
+    vkCmdDispatch(cmd, (maxCells + 63) / 64, count, 1);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    // Etap 1: drzewa widocznych komorek (grupa na komorke, liczba grup z etapu 0).
+    push.occ.y = 1;
+    vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatchIndirect(cmd, m_state.buffer, 0);
     static_assert(sizeof(push) == sizeof(m_cullPush));
     std::memcpy(m_cullPush.data(), &push, sizeof(push));
     m_occlusion = occlusion;
+    if (!occlusion) copyStats(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
-                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     m_tile = glm::vec4(static_cast<float>(std::fmod(floatingOrigin.x, kTilePeriod)),
                        static_cast<float>(std::fmod(floatingOrigin.z, kTilePeriod)), 0.0f, 0.0f);
     m_ready = true;
 }
 
+void TreeRenderer::copyStats(VkCommandBuffer cmd, VkPipelineStageFlags2 after) {
+    // Statystyki (odczyt w prepare za kFramesInFlight klatek): naglowek stanu i polecenia.
+    memoryBarrier(cmd, after, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                  VK_ACCESS_2_TRANSFER_READ_BIT);
+    const std::uint32_t fi = m_renderer.frameIndex();
+    const VkBufferCopy header{0, 0, sizeof(CullHeader)};
+    vkCmdCopyBuffer(cmd, m_state.buffer, m_readback[fi].buffer, 1, &header);
+    const VkBufferCopy cmds{0, sizeof(CullHeader), sizeof(VkDrawIndexedIndirectCommand) * kAllBuckets};
+    vkCmdCopyBuffer(cmd, m_commands.buffer, m_readback[fi].buffer, 1, &cmds);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+                  VK_ACCESS_2_HOST_READ_BIT);
+    m_readbackValid[fi] = true;
+}
+
 void TreeRenderer::cullOccluded(VkCommandBuffer cmd) {
     if (!m_ready || !m_occlusion) return;
-    // Kandydaci z przebiegu 1 (zapis compute) -> naglowek jako dispatch posredni, lista i liczniki.
+    // Lista 1 z etapow 0-1 (zapis compute) -> dispatch posredni, lista i liczniki.
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
                       VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     CullPush push;
     std::memcpy(&push, m_cullPush.data(), sizeof(push));
-    push.occ.x = 2;
+    push.occ.y = 2;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cull);
     const VkDescriptorSet frameSet = m_renderer.frameSet();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullLayout, 0, 1, &frameSet, 0, nullptr);
     vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    vkCmdDispatchIndirect(cmd, m_candidates.buffer, 0);
+    vkCmdDispatchIndirect(cmd, m_state.buffer, sizeof(glm::uvec4));
+    copyStats(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                      VK_PIPELINE_STAGE_2_COPY_BIT,
-                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
-                      VK_ACCESS_2_TRANSFER_READ_BIT);
-    // Statystyki (odczyt w prepare za kFramesInFlight klatek).
-    const std::uint32_t fi = m_renderer.frameIndex();
-    const VkBufferCopy region{0, 0, sizeof(CandidateHeader)};
-    vkCmdCopyBuffer(cmd, m_candidates.buffer, m_readback[fi].buffer, 1, &region);
-    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
-                  VK_ACCESS_2_HOST_READ_BIT);
-    m_readbackValid[fi] = true;
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 }
 
 void TreeRenderer::bindDraw(VkCommandBuffer cmd, VkPipeline pipeline, bool atlas) {
@@ -718,7 +770,14 @@ void TreeRenderer::drawBuckets(VkCommandBuffer cmd, std::uint32_t first, std::ui
     splitAddress(m_renderer.bufferAddress(m_draws), push.draws);
     splitAddress(m_renderer.bufferAddress(m_kinds), push.kinds);
     push.tile = m_tile;
-    // Jedno polecenie na kubelek (bez multiDrawIndirect); poczatek kubelka w push constants.
+    if (m_renderer.context().multiDrawIndirect()) { // poczatki kubelkow w firstInstance polecen
+        push.params = glm::vec4(m_params.wind, cascade, m_params.distance, 0.0f);
+        vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
+        vkCmdDrawIndexedIndirect(cmd, m_commands.buffer, first * sizeof(VkDrawIndexedIndirectCommand), count,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+        return;
+    }
+    // Bez multiDrawIndirect: jedno polecenie na kubelek, poczatek kubelka w push constants.
     for (std::uint32_t b = first; b < first + count; ++b) {
         push.params = glm::vec4(m_params.wind, cascade, m_params.distance, static_cast<float>(bucketBase(b)));
         vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);

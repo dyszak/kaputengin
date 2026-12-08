@@ -85,12 +85,17 @@
    - te same dane służą cieniom (wirtualne mapy cieni) i GI (woksele) – jedna reprezentacja sceny;
    - własne shadery użytkownika zostają (CLAUDE.md): materiał rozwiązywany z visibility buffera wywołuje `surface()`,
      a materiały z `vertex()` (przesuwanie wierzchołków) idą osobną ścieżką z powiększonymi granicami klastrów.
-   - [ ] 1.6 **Komórki lasu i rozmieszczenie na GPU** – drzewa w komórkach (np. 64 × 64 m) z obrysem, odrzucanie
+   - [x] 1.6 **Komórki lasu i rozmieszczenie na GPU** – drzewa w komórkach (np. 64 × 64 m) z obrysem, odrzucanie
      najpierw całych komórek (kadr, Hi-Z, odległość), drzewa tylko w komórkach bliskich i widocznych; rozmieszczenie
      liczone na GPU z ziarna komórki (hash + gęstość lasu + wysokość terenu z mapy wysokości na GPU) – bez buforów
      instancji z CPU; to samo rozmieszczenie (ten sam kod, wspólny nagłówek) w `kaput_core` dla kolizji pni przy
      graczu. Kompaktowanie list sumą prefiksową zamiast atomików na kubełek, `drawIndirectCount`. Gęstość
      prawdziwego lasu (300–1000 drzew/ha), statystyki: komórki / drzewa w zasięgu / rysowane.
+     Zrobione: kandydaci co 4 m (do ~625/ha, najgęstsze chunki ~360/ha ze skrajami i polanami), komórki 32 m
+     z odrzucaniem (odległość, kadr, Hi-Z, kaskady), drzewa liczone na GPU z siatki lasu (co 32 m, niezależna
+     od LOD) i siatki terenu, kompaktowanie w grupie (jeden `atomicAdd` na kubełek), `multiDrawIndirect`
+     z `firstInstance`; ~1,4 mln miejsc w zasięgu na Epickiej przy ~90 FPS. Dalej: `drawIndirectCount`
+     i listy bez stałych pojemności (sumy prefiksowe), gdy rysowanie przejdzie na klastry (1.7).
    - [ ] 1.7 **Wirtualna geometria: klastry i visibility buffer** – rdzeń jak Nanite: siatki dzielone na klastry
      (~128 trójkątów) z hierarchią uproszczeń (DAG, meshoptimizer `clusterlod`), błąd geometryczny i obrys każdej
      grupy; budowa w wątkach `JobSystem`, cache na dysku. Na GPU: przejście drzewa BVH instancji → klastrów

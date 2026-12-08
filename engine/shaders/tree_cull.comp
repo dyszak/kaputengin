@@ -6,34 +6,25 @@
 #include "common/frame.glsl"
 #include "common/terrain.glsl"
 #include "common/tree.glsl"
+#include "common/forest.glsl"
 
-// Drzewa (GPU-driven): dla kazdego drzewa chunkow w zasiegu sprawdza gestosc lasu, odleglosc i widocznosc
-// w kadrze, wybiera poziom szczegolowosci (siatka pelna / uproszczona / impostor; w pasie przejscia oba
-// sasiednie z ditherem) i dopisuje je do kubelkow rysowania posredniego. Osobno - do kubelkow cieni kazdej
-// kaskady (uproszczona siatka; drzewa poza kadrem tez rzucaja cien w kadr).
+// Drzewa (GPU-driven, hierarchicznie, bez danych instancji z CPU). Trzy etapy (pc.occ.y):
+//   0 - komorki: watek na komorke lasu 32 x 32 m chunka w zasiegu. Obrys komorki (grunt + najwyzsze drzewo)
+//       sprawdzany z odlegloscia, kadrem, piramida Hi-Z poprzedniej klatki (pc.occ.x = 1, prevViewProj)
+//       i kaskadami cieni; komorki do narysowania (kadr i/lub cienie) ida na liste 0, zasloniete - na liste 1.
+//   1 - drzewa (dispatch posredni z listy 0, grupa = komorka, watek = kandydat 8 x 8): drzewo liczone
+//       z ziarna (common/forest.glsl), gestosc, odleglosc, kadr, Hi-Z poprzedniej klatki, poziom szczegolowosci
+//       (pelna siatka / uproszczona / impostor, w pasach przejscia oba z ditherem) i kaskady cieni. Zasloniete
+//       drzewa - bit w masce komorki; komorka z maska trafia na liste 1.
+//   2 - drugi przebieg (dispatch posredni z listy 1, po zbudowaniu piramidy tej klatki): drzewa z maski
+//       sprawdzane z biezaca piramida (viewProj), odsloniete - do drugiego kompletu kubelkow kadru.
 //
-// Kubelki (TreeRenderer): [0, K) pelne wg rodzaju, [K, 2K) uproszczone, 2K impostory (wszystkie rodzaje),
-// 2K + 1 + c*K + k - cienie kaskady c. Licznik instancji = instanceCount polecenia; poczatek kubelka podaje TreeRenderer (push constants).
-//
-// Odrzucanie zaslonietych (Hi-Z, occ.x): przebieg 1 (occ.x = 1, przed renderowaniem) sprawdza drzewa w kadrze
-// z piramida poprzedniej klatki (prevViewProj); zasloniete nie trafiaja do kubelkow, tylko na liste kandydatow
-// (cienie - zawsze). Przebieg 2 (occ.x = 2, dispatch posredni po zbudowaniu piramidy tej klatki) sprawdza
-// kandydatow z biezaca piramida; odsloniete trafiaja do drugiego kompletu kubelkow kadru (occ.w = przesuniecie
-// indeksu kubelka, occ.z = przesuniecie poczatku wybranych drzew), rysowanego od razu po nieprzezroczystych.
+// Kubelki (TreeRenderer): [0, K) pelne wg rodzaju, [K, 2K) uproszczone, 2K impostory, 2K + 1 + c*K + k - cienie
+// kaskady c; od kBuckets - drugi komplet [0, 2K] dla przebiegu 2. Licznik instancji = instanceCount polecenia;
+// grupa najpierw zlicza swoje drzewa w pamieci wspolnej (kompaktowanie w grupie), potem jeden atomicAdd na kubelek.
 
 layout(local_size_x = 64) in;
 
-struct Chunk {
-    vec4 offset;     // xyz: naroznik chunka (przestrzen renderowania), w: liczba drzew
-    uvec2 instances; // adres world::TreeInstance[]
-    uvec2 pad;
-};
-layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Chunks { Chunk chunks[]; };
-struct Instance { // world::TreeInstance (32 B)
-    vec4 a;  // xyz: nasada wzgledem naroznika chunka, w: skala
-    uvec4 b; // x: obrot (float), y: rodzaj, z: presence (float), w: odcien (float)
-};
-layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Instances { Instance items[]; };
 struct Command { // VkDrawIndexedIndirectCommand
     uint indexCount;
     uint instanceCount;
@@ -44,28 +35,32 @@ struct Command { // VkDrawIndexedIndirectCommand
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Commands { Command cmds[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer TreeDrawsOut { TreeDraw draws[]; };
 
+// Stan odrzucania: naglowki list (VkDispatchIndirectCommand + liczba), liczniki, potem listy.
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer CullState {
+    uvec4 lists[2];  // {liczba (= grupy X), 1, 1, -}: 0 - komorki do drzew, 1 - drugi przebieg
+    uvec4 counters;  // x: drzewa zasloniete po przebiegu 2, y: drzewa w kadrze (rysowane), z: drzewa w komorkach w zasiegu
+    uvec4 pad;
+    uvec4 items[];   // [0, cap): lista 0 (chunk, komorka, flagi, -); [cap, 2 cap): lista 1 (chunk, komorka, maska)
+};
+
 layout(push_constant) uniform Push {
-    vec4 camera;   // xyz: kamera (przestrzen renderowania), w: liczba chunkow
-    vec4 lod;      // x: koniec pelnego LOD, y: koniec uproszczonego, z: zasieg drzew (impostory), w: gestosc lasu
-    uvec4 caps;    // pojemnosc kubelka: pelne, uproszczone, impostory, cienie
+    vec4 camera;  // xyz: kamera (przestrzen renderowania), w: liczba chunkow
+    vec4 lod;     // x: koniec pelnego LOD, y: koniec uproszczonego, z: zasieg drzew, w: gestosc lasu
+    vec4 shadow;  // x: zasieg cieni drzew (m, 0 = bez cieni), y: najwyzsze drzewo (m), z: najszersza korona (m)
+    uvec4 occ;    // x: Hi-Z z piramida poprzedniej klatki (1), y: etap 0/1/2, z: pojemnosc listy, w: ziarno lasu
+    uvec4 caps;   // pojemnosc kubelka: pelne, uproszczone, impostory, cienie
     uvec2 chunks;
     uvec2 draws;
     uvec2 commands;
     uvec2 kinds;
-    vec4 shadow;   // x: zasieg cieni drzew (m, 0 = bez cieni)
-    uvec4 occ;     // x: 0 bez odrzucania / 1 przebieg 1 / 2 przebieg 2, y: pojemnosc listy kandydatow,
-                   // z: poczatek wybranych drzew drugiego kompletu kubelkow, w: indeks jego pierwszego kubelka
-    uvec2 candidates; // naglowek {grupy X, 1, 1, liczba} (VkDispatchIndirectCommand), liczniki, uvec2 (chunk, drzewo)[]
+    uvec2 state;
 } pc;
-
-layout(buffer_reference, std430, buffer_reference_align = 16) buffer Candidates {
-    uvec4 header;
-    uvec4 counters; // x: drzewa zasloniete po przebiegu 2 (statystyki)
-    uvec2 items[];
-};
 
 const uint K = 9u;        // geometry::kTreeKinds
 const uint kCascades = 4u;
+const uint kBuckets = 2u * K + 1u + kCascades * K;
+const uint kAllBuckets = kBuckets + 2u * K + 1u;
+const uint kMaxEmits = 3u + kCascades;
 
 bool inFrustum(vec3 c, float r) {
     mat4 m = frame.viewProj;
@@ -78,114 +73,195 @@ bool inFrustum(vec3 c, float r) {
     return true;
 }
 
-void emit(uint bucket, uint base, uint capacity, vec4 pos, vec4 info) {
-    Commands cs = Commands(pc.commands);
-    uint slot = atomicAdd(cs.cmds[bucket].instanceCount, 1u);
-    if (slot >= capacity) {
-        atomicAdd(cs.cmds[bucket].instanceCount, 0xFFFFFFFFu); // pelny - licznik wraca do pojemnosci
+bool inCascade(uint c, vec3 center, float radius) {
+    mat4 sm = frame.shadowMatrices[c];
+    vec4 s = sm * vec4(center, 1.0);
+    float r = radius * length(vec3(sm[0][0], sm[0][1], sm[0][2]));
+    return abs(s.x) <= 1.0 + r && abs(s.y) <= 1.0 + r;
+}
+
+void appendItem(uint list, uvec4 item) {
+    CullState st = CullState(pc.state);
+    uint slot = atomicAdd(st.lists[list].x, 1u);
+    if (slot >= pc.occ.z) {
+        atomicAdd(st.lists[list].x, 0xFFFFFFFFu); // pelna - licznik wraca do pojemnosci
         return;
     }
-    TreeDrawsOut(pc.draws).draws[base + slot] = TreeDraw(pos, info);
+    st.items[list * pc.occ.z + slot] = item;
 }
 
-// Przebieg 1: zapamietaj drzewo do sprawdzenia z piramida tej klatki; false = lista pelna (rysuj normalnie).
-bool addCandidate(uint chunkIndex, uint id) {
-    Candidates cs = Candidates(pc.candidates);
-    uint slot = atomicAdd(cs.header.w, 1u);
-    if (slot >= pc.occ.y) return false;
-    cs.items[slot] = uvec2(chunkIndex, id);
-    if (slot % 64u == 0u) atomicAdd(cs.header.x, 1u); // grupy przebiegu 2
-    return true;
+uint bucketCap(uint b) {
+    uint m = b >= kBuckets ? b - kBuckets : b;
+    if (m < K) return pc.caps.x;
+    if (m < 2u * K) return pc.caps.y;
+    if (m == 2u * K) return pc.caps.z;
+    return pc.caps.w;
 }
-
-void process(uint chunkIndex, uint id, uint mode) {
-    Chunk ch = Chunks(pc.chunks).chunks[chunkIndex];
-    Instance it = Instances(ch.instances).items[id];
-    if (uintBitsToFloat(it.b.z) >= pc.lod.w) return; // gestosc lasu
-
-    uint kind = min(it.b.y, K - 1u);
-    TreeKind tk = TreeKinds(pc.kinds).kinds[kind];
-    float scale = it.a.w;
-    vec3 root = ch.offset.xyz + it.a.xyz;
-    vec3 center = root + vec3(0.0, (tk.size.y + tk.size.z) * 0.5 * scale, 0.0);
-    float radius = tk.size.w * scale;
-    float dist = length(root - pc.camera.xyz);
-    vec4 pos = vec4(root, scale);
-    vec4 info = vec4(uintBitsToFloat(it.b.x), float(kind), uintBitsToFloat(it.b.w), 0.0);
-
-    uint lod0Base = 0u;
+uint bucketBase(uint b) { // jak TreeRenderer.cpp: bucketBase
     uint lod1Base = K * pc.caps.x;
     uint impostorBase = lod1Base + K * pc.caps.y;
     uint shadowBase = impostorBase + pc.caps.z;
-    uint bucketOffset = 0u;
-    if (mode == 2u) { // drugi komplet kubelkow kadru
-        lod0Base += pc.occ.z;
-        lod1Base += pc.occ.z;
-        impostorBase += pc.occ.z;
-        bucketOffset = pc.occ.w;
+    uint offset = 0u;
+    if (b >= kBuckets) {
+        offset = shadowBase + kCascades * K * pc.caps.w;
+        b -= kBuckets;
     }
+    if (b < K) return offset + b * pc.caps.x;
+    if (b < 2u * K) return offset + lod1Base + (b - K) * pc.caps.y;
+    if (b == 2u * K) return offset + impostorBase;
+    return offset + shadowBase + (b - 2u * K - 1u) * pc.caps.w;
+}
 
-    // Kadr: pelny, uproszczony lub impostor (pasy przejscia: 15% przed granica, oba poziomy z ditherem).
-    float maxDist = pc.lod.z * tk.info.y;
-    bool visible = dist < maxDist + radius && inFrustum(center, radius);
-    if (visible && mode != 0u && dist > radius * 1.2) {
-        // Obrys drzewa (obrot wokol pionu) z zapasem na wiatr.
-        float hw = tk.size.x * scale * 1.05 + 0.5;
-        vec3 bmin = root + vec3(-hw, tk.size.y * scale - 0.5, -hw);
-        vec3 bmax = root + vec3(hw, tk.size.z * scale * 1.05 + 0.5, hw);
-        if (mode == 1u) {
-            if (kaputHiZOccluded(bmin, bmax, frame.prevViewProj) && addCandidate(chunkIndex, id)) visible = false;
-        } else if (kaputHiZOccluded(bmin, bmax, frame.viewProj)) {
-            atomicAdd(Candidates(pc.candidates).counters.x, 1u);
-            return;
-        }
-    }
-    if (visible) {
-        float t0 = smoothstep(pc.lod.x * 0.85, pc.lod.x, dist);
-        float t1 = smoothstep(pc.lod.y * 0.85, pc.lod.y, dist);
-        float end = smoothstep(maxDist * 0.85, maxDist, dist); // znikanie na koncu zasiegu
-        if (t0 < 1.0) {
-            info.w = max(t0, end);
-            emit(bucketOffset + kind, lod0Base + kind * pc.caps.x, pc.caps.x, pos, info);
-        }
-        if (t0 > 0.0 && t1 < 1.0) {
-            info.w = t0 < 1.0 ? -t0 : max(t1, end);
-            emit(bucketOffset + K + kind, lod1Base + kind * pc.caps.y, pc.caps.y, pos, info);
-        }
-        if (t1 > 0.0 && end < 1.0) {
-            info.w = t1 < 1.0 ? -t1 : end;
-            emit(bucketOffset + 2u * K, impostorBase, pc.caps.z, pos, info);
-        }
-    }
-    if (mode == 2u) return;
+// ---- etap 0: komorki ----
+void cells() {
+    uint chunkIndex = gl_WorkGroupID.y;
+    if (chunkIndex >= uint(pc.camera.w)) return;
+    ForestChunk ch = ForestChunks(pc.chunks).chunks[chunkIndex];
+    uint cell = gl_GlobalInvocationID.x;
+    if (cell >= ch.cells * ch.cells) return;
+    uint cx = cell % ch.cells, cz = cell / ch.cells;
+    vec2 hy = forestCellHeights(ch, cell);
+    float crown = pc.shadow.z;
+    vec3 bmin = ch.offset.xyz + vec3(float(cx) * kForestCell - crown, hy.x - 2.0, float(cz) * kForestCell - crown);
+    vec3 bmax = ch.offset.xyz + vec3(float(cx + 1u) * kForestCell + crown, hy.y + pc.shadow.y, float(cz + 1u) * kForestCell + crown);
+    vec3 cam = pc.camera.xyz;
+    float dist = length(clamp(cam, bmin, bmax) - cam);
+    if (dist > pc.lod.z) return;
+    vec3 center = (bmin + bmax) * 0.5;
+    float radius = length(bmax - bmin) * 0.5;
 
-    // Cienie: uproszczona siatka w kazdej kaskadzie, ktora drzewo dotyka (bez wzgledu na kadr).
-    if (pc.shadow.x > 0.0 && dist < min(pc.shadow.x, maxDist) + radius) {
-        info.w = 0.0;
-        for (uint c = 0u; c < kCascades; ++c) {
-            mat4 sm = frame.shadowMatrices[c];
-            vec4 s = sm * vec4(center, 1.0);
-            float r = radius * length(vec3(sm[0][0], sm[0][1], sm[0][2]));
-            if (abs(s.x) <= 1.0 + r && abs(s.y) <= 1.0 + r) {
-                uint bucket = c * K + kind;
-                emit(2u * K + 1u + bucket, shadowBase + bucket * pc.caps.w, pc.caps.w, pos, info);
+    bool view = inFrustum(center, radius);
+    bool occluded = false;
+    if (view && pc.occ.x == 1u && dist > 0.0) occluded = kaputHiZOccluded(bmin, bmax, frame.prevViewProj);
+    bool shadow = false;
+    if (pc.shadow.x > 0.0 && dist < pc.shadow.x)
+        for (uint c = 0u; c < kCascades && !shadow; ++c) shadow = inCascade(c, center, radius);
+
+    uint flags = (view && !occluded ? 1u : 0u) | (shadow ? 2u : 0u);
+    if (flags != 0u) appendItem(0u, uvec4(chunkIndex, cell, flags, 0u));
+    if (occluded) appendItem(1u, uvec4(chunkIndex, cell, 0xFFFFFFFFu, 0xFFFFFFFFu));
+}
+
+// ---- etapy 1 i 2: drzewa komorki ----
+shared uint sCount[kAllBuckets];
+shared uint sBase[kAllBuckets];
+shared uint sMask[2];
+shared uint sVisible, sPresent, sOccluded;
+
+uint pendingBucket[kMaxEmits];
+uint pendingSlot[kMaxEmits];
+float pendingFade[kMaxEmits];
+uint pendingCount = 0u;
+
+void emit(uint bucket, float fade) {
+    pendingBucket[pendingCount] = bucket;
+    pendingSlot[pendingCount] = atomicAdd(sCount[bucket], 1u);
+    pendingFade[pendingCount] = fade;
+    ++pendingCount;
+}
+
+void trees(uint pass) {
+    uint t = gl_LocalInvocationIndex;
+    for (uint i = t; i < kAllBuckets; i += 64u) sCount[i] = 0u;
+    if (t == 0u) {
+        sMask[0] = 0u;
+        sMask[1] = 0u;
+        sVisible = 0u;
+        sPresent = 0u;
+        sOccluded = 0u;
+    }
+    barrier();
+
+    CullState st = CullState(pc.state);
+    uvec4 item = st.items[(pass == 2u ? pc.occ.z : 0u) + gl_WorkGroupID.x];
+    ForestChunk ch = ForestChunks(pc.chunks).chunks[item.x];
+    uint cx = item.y % ch.cells, cz = item.y / ch.cells;
+    bool camera = pass == 2u ? (item[2u + t / 32u] & (1u << (t % 32u))) != 0u : (item.z & 1u) != 0u;
+    bool shadows = pass == 1u && (item.z & 2u) != 0u;
+
+    ForestTree tr;
+    int ix = int(cx * kForestCellTrees + t % kForestCellTrees);
+    int iz = int(cz * kForestCellTrees + t / kForestCellTrees);
+    bool present = (camera || shadows) && forestPlace(ch, pc.occ.w, ix, iz, tr) && tr.presence < pc.lod.w;
+    vec4 pos = vec4(0.0), info = vec4(0.0);
+    if (present) {
+        // Licznik drzew: przebieg 1 i cale komorki zasloniete w przebiegu 1 (te maja wszystkie bity maski).
+        if (pass == 1u || (item.z & item.w) == 0xFFFFFFFFu) atomicAdd(sPresent, 1u);
+        uint kind = min(tr.kind, K - 1u);
+        TreeKind tk = TreeKinds(pc.kinds).kinds[kind];
+        float scale = tr.scale;
+        vec3 root = ch.offset.xyz + tr.local;
+        vec3 center = root + vec3(0.0, (tk.size.y + tk.size.z) * 0.5 * scale, 0.0);
+        float radius = tk.size.w * scale;
+        float dist = length(root - pc.camera.xyz);
+        pos = vec4(root, scale);
+        info = vec4(tr.rotation, float(kind), tr.tint, 0.0);
+        float maxDist = pc.lod.z * tk.info.y;
+
+        // Kadr: pelny, uproszczony lub impostor (pasy przejscia: 15% przed granica, oba poziomy z ditherem).
+        bool visible = camera && dist < maxDist + radius && inFrustum(center, radius);
+        if (visible && (pass == 2u || pc.occ.x == 1u) && dist > radius * 1.2) {
+            // Obrys drzewa (obrot wokol pionu) z zapasem na wiatr.
+            float hw = tk.size.x * scale * 1.05 + 0.5;
+            vec3 bmin = root + vec3(-hw, tk.size.y * scale - 0.5, -hw);
+            vec3 bmax = root + vec3(hw, tk.size.z * scale * 1.05 + 0.5, hw);
+            if (pass == 1u) {
+                if (kaputHiZOccluded(bmin, bmax, frame.prevViewProj)) {
+                    atomicOr(sMask[t / 32u], 1u << (t % 32u));
+                    visible = false;
+                }
+            } else if (kaputHiZOccluded(bmin, bmax, frame.viewProj)) {
+                atomicAdd(sOccluded, 1u);
+                visible = false;
             }
         }
+        if (visible) {
+            atomicAdd(sVisible, 1u);
+            uint offset = pass == 2u ? kBuckets : 0u;
+            float t0 = smoothstep(pc.lod.x * 0.85, pc.lod.x, dist);
+            float t1 = smoothstep(pc.lod.y * 0.85, pc.lod.y, dist);
+            float end = smoothstep(maxDist * 0.85, maxDist, dist); // znikanie na koncu zasiegu
+            if (t0 < 1.0) emit(offset + kind, max(t0, end));
+            if (t0 > 0.0 && t1 < 1.0) emit(offset + K + kind, t0 < 1.0 ? -t0 : max(t1, end));
+            if (t1 > 0.0 && end < 1.0) emit(offset + 2u * K, t1 < 1.0 ? -t1 : end);
+        }
+
+        // Cienie: uproszczona siatka w kazdej kaskadzie, ktora drzewo dotyka (bez wzgledu na kadr).
+        if (shadows && dist < min(pc.shadow.x, maxDist) + radius)
+            for (uint c = 0u; c < kCascades; ++c)
+                if (inCascade(c, center, radius)) emit(2u * K + 1u + c * K + kind, 0.0);
+    }
+    barrier();
+
+    // Miejsce w kubelkach: jeden atomicAdd na kubelek i grupe (nadmiar ponad pojemnosc - pomijany).
+    Commands cs = Commands(pc.commands);
+    for (uint b = t; b < kAllBuckets; b += 64u) {
+        uint n = sCount[b];
+        if (n == 0u) continue;
+        uint base = atomicAdd(cs.cmds[b].instanceCount, n);
+        uint cap = bucketCap(b);
+        uint excess = base >= cap ? n : max(base + n, cap) - cap;
+        if (excess > 0u) atomicAdd(cs.cmds[b].instanceCount, 0u - excess);
+        sBase[b] = base;
+    }
+    barrier();
+
+    TreeDrawsOut drawsOut = TreeDrawsOut(pc.draws);
+    for (uint i = 0u; i < pendingCount; ++i) {
+        uint b = pendingBucket[i];
+        uint slot = sBase[b] + pendingSlot[i];
+        if (slot < bucketCap(b)) drawsOut.draws[bucketBase(b) + slot] = TreeDraw(pos, vec4(info.xyz, pendingFade[i]));
+    }
+
+    if (t == 0u) {
+        if (pass == 1u && (sMask[0] | sMask[1]) != 0u) appendItem(1u, uvec4(item.x, item.y, sMask[0], sMask[1]));
+        if (sVisible > 0u) atomicAdd(st.counters.y, sVisible);
+        if (sPresent > 0u) atomicAdd(st.counters.z, sPresent);
+        if (sOccluded > 0u) atomicAdd(st.counters.x, sOccluded);
     }
 }
 
 void main() {
-    if (pc.occ.x == 2u) { // przebieg 2: kandydaci z przebiegu 1
-        Candidates cs = Candidates(pc.candidates);
-        uint i = gl_GlobalInvocationID.x;
-        if (i >= min(cs.header.w, pc.occ.y)) return;
-        uvec2 c = cs.items[i];
-        process(c.x, c.y, 2u);
-        return;
-    }
-    uint chunkIndex = gl_WorkGroupID.y;
-    if (chunkIndex >= uint(pc.camera.w)) return;
-    uint id = gl_GlobalInvocationID.x;
-    if (id >= uint(Chunks(pc.chunks).chunks[chunkIndex].offset.w)) return;
-    process(chunkIndex, id, pc.occ.x);
+    if (pc.occ.y == 0u) cells();
+    else trees(pc.occ.y);
 }

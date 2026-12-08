@@ -120,8 +120,10 @@ public:
         if (s.terrain.grassTiles > 0)
             ImGui::Text("Trawa: %zu kafelkow, do %zu tys. zdzbel", s.terrain.grassTiles, s.terrain.grassBlades / 1000);
         if (s.trees.chunks > 0)
-            ImGui::Text("Drzewa: %zu chunkow, %zu tys. kandydatow, zasloniete (Hi-Z): %zu", s.trees.chunks, s.trees.trees / 1000,
-                        s.trees.occluded);
+            ImGui::Text("Drzewa: %zu chunkow, %zu tys. miejsc, %zu komorek, %zu tys. w komorkach, %zu tys. w kadrze, "
+                        "zasloniete (Hi-Z): %zu tys.",
+                        s.trees.chunks, s.trees.trees / 1000, s.trees.cells, s.trees.present / 1000, s.trees.visible / 1000,
+                        s.trees.occluded / 1000);
         ImGui::End();
     }
 
