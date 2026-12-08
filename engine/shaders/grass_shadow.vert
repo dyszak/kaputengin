@@ -13,5 +13,8 @@ void main() {
     vec3 n, fn;
     float h, side;
     vec3 pos = grassVertex(b, frame.time.x, n, fn, h, side);
+    // Dalej cien maleje razem ze zdzblem (grassShadowReach) - bez ostrej granicy cieni na gruncie.
+    float reach = grassShadowReach(length(b.root.xyz - frame.cameraPos.xyz), pc.params.y);
+    pos = b.root.xyz + (pos - b.root.xyz) * reach;
     gl_Position = frame.shadowMatrices[int(pc.params.z)] * vec4(pos, 1.0);
 }

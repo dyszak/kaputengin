@@ -12,6 +12,7 @@ layout(push_constant) uniform Push {
     vec4 chunkOffset;
     vec4 tile;
     vec4 layers;
+    vec4 meadow; // x: wiatr (< 0 = trawa w scenie wylaczona)
 } pc;
 
 // Warstwy terenu (assets/textures/terrain/*.png) - mieszane wg wysokosci i nachylenia (splatting).
@@ -110,8 +111,16 @@ void main() {
     vec3 lit = toLinear(shade(c, n, vPos, roughness, 0.0));
     // Grunt pod trawa (pc.tile.w = zasieg trawy): w gestwinie ciemniej, dalej lekko (laka widziana z daleka) -
     // grass.frag zanika do tej samej wartosci (terrainGrassShade).
-    if (pc.tile.w > 0.0)
-        lit *= terrainGrassShade(terrainGrassMask(vTile, vHeight, slope), dist, pc.tile.w);
+    // Laka: latki, fale powiewow i czubki pod katem - takze poza zasiegiem zdzbel (dal nie jest pusta).
+    if (pc.meadow.x >= 0.0) {
+        float mask = terrainGrassMask(vTile, vHeight, slope);
+        if (mask > 0.0) {
+            float grazing = 1.0 - abs(dot(normalize(frame.cameraPos.xyz - vPos), n0));
+            vec3 m = meadowLook(vTile, frame.time.x, pc.meadow.x, grazing);
+            if (pc.tile.w > 0.0) m *= terrainGrassShade(1.0, dist, pc.tile.w);
+            lit *= mix(vec3(1.0), m, mask);
+        }
+    }
     if (water && vHeight < 0.0) {
         float depth = -vHeight;
         float fade = exp(-depth * 0.25) * (1.0 - exp(-depth * 3.0));

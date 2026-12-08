@@ -47,6 +47,25 @@ vec3 terrainGrassColor(sampler2D tex, bool hasTexture, vec2 tile) {
     return c;
 }
 
+// Laka (wspolne dla zdzbel i terenu, ktory w oddali "udaje" trawe - jak dalekie LOD w Ghost of Tsushima):
+// latki odcienia w skali kilku-kilkunastu m i powiewy wiatru przesuwane z wiatrem (jasniejsze fale).
+const vec2 kWindDir = vec2(0.8, 0.6);
+float meadowTone(vec2 tile) { return wnoise(tile, 24.0) * 0.65 + wnoise(tile, 9.0) * 0.35; }
+vec3 meadowTint(float tone) { return mix(vec3(0.88, 1.0, 0.9), vec3(1.14, 1.07, 0.8), tone); }
+// Powiew (0..1) w chwili t: duze, wolne fale (bez szybkiego migotania przy silnym wietrze).
+float meadowGust(vec2 tile, float t) {
+    float g = wnoise(tile - kWindDir * (t * 3.5), 24.0) * 0.75 + wnoise(tile - kWindDir * (t * 5.0), 9.0) * 0.25;
+    return smoothstep(0.25, 0.85, g);
+}
+// Mnoznik koloru laki widzianej z daleka: odcien latki, powiew (pochylone zdzbla pokazuja jasniejsza strone),
+// pod katem patrzenia widac czubki (jasniej i cieplej). grazing = 1 - |dot(widok, normalna gruntu)|.
+vec3 meadowLook(vec2 tile, float t, float wind, float grazing) {
+    vec3 m = meadowTint(meadowTone(tile));
+    m *= 1.0 + 0.2 * wind * meadowGust(tile, t);
+    m *= mix(vec3(1.0), vec3(1.14, 1.12, 0.9), pow(grazing, 3.0) * 0.6);
+    return m;
+}
+
 // Przyciemnienie gruntu pod trawa (mask = terrainGrassMask): blisko gestwina (0.5), daleko lekko (0.8).
 float terrainGrassShade(float mask, float dist, float grassDistance) {
     return mix(1.0, mix(0.5, 0.8, smoothstep(grassDistance * 0.3, grassDistance * 0.95, dist)), mask);

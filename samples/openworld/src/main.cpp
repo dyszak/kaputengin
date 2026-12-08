@@ -115,7 +115,8 @@ public:
         ImGui::Text("Predkosc: %.0f m/s", m_camera.speed);
         ImGui::Text("Chunki: %zu/%zu (rysowane %zu)", s.streaming.residentChunks, s.streaming.desiredChunks,
                     s.terrain.drawnChunks);
-        ImGui::Text("Party: %zu/%zu", s.meshes.drawnParts, s.meshes.parts);
+        ImGui::Text("Party: %zu/%zu (odrzucone z odleglosci: %zu)", s.meshes.drawnParts, s.meshes.parts,
+                    s.meshes.distanceCulled);
         if (s.terrain.grassTiles > 0)
             ImGui::Text("Trawa: %zu kafelkow, do %zu tys. zdzbel", s.terrain.grassTiles, s.terrain.grassBlades / 1000);
         ImGui::End();

@@ -404,7 +404,7 @@ void MeshRenderer::draw(VkCommandBuffer cmd, const GpuMesh& mesh, const glm::mat
 }
 
 void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const world::WorldPos& floatingOrigin,
-                           entt::entity selected, bool wireframe) {
+                           entt::entity selected, bool wireframe, const ObjectCulling& culling) {
     if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA - nowe pipeline'y (takze materialow)
         destroyPipelines();
         createPipelines();
@@ -442,6 +442,11 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
             const auto it = m_materials.find(part.material.value());
             if (it != m_materials.end() && it->second.pipeline && it->second.sets[frameIndex])
                 material = &it->second;
+        }
+        // Za daleko albo za maly na ekranie: ani w kadrze, ani w cieniach (zaznaczony zawsze widoczny).
+        if (handle != selected && !visibleAtDistance(culling, mn, mx, part.drawDistance)) {
+            ++m_stats.distanceCulled;
+            continue;
         }
         // Cien rzucaja tez Party poza kamera; przezroczyste nie.
         if (!(material && material->transparent)) m_casters.push_back({&mesh, model, mn, mx});

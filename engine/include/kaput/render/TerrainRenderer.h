@@ -28,6 +28,7 @@ struct GrassParams {
     float density = 45.0f;  // zdzbel na m^2 blisko kamery
     float height = 0.5f;    // srednia wysokosc zdzbla (m)
     float wind = 0.4f;      // sila wiatru 0..1
+    bool shadows = false;   // zdzbla rzucaja cienie (GraphicsSettings::grassShadows)
 };
 
 // Trzyma bufory chunkow terenu na GPU i rysuje je z frustum cullingiem. Kolor: warstwy tekstur
@@ -52,7 +53,7 @@ public:
 
     // Glowny przebieg. water = pod poziomem 0 jest woda (dno rysowane jako piasek).
     void render(const FrameContext& frame, const Frustum& frustum, const world::WorldPos& floatingOrigin,
-                bool wireframe, bool water);
+                bool wireframe, bool water, float meadowWind = -1.0f); // meadowWind < 0: bez wygladu laki
     // Trawa (GPU-driven), krok 1 - poza przebiegiem renderowania (przed cieniami): kafelki 16 m wokol kamery,
     // compute grass_cull wybiera widoczne zdzbla do bufora i liczy instancje dla rysowania posredniego.
     // Po Renderer::setFrameUniforms (compute czyta macierz kamery z danych klatki). benders = AABB obiektow

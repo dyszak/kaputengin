@@ -154,6 +154,7 @@ function Connection:off() end
 ---@field shape Shape Part
 ---@field anchored boolean Part
 ---@field collide boolean Part
+---@field drawDistance number Part, m (0 = bez limitu)
 ---@field velocity vec3 Part, m/s
 ---@field angularVelocity vec3 Part, rad/s
 ---@field mass number Part, kg (tylko odczyt)

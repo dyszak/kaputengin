@@ -635,6 +635,7 @@ int getField(lua_State* L, Entity e, std::string_view key) {
     else if (key == "shape") lua_pushstring(L, shapeName(requirePart(L, e, key).shape).c_str());
     else if (key == "anchored") lua_pushboolean(L, requirePart(L, e, key).anchored);
     else if (key == "collide") lua_pushboolean(L, requirePart(L, e, key).canCollide);
+    else if (key == "drawDistance") lua_pushnumber(L, requirePart(L, e, key).drawDistance);
     else if (key == "velocity") { requirePart(L, e, key); pushVec3(L, physics ? physics->linearVelocity(e.id()) : glm::dvec3(0.0)); }
     else if (key == "angularVelocity") { requirePart(L, e, key); pushVec3(L, physics ? physics->angularVelocity(e.id()) : glm::dvec3(0.0)); }
     else if (key == "mass") { requirePart(L, e, key); lua_pushnumber(L, physics ? physics->mass(e.id()) : 0.0); }
@@ -694,6 +695,8 @@ bool setField(lua_State* L, Entity e, std::string_view key, int idx) {
         requirePart(L, e, key).anchored = lua_toboolean(L, idx);
     } else if (key == "collide") {
         requirePart(L, e, key).canCollide = lua_toboolean(L, idx);
+    } else if (key == "drawDistance") {
+        requirePart(L, e, key).drawDistance = std::max(0.0f, static_cast<float>(luaL_checknumber(L, idx)));
     } else if (key == "velocity") {
         requirePart(L, e, key);
         if (physics) physics->setLinearVelocity(e.id(), checkVec3(L, idx));

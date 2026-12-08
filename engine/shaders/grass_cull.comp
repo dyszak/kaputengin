@@ -15,7 +15,9 @@
 // i rozchylaja trawe; pod Partem stojacym na ziemi trawy nie ma.
 //
 // Gesta siatka zdzbel w kafelku: params.w w wierszu; krok 1, 2 lub 4 (dalekie kafelki). "Ranga" zdzbla:
-// co 4. w obu osiach rosnie do pelnego zasiegu, co 2. do 55%, reszta do 30% - znika plynnie (maleje).
+// co 4. w obu osiach rosnie do pelnego zasiegu, co 2. znika miedzy 40 a 62% zasiegu, reszta miedzy 18 a 36%
+// (kazde zdzblo w innej, losowej odleglosci i plynnie malejac) - gestosc spada stopniowo, bez pierscieni.
+// Ocalale zdzbla sa szersze o tyle, o ile ubylo sasiadow (pokrycie laki prawie stale).
 
 layout(local_size_x = 64) in;
 
@@ -166,9 +168,10 @@ void main() {
     if (groundY < 0.5) return;
     vec3 root = t.offset.xyz + vec3(inTile.x, groundY, inTile.y);
 
-    float maxDist = pc.params.x * (rank == 2 ? 1.0 : (rank == 1 ? 0.55 : 0.3));
+    float vanish = rnd01(seed ^ 0x51ed27u);
+    float maxDist = pc.params.x * (rank == 2 ? 1.0 : (rank == 1 ? mix(0.4, 0.62, vanish) : mix(0.18, 0.36, vanish)));
     float dist = length(root - pc.camera.xyz);
-    float grow = 1.0 - smoothstep(maxDist * 0.7, maxDist, dist);
+    float grow = 1.0 - smoothstep(maxDist * 0.75, maxDist, dist);
     if (grow <= 0.02) return;
 
     float mask = terrainGrassMask(tile, groundY, 1.0 - groundN.y);
@@ -178,7 +181,7 @@ void main() {
     // Parametry kepy: wysokosc, wspolny kierunek, odcien; zdzbla wyzsze blizej srodka kepy.
     float clumpHeight = mix(0.65, 1.35, rnd01(clumpId ^ 0x1234u));
     float clumpAngle = rnd01(clumpId ^ 0x5678u) * 6.2831853;
-    float clumpTone = rnd01(clumpId ^ 0x9abcu);
+    float clumpTone = mix(rnd01(clumpId ^ 0x9abcu), meadowTone(tile), 0.6); // latki jak na terenie w oddali
     float r = rnd(seed);
     float height = pc.params.y * clumpHeight * mix(0.7, 1.25, r) * mix(1.0, 0.85, smoothstep(0.2, 1.0, clumpDist)) * grow *
                    mix(0.5, 1.0, smoothstep(0.0, 0.4, mask - pick));
@@ -221,8 +224,10 @@ void main() {
     }
 
     if (height < 0.02 || !visible(root, height * 1.2)) return;
-    // Dalekie zdzbla grubsze (rzadsze, a pokrywaja tyle samo).
-    float width = mix(0.045, 0.08, rnd(seed)) * mix(1.0, 3.2, smoothstep(0.0, pc.params.x, dist));
+    // Dalekie zdzbla szersze o tyle, o ile ubylo sasiadow z nizszych rang (ulamek pozostalych zdzbel f).
+    float x = dist / pc.params.x;
+    float f = 0.0625 + 0.1875 * (1.0 - smoothstep(0.4, 0.62, x)) + 0.75 * (1.0 - smoothstep(0.18, 0.36, x));
+    float width = mix(0.045, 0.08, rnd(seed)) * min(pow(1.0 / f, 0.55), 3.4);
 
     uint lod = dist < pc.lodDistances.x ? 0u : (dist < pc.lodDistances.y ? 1u : 2u);
     Draws d = Draws(pc.drawsAddr);

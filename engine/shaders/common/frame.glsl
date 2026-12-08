@@ -365,7 +365,8 @@ vec3 kaputPointLights(vec3 renderPos, vec3 n, vec3 v, vec3 base, float r, float 
 
 // Oswietlenie PBR (GGX): slonce z cieniem + lampy (punktowe/reflektory) + swiatlo otoczenia z nieba + odbicie nieba.
 // albedo w kolorach jak na ekranie (gamma), wynik tez (moze byc > 1 - HDR) - gotowy do applyFog.
-vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float metallic) {
+// sunVisibility: cien slonca (0..1) policzony przez wolajacego (shade() - z mapy cieni i chmur).
+vec3 shadeShadowed(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float metallic, float sunVisibility) {
     vec3 n = normalize(normal);
     vec3 v = normalize(frame.cameraPos.xyz - renderPos);
     vec3 l = normalize(frame.sunDir.xyz);
@@ -377,7 +378,7 @@ vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float meta
     vec3 f0 = mix(vec3(0.04), base, m);
 
     float ambient = pow(clamp(frame.sunDir.w, 0.0, 1.0), 2.2);
-    float shadow = ndl > 0.0 ? shadowFactor(renderPos, n) : 0.0;
+    float shadow = ndl > 0.0 ? sunVisibility : 0.0;
     vec3 sunLight = toLinear(sunColor()) * (1.0 - ambient) * shadow;
 
     vec3 sky = toLinear(frame.skyFog.rgb);
@@ -405,6 +406,10 @@ vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float meta
     vec3 color = kdEnv * base * ambientLight + kaputBrdf(n, v, l, base, r, m, f0) * sunLight + envSpec +
                  kaputPointLights(renderPos, n, v, base, r, m, f0);
     return toGamma(color);
+}
+vec3 shade(vec3 albedo, vec3 normal, vec3 renderPos, float roughness, float metallic) {
+    float sunVisibility = dot(normal, frame.sunDir.xyz) > 0.0 ? shadowFactor(renderPos, normalize(normal)) : 0.0;
+    return shadeShadowed(albedo, normal, renderPos, roughness, metallic, sunVisibility);
 }
 
 // Proste oswietlenie (bez cieni i odbic) - zostawione dla zgodnosci starych shaderow.

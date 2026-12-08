@@ -2,6 +2,7 @@
 
 #include "kaput/core/JobSystem.h"
 #include "kaput/geometry/Primitives.h"
+#include "kaput/math/DistanceCulling.h"
 #include "kaput/math/Frustum.h"
 #include "kaput/render/Renderer.h"
 #include "kaput/render/TextureCache.h"
@@ -20,6 +21,7 @@ namespace kaput {
 struct MeshRenderStats {
     std::size_t parts = 0;
     std::size_t drawnParts = 0;
+    std::size_t distanceCulled = 0;  // za daleko (drawDistance) albo za male na ekranie (minObjectSize)
     std::size_t materials = 0;       // materialy z gotowym shaderem
     std::size_t compilingMaterials = 0;
     std::size_t blockedMaterials = 0; // wylaczone po utracie GPU (docs/SHADERS.md)
@@ -44,7 +46,7 @@ public:
     // Klatka: prepare (materialy, lista rysowania, parametry - przed przebiegami), potem w przebiegach:
     // renderShadow (dla kazdej kaskady), renderOpaque, [niebo, woda], renderTransparent (+ obrys zaznaczenia).
     void prepare(scene::Scene& scene, const Frustum& frustum, const world::WorldPos& floatingOrigin,
-                 entt::entity selected, bool wireframe);
+                 entt::entity selected, bool wireframe, const ObjectCulling& culling = {});
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum);
     void renderOpaque(VkCommandBuffer cmd);
     void renderTransparent(VkCommandBuffer cmd);

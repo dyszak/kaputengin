@@ -68,6 +68,7 @@ JSON z wcięciami (czytelny w `git diff`). Zapis i odczyt: `scene::SceneSerializ
 | `part.color` | vec3 | kolor RGB 0–1 |
 | `part.anchored` | bool | zakotwiczony (domyślnie `true`); `false` = fizyka w trybie Graj ([PHYSICS.md](PHYSICS.md)) |
 | `part.canCollide` | bool | czy zderza się z innymi (domyślnie `true`) |
+| `part.drawDistance` | float | odległość rysowania w m (zapisywana, gdy > 0; brak = bez limitu) |
 | `part.material` | uint64 | UUID obiektu klasy Material; brak / `0` = zwykłe oświetlenie ([SHADERS.md](SHADERS.md)) |
 | `part.materialParams` | obiekt | wartości parametrów materiału tylko dla tego Partu: nazwa → `[x, y, z, w]` (zapisywane gdy niepuste) |
 | `attrs` | obiekt | własne dane obiektu (Lua `obj.attrs`, Właściwości → Atrybuty): liczba, bool, tekst, `{"vec3": [x,y,z]}`, `{"color": [r,g,b]}`; zapisywane tylko gdy niepuste |

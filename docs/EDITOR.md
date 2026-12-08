@@ -57,7 +57,8 @@ narzędzie, przyciąganie, cofanie, ścieżka pliku.
 - W trakcie gry można zaznaczać i nawet przesuwać obiekty (gizmo „rzuca” zakotwiczonymi Partami, które popychają
   inne), ale wszystko wraca do stanu sprzed gry po **Stop** (pomarańczowa ramka przypomina o tym); wraca też
   kamera edytora. Zapis sceny i cofanie są w trakcie gry wyłączone.
-- We Właściwościach sekcja **Fizyka**: zakotwiczenie, kolizja, a w trakcie gry – prędkość obiektu.
+- We Właściwościach sekcja **Fizyka**: zakotwiczenie, kolizja, **DrawDistance** (odległość rysowania Partu w m;
+  0 = bez limitu), a w trakcie gry – prędkość obiektu.
 - Eksplorator → **Physics**: grawitacja i wysokość usuwania spadłych obiektów; **Player**: prędkość chodzenia
   i skoku, wymiary postaci, nachylenie. Zapisywane w scenie; zmiany w trakcie gry działają od razu.
 - Sekcja **Atrybuty** we Właściwościach: własne pola obiektu (liczba, tak/nie, tekst, vec3, kolor), w Lua
@@ -118,7 +119,9 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   **Wygładzanie czasowe (TAA)**, **Cienie otoczenia (SSAO)**, **Oświetlenie z otoczenia (IBL)** (światło i odbicia
   z nieba z chmurami), **Chmury** (płaskie / niska / wysoka / epicka) i
   **Trawa** (wyłączona / 45 m / 70 m / 110 m – zasięg i gęstość; na Niskiej bez trawy), **Cienie trawy** (źdźbła
-  rzucają cień; od Wysokiej) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
+  rzucają cień; od Wysokiej), **Odrzucanie małych obiektów** (distance culling: Party mniejsze na ekranie niż próg
+  nie są rysowane; wyłączone / minimalne / słabe / średnie / mocne) (wtedy jakość = Własna). Zmiana od razu; to
+  ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł i Partów odrzuconych z odległości.
 
 ## Materiały (własne shadery)
 

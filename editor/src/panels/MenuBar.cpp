@@ -177,6 +177,18 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             ImGui::MenuItem("Cienie trawy", nullptr, &custom.grassShadows);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Źdźbła rzucają cień (na siebie i teren) w bliskich kaskadach cieni.");
+            if (ImGui::BeginMenu("Odrzucanie małych obiektów")) {
+                const std::pair<float, const char*> levels[] = {
+                    {0.0f, "Wyłączone"}, {0.0015f, "Minimalne"}, {0.0025f, "Słabe"}, {0.004f, "Średnie"},
+                    {0.006f, "Mocne (najszybsze)"}};
+                for (const auto& [size, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.minObjectSize == size)) custom.minObjectSize = size;
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Distance culling: Party, które z daleka są na ekranie mniejsze niż próg, nie są\n"
+                                  "rysowane ani nie rzucają cienia. Odległość dla pojedynczego Partu: Właściwości →\n"
+                                  "DrawDistance.");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

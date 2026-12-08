@@ -50,6 +50,9 @@ struct PartComponent {
     // niezakotwiczony spada i zderza sie z innymi. W edytorze domyslnie true, w Instance.new - false.
     bool anchored = true;
     bool canCollide = true;
+    // Odleglosc rysowania (m): dalej od kamery Part (i jego cien) nie jest rysowany; 0 = bez limitu
+    // (male obiekty i tak znikaja, gdy sa mniejsze niz GraphicsSettings::minObjectSize ekranu).
+    float drawDistance = 0.0f;
     // Material (obiekt z MaterialComponent) - wlasny shader; 0 = domyslny wyglad. Zob. docs/SHADERS.md.
     UUID material{0};
     // Wartosci parametrow materialu tylko dla tego Partu (pierwszenstwo przed wartosciami materialu).

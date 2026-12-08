@@ -173,7 +173,8 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
         ImGui::Text("Prędkość: %.0f m/s", ctx.camera.speed);
         ImGui::Text("Chunki: %zu/%zu (rysowane %zu)", s.streaming.residentChunks, s.streaming.desiredChunks,
                     s.terrain.drawnChunks);
-        ImGui::Text("Party: %zu/%zu", s.meshes.drawnParts, s.meshes.parts);
+        ImGui::Text("Party: %zu/%zu (odrzucone z odległości: %zu)", s.meshes.drawnParts, s.meshes.parts,
+                    s.meshes.distanceCulled);
         ImGui::Text("Światła: %u", s.lights);
         if (ctx.physics) {
             const auto& ps = ctx.physics->stats();

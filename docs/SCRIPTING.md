@@ -106,6 +106,7 @@ Obiekt to uchwyt do encji sceny. Po `:destroy()` pola `alive` i `id` dalej dzia�
 | `shape` | string | tak | `"block"`, `"sphere"`, `"cylinder"`, `"wedge"`, `"plane"` |
 | `anchored` | boolean | tak | zakotwiczony = stoi; `false` = fizyka |
 | `collide` | boolean | tak | czy zderza się z innymi i z graczem |
+| `drawDistance` | number | tak | odległość rysowania w m (dalej Part i jego cień znikają); `0` = bez limitu |
 | `velocity` | vec3 | tak | prędkość liniowa (m/s) |
 | `angularVelocity` | vec3 | tak | prędkość obrotowa (rad/s, wokół osi wektora) |
 | `mass` | number | – | masa w kg (0 dla zakotwiczonych i przed pierwszą klatką fizyki) |

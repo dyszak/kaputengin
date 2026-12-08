@@ -29,6 +29,7 @@ struct TerrainPush {
     glm::vec4 chunkOffset; // w = kaskada (cienie)
     glm::vec4 tile;        // xy = naroznik chunka w swiecie modulo kTilePeriod, z = woda
     glm::vec4 layers;      // 1 = tekstura warstwy wczytana
+    glm::vec4 meadow;      // x = wiatr laki (< 0 = bez), terrain.frag
 };
 static_assert(sizeof(TerrainPush) <= 128);
 
@@ -56,6 +57,7 @@ struct GrassDrawPush {
     std::uint32_t base = 0;
     std::uint32_t verts = 0;
     glm::vec4 params; // x: wiatr, y: zasieg, z: kaskada cieni
+    glm::vec4 lod;    // xy: przejscie do nizszego poziomu (m), z: cienie trawy wlaczone
 };
 static_assert(sizeof(GrassDrawPush) <= sizeof(TerrainPush));
 struct GpuBlade { // common/grass.glsl: Blade
@@ -66,6 +68,7 @@ static_assert(sizeof(GpuBlade) == 64);
 constexpr std::uint32_t kGrassCapacity = 131072; // zdzbel na poziom szczegolowosci
 constexpr std::uint32_t kGrassMaxTiles = 4096;
 constexpr std::array<std::uint32_t, 3> kGrassVerts{15, 9, 3}; // 3, 2, 1 segment
+const glm::vec2 kGrassLodDistances(18.0f, 40.0f);              // granice poziomow (m)
 
 void splitAddress(VkDeviceAddress a, std::uint32_t (&out)[2]) {
     out[0] = static_cast<std::uint32_t>(a & 0xffffffffu);
@@ -318,7 +321,7 @@ bool TerrainRenderer::chunkVisible(const Entry& e, const Frustum& frustum, const
 }
 
 void TerrainRenderer::render(const FrameContext& frame, const Frustum& frustum, const world::WorldPos& floatingOrigin,
-                             bool wireframe, bool water) {
+                             bool wireframe, bool water, float meadowWind) {
     if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA
         destroyPipelines();
         createPipelines();
@@ -360,7 +363,7 @@ void TerrainRenderer::render(const FrameContext& frame, const Frustum& frustum, 
             glm::vec4(static_cast<float>(std::fmod(e.origin.x, kTilePeriod)),
                       static_cast<float>(std::fmod(e.origin.z, kTilePeriod)), water ? 1.0f : 0.0f,
                       m_grassReady && !wireframe ? m_grassDistance : 0.0f),
-            layers};
+            layers, glm::vec4(wireframe ? -1.0f : meadowWind, 0.0f, 0.0f, 0.0f)};
         vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
         const VkDeviceSize zero = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &e.vertices.buffer, &zero);
@@ -412,7 +415,7 @@ void TerrainRenderer::prepareGrass(VkCommandBuffer cmd, const Frustum& frustum, 
                                             offset + glm::vec3(tile, h.y + params.height * 2.0f, tile)))
                     continue;
                 // Najgesciej rosnace zdzbla, ktore w ogole siegaja do tego kafelka (rangi w grass_cull.comp).
-                const int stride = nearDist < maxDist * 0.3 ? 1 : (nearDist < maxDist * 0.55 ? 2 : 4);
+                const int stride = nearDist < maxDist * 0.36 ? 1 : (nearDist < maxDist * 0.62 ? 2 : 4);
                 GrassTile& t = tiles[count++];
                 t.offset = glm::vec4(offset, static_cast<float>(spacing));
                 // Jak vTile w terrain.vert: fmod naroznika chunka + pozycja w chunku.
@@ -465,7 +468,7 @@ void TerrainRenderer::prepareGrass(VkCommandBuffer cmd, const Frustum& frustum, 
     splitAddress(m_renderer.bufferAddress(m_grassTiles[m_renderer.frameIndex()]), push.tiles);
     splitAddress(m_renderer.bufferAddress(m_grassBlades), push.blades);
     splitAddress(m_renderer.bufferAddress(m_grassDraws), push.draws);
-    push.lodDistances = glm::vec2(18.0f, 40.0f);
+    push.lodDistances = kGrassLodDistances;
     splitAddress(m_renderer.bufferAddress(m_grassBenders[m_renderer.frameIndex()]), push.benders);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_grassCull);
     const VkDescriptorSet frameSet = m_renderer.frameSet();
@@ -488,6 +491,9 @@ void TerrainRenderer::drawGrass(VkCommandBuffer cmd, std::uint32_t lods, const G
     for (std::uint32_t lod = 0; lod < lods; ++lod) {
         push.base = lod * kGrassCapacity;
         push.verts = kGrassVerts[lod];
+        // Geomorfing w ostatnich 35% poziomu (common/grass.glsl); ostatni poziom - bez przejscia.
+        const float end = lod < 2 ? kGrassLodDistances[static_cast<int>(lod)] : 1e9f;
+        push.lod = glm::vec4(end * 0.65f, end, params.shadows ? 1.0f : 0.0f, 0.0f);
         vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
         vkCmdDrawIndirect(cmd, m_grassDraws.buffer, lod * sizeof(VkDrawIndirectCommand), 1,
                           sizeof(VkDrawIndirectCommand));
@@ -516,7 +522,7 @@ void TerrainRenderer::renderGrassShadow(VkCommandBuffer cmd, std::uint32_t casca
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_grassShadowPipeline);
     const VkDescriptorSet set = m_renderer.frameSet();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
-    drawGrass(cmd, 2, params, static_cast<float>(cascade)); // dwa blizsze poziomy (do ~40 m)
+    drawGrass(cmd, 3, params, static_cast<float>(cascade));
 }
 
 void TerrainRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum,
@@ -528,7 +534,7 @@ void TerrainRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, c
     for (auto& [coord, e] : m_chunks) {
         if (!chunkVisible(e, casterFrustum, floatingOrigin)) continue;
         const TerrainPush push{glm::vec4(glm::vec3(e.origin - floatingOrigin), static_cast<float>(cascade)),
-                               glm::vec4(0.0f), glm::vec4(0.0f)};
+                               glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f)};
         vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
         const VkDeviceSize zero = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &e.vertices.buffer, &zero);

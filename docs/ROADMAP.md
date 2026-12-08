@@ -40,6 +40,8 @@
       krawędzi); presety: TAA od Średniej, SSAO od Wysokiej, MSAA tylko na Epickiej
 - [x] Trawa GPU-driven: compute wybiera źdźbła (maska łąki, zasięg wg rangi, kadr), rysowanie pośrednie w 3 LOD,
       wiatr, kolor z tekstury terenu; wysokość/wiatr w Terrain, zasięg/gęstość w Widok → Grafika
+- [x] Odrzucanie: frustum culling (teren, trawa, Party, światła, kaskady cieni) i distance culling Partów
+      (`drawDistance` per Part, próg wielkości na ekranie w presetach)
 - [x] Fizyka Jolt (double precision): `Anchored`/`CanCollide`, kolizje terenu per chunk, kontakty, prędkość,
       impulsy, raycast; postać gracza (WASD, skok, kamera z trzeciej osoby) w trybie Graj, tryb Uruchom bez postaci
 
@@ -56,8 +58,9 @@
    - [x] 1.3 **Trawa dalej** (wg „Procedural Grass in Ghost of Tsushima”) – źdźbła jako krzywe Béziera, kępy
      (Voronoi: wysokość, kierunek, odcień), wiatr z powiewami i kołysaniem, cieniowanie wzdłuż źdźbła (prześwit,
      żyłka, AO, mniej połysku w oddali), cienie trawy w bliskich kaskadach (od Wysokiej), uginanie i wycinanie
-     trawy przez Party i postać gracza, teren pod trawą przyciemniony bez granicy zasięgu. Dalej: kwiaty/odmiany
-     źdźbeł, kępy na plaży, składanie krótkich źdźbeł, trwałe ślady zgniecenia.
+     trawy przez Party i postać gracza, teren pod trawą przyciemniony bez granicy zasięgu; spokojny wiatr dla
+     wysokiej trawy, płynne LOD (geomorfing, stopniowe przerzedzanie), łąka w oddali na terenie (łaty, fale
+     powiewów). Dalej: kwiaty/odmiany źdźbeł, kępy na plaży, składanie krótkich źdźbeł, trwałe ślady zgniecenia.
    - [ ] 1.4 **Drzewa i krzewy** – proceduralne drzewa rozmieszczane na terenie (jak trawa: na GPU), LOD
      i impostory w oddali, wiatr w koronach, cienie.
    - [ ] 1.5 **Cienie lamp** – mapy cieni dla reflektorów i lamp punktowych (atlas, budżet wg odległości).

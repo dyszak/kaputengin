@@ -155,7 +155,10 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_renderer.setClearColor(lighting.skyColor);
 
     m_textures->update();
-    m_meshRenderer->prepare(scene, frustum, m_origin.origin(), options.selected, options.wireframe);
+    const ObjectCulling culling{.camera = glm::vec3(uniforms.cameraPos),
+                                .projScale = camera.projection(aspect)[1][1],
+                                .minScreenSize = m_renderer.graphics().minObjectSize};
+    m_meshRenderer->prepare(scene, frustum, m_origin.origin(), options.selected, options.wireframe, culling);
 
     VkCommandBuffer cmd = frame.cmd;
     // Trawa: wybor zdzbel na GPU (compute) - przed pierwszym przebiegiem renderowania.
@@ -163,7 +166,8 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const GrassParams grassParams{.distance = m_renderer.graphics().grassDistance,
                                   .density = m_renderer.graphics().grassDensity,
                                   .height = terrain.grassHeight,
-                                  .wind = terrain.wind};
+                                  .wind = terrain.wind,
+                                  .shadows = m_renderer.graphics().grassShadows};
     // Party przygniatajace trawe (najblizsze kamerze w zasiegu trawy).
     m_grassBenders.clear();
     if (grass)
@@ -171,7 +175,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                      TerrainRenderer::kMaxGrassBenders, m_grassBenders);
     m_terrainRenderer->prepareGrass(cmd, frustum, m_origin.origin(), camera.position,
                                     grass ? grassParams : GrassParams{.distance = 0.0f}, m_grassBenders);
-    const bool grassShadows = grass && m_renderer.graphics().grassShadows;
+    const bool grassShadows = grass && grassParams.shadows;
     if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
@@ -184,7 +188,8 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
 
     m_renderer.beginMainPass();
     const bool water = terrain.enabled && terrain.water;
-    m_terrainRenderer->render(frame, frustum, m_origin.origin(), options.wireframe, water);
+    m_terrainRenderer->render(frame, frustum, m_origin.origin(), options.wireframe, water,
+                              terrain.grass ? terrain.wind : -1.0f);
     if (grass) m_terrainRenderer->renderGrass(frame, grassParams);
     m_meshRenderer->renderOpaque(cmd);
     m_environment->renderSky(cmd, uniforms.invViewProj);

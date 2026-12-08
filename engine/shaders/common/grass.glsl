@@ -19,6 +19,8 @@ layout(push_constant) uniform Push {
     uint base;    // pierwszy element poziomu szczegolowosci
     uint verts;   // wierzcholkow na zdzblo
     vec4 params;  // x: wiatr 0..1, y: zasieg trawy (m), z: kaskada cieni (grass_shadow.vert)
+    vec4 lod;     // xy: odleglosc, na ktorej ksztalt przechodzi w nizszy poziom (od x do y; y = granica poziomu),
+                  // z: cienie trawy wlaczone (1/0)
 } pc;
 
 Blade grassBlade() { return Blades(pc.blades).blades[pc.base + uint(gl_InstanceIndex)]; }
@@ -28,12 +30,14 @@ vec3 grassGroundNormal(Blade b) {
     return vec3(xz.x, sqrt(max(1.0 - dot(xz, xz), 0.0)), xz.y);
 }
 
-// Kierunek i sila wiatru: szum przesuwany z wiatrem (powiewy - fale na lace) + staly podmuch.
-const vec2 kWindDir = vec2(0.8, 0.6);
-float grassWind(vec2 tile, float t) {
-    float gust = wnoise(tile - kWindDir * t * 5.0, 18.0) * 0.7 + wnoise(tile - kWindDir * t * 9.0, 6.0) * 0.3;
-    return pc.params.x * (0.2 + 0.8 * smoothstep(0.25, 0.85, gust));
+// Cienie trawy siegaja do ~2 kaskad (i zasiegu trawy); wygasaja plynnie - dalej cien przyblizony w grass.frag
+// (te same progi), wiec ich koniec nie tworzy pierscienia. 1 = pelny cien, 0 = brak.
+float grassShadowReach(float dist, float range) {
+    return 1.0 - smoothstep(0.4, 0.75, dist / max(min(frame.cascadeSplits.y, range), 1.0));
 }
+
+// Sila wiatru w miejscu zdzbla: staly podmuch + powiewy (terrain.glsl: meadowGust - te same fale co na terenie).
+float grassWind(vec2 tile, float t) { return pc.params.x * (0.35 + 0.65 * meadowGust(tile, t)); }
 
 vec3 bezier(vec3 p0, vec3 p1, vec3 p2, vec3 p3, float u) {
     float v = 1.0 - u;
@@ -42,6 +46,14 @@ vec3 bezier(vec3 p0, vec3 p1, vec3 p2, vec3 p3, float u) {
 vec3 bezierTangent(vec3 p0, vec3 p1, vec3 p2, vec3 p3, float u) {
     float v = 1.0 - u;
     return 3.0 * v * v * (p1 - p0) + 6.0 * v * u * (p2 - p1) + 3.0 * u * u * (p3 - p2);
+}
+
+// Punkt osi zdzbla dla polozenia s (0..1 wzdluz, wierzcholki gesciej ku czubkowi) i szerokosc w nim.
+void bladeAxis(vec3 p0, vec3 p1, vec3 p2, vec3 p3, float baseWidth, float s, out vec3 center, out float width,
+               out float h) {
+    h = 1.0 - pow(1.0 - s, 1.35);
+    center = bezier(p0, p1, p2, p3, h);
+    width = baseWidth * (1.0 - h * h * 0.8) * (s >= 1.0 ? 0.0 : 1.0); // zweza sie do zera na czubku
 }
 
 // Wierzcholek gl_VertexIndex zdzbla b w chwili t. Zdzblo: (segmenty - 1) czworokatow + trojkat na czubku;
@@ -56,11 +68,12 @@ vec3 grassVertex(Blade b, float t, out vec3 normal, out vec3 faceNormal, out flo
     float bend = b.shape.w;
     float pressed = b.look.w;
 
-    // Wiatr: kieruje zdzbla z wiatrem, pochyla i wygina mocniej, gdy wieje (fale jasnosci na lace).
+    // Wiatr: pochyla i wygina zdzbla z wiatrem, lekko je ku niemu obraca. Powiewy sa duze i wolne, wiec nawet
+    // wysoka trawa w silnym wietrze faluje, a nie trzesie sie.
     float wind = grassWind(b.ground.xy, t) * (1.0 - pressed);
-    facing = normalize(mix(facing, kWindDir, clamp(wind * 0.85, 0.0, 0.85)) + vec2(1e-4, 0.0));
-    tilt = clamp(tilt + wind * 0.45, 0.0, 0.95);
-    bend = bend + wind * 0.2;
+    facing = normalize(mix(facing, kWindDir, clamp(wind * 0.5, 0.0, 0.5)) + vec2(1e-4, 0.0));
+    tilt = clamp(tilt + wind * 0.3, 0.0, 0.85);
+    bend = bend + wind * 0.12;
 
     vec3 f3 = vec3(facing.x, 0.0, facing.y);
     vec3 across = vec3(-facing.y, 0.0, facing.x);
@@ -71,13 +84,15 @@ vec3 grassVertex(Blade b, float t, out vec3 normal, out vec3 faceNormal, out flo
     vec3 p1 = root + vec3(0.0, height * 0.33 * (1.0 - 0.5 * tilt), 0.0);
     vec3 p2 = mix(p0, p3, 0.66) + perp * (bend * height);
 
-    // Kolysanie: sinus z faza z losowej zdzbla i polozenia na zdzble (fala biegnie ku czubkowi).
-    float amp = height * (0.025 + 0.06 * wind);
-    float phase = hash * 6.2831853 + t * (1.7 + 1.5 * wind);
-    p2 += f3 * (sin(phase - 0.7) * amp * 0.6);
-    p3 += f3 * (sin(phase - 1.4) * amp) - vec3(0.0, abs(sin(phase - 1.4)) * amp * 0.3, 0.0);
+    // Kolysanie: sinus z faza z losowej zdzbla, fala biegnie ku czubkowi. Wyzsze zdzbla kolysza sie wolniej
+    // (jak wahadlo), a wychylenie jest ograniczone - bez drgan.
+    float amp = min(height, 0.6) * (0.03 + 0.05 * wind);
+    float freq = (1.3 + 1.0 * wind) * clamp(inversesqrt(max(height, 0.05) / 0.5), 0.55, 1.4);
+    float phase = hash * 6.2831853 + t * freq;
+    p2 += f3 * (sin(phase - 0.6) * amp * 0.6);
+    p3 += f3 * (sin(phase - 1.2) * amp);
 
-    // Wierzcholek: polozenie na krzywej (gesciej ku czubkowi, gdzie zdzblo sie wygina) i strona.
+    // Wierzcholek: poziom (0..segmenty) i strona.
     int segments = (int(pc.verts) - 3) / 6 + 1;
     int quadVerts = (segments - 1) * 6;
     int vi = gl_VertexIndex;
@@ -93,11 +108,26 @@ vec3 grassVertex(Blade b, float t, out vec3 normal, out vec3 faceNormal, out flo
         level = k == 2 ? float(segments) : float(segments - 1);
     }
     float s = level / float(segments);
-    h = 1.0 - pow(1.0 - s, 1.35);
-
-    vec3 center = bezier(p0, p1, p2, p3, h);
+    vec3 center;
+    float width;
+    bladeAxis(p0, p1, p2, p3, b.look.x, s, center, width, h);
     vec3 tangent = normalize(bezierTangent(p0, p1, p2, p3, max(h, 0.02)));
-    float width = b.look.x * (1.0 - h * h * 0.8) * (s >= 1.0 ? 0.0 : 1.0); // zweza sie ku czubkowi
+
+    // Przejscie do nizszego poziomu szczegolowosci bez skoku (geomorfing): przy granicy poziomu wierzcholki
+    // przesuwaja sie na lamana, ktora narysuje nastepny poziom (mniej segmentow) - zmiana poziomu jest niewidoczna.
+    float morph = segments > 1 ? smoothstep(pc.lod.x, pc.lod.y, length(root - frame.cameraPos.xyz)) : 0.0;
+    if (morph > 0.0) {
+        float lower = float(segments - 1);
+        float q = s * lower;
+        float i = min(floor(q), lower - 1.0);
+        vec3 ca, cb;
+        float wa, wb, ha, hb;
+        bladeAxis(p0, p1, p2, p3, b.look.x, i / lower, ca, wa, ha);
+        bladeAxis(p0, p1, p2, p3, b.look.x, (i + 1.0) / lower, cb, wb, hb);
+        float f = q - i;
+        center = mix(center, mix(ca, cb, f), morph);
+        width = mix(width, mix(wa, wb, f), morph);
+    }
     vec3 pos = center + across * ((side - 0.5) * width);
 
     faceNormal = normalize(cross(across, tangent));

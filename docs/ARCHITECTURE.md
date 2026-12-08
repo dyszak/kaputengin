@@ -66,7 +66,8 @@ Renderer::endFrame                    submit + present
   chunka). Przed cieniami compute sprawdza każde możliwe źdźbło gęstej siatki (`grassDensity` na m², losowe
   przesunięcie stałe w świecie): wysokość i normalna gruntu czytane wprost z bufora wierzchołków chunka przez
   **buffer device address** (te same trójkąty co siatka terenu), maska łąki jak warstwy terenu, zasięg wg „rangi”
-  (co 4. źdźbło do końca zasięgu, co 2. do 55%, reszta do 30% – znikające maleją płynnie), widoczność w kadrze;
+  (co 4. źdźbło do końca zasięgu, co 2. znika w losowej odległości 40–62%, reszta 18–36% – gęstość spada stopniowo,
+  bez pierścieni; ocalałe źdźbła poszerzają się o tyle, o ile ubyło sąsiadów), widoczność w kadrze;
   przechodzące trafiają do bufora źdźbeł w jednym z 3 poziomów (3/2/1 segment) z licznikiem w `VkDrawIndirectCommand`.
   W przebiegu sceny trzy `vkCmdDrawIndirect` (instancja = źdźbło).
   Wygląd wg „Procedural Grass in Ghost of Tsushima” (GDC 2022), wspólny kod w `shaders/common/grass.glsl`:
@@ -75,17 +76,26 @@ Renderer::endFrame                    submit + present
     normalne odchylone na boki (zaokrąglenie), źdźbło widziane z boku poszerzane w poprzek widoku;
   - **kępy** (`grass_cull.comp`): Voronoi z 9 przesuniętych punktów (komórka ~1,5 m) – wspólna wysokość, kierunek
     i odcień kępy, źdźbła lekko ściągane do środka i skierowane od niego (kępa „rozkłada się”);
-  - **wiatr** (`TerrainSettings::wind`): szum przesuwany z wiatrem (powiewy – fale na łące) kieruje, pochyla
-    i wygina źdźbła, do tego kołysanie sinusem z fazą z losowej źdźbła; to samo dla t i t − dt w wektorach ruchu;
+  - **wiatr** (`TerrainSettings::wind`): duże, wolne powiewy przesuwane z wiatrem (`meadowGust` – fale na łące)
+    pochylają i wyginają źdźbła, do tego kołysanie sinusem z fazą z losowej źdźbła, wolniejsze dla wyższych
+    i o ograniczonym wychyleniu (wysoka trawa w silnym wietrze faluje, nie drga); to samo dla t i t − dt
+    w wektorach ruchu;
+  - **poziomy szczegółowości bez skoków**: 3/2/1 segment (granice 18 i 40 m), w ostatnich 35% poziomu
+    wierzchołki przechodzą na łamaną następnego poziomu (geomorfing w `grassVertex`);
   - **cieniowanie** (`grass.frag`): ciemna nasada → jasny, cieplejszy czubek, żyłka wzdłuż środka (połysk),
     przesłanianie u nasady, prześwit pod słońce rosnący ku czubkowi; w oddali normalne idą ku normalnej gruntu,
     a połysk maleje (bez migotania); teren pod trawą przyciemniony (`terrainGrassShade`, ten sam cel zanikania),
     więc koniec zasięgu nie tworzy granicy;
+  - **łąka w oddali** (`meadowLook` w `common/terrain.glsl`, jak dalekie LOD w Ghost): teren z maską trawy dostaje
+    łaty odcienia (`meadowTone` – te same, co kępy źdźbeł), jaśniejsze fale powiewów i cieplejsze czubki pod
+    kątem patrzenia – także poza zasięgiem źdźbeł i na presecie bez trawy (wyłącza je tylko Terrain → Trawa);
   - **uginanie przez Party** (także postać gracza w trybie Graj – jest złożona z Partów): `SceneRenderer` przekazuje do 64 najbliższych prostopadłościanów Partów
     (`MeshRenderer::nearbyBounds`); pod Partem leżącym na ziemi źdźbeł nie ma (obrys z zaokrąglonymi rogami),
     pod wyższym są przycięte, w pasie 0,6 m – rozchylone na zewnątrz i pochylone (bez wiatru);
   - **cienie trawy** (`GraphicsSettings::grassShadows`, od Wysokiej): `renderGrassShadow` rysuje 2 bliższe LOD
     do kaskad 0–1 (`grass_shadow.vert`, ten sam kształt co w przebiegu sceny) – łąka cieniuje samą siebie.
+    Z odległością cień maleje razem ze źdźbłem (`grassShadowReach`), a `grass.frag` przechodzi na cień
+    przybliżony wysokością na źdźble (nasada w cieniu) – ten sam, którego używa preset bez cieni trawy.
   Bufory: `Renderer::createDeviceBuffer`, adresy przez `Renderer::bufferAddress` (urządzenie ma włączone
   `bufferDeviceAddress`). Dalej: składanie krótkich źdźbeł w dwa, kwiaty i odmiany, kępy na plaży, ślady
   zgniecionej trawy zostające po przejściu (bufor w czasie).
@@ -158,6 +168,13 @@ Renderery wysokiego poziomu:
 |---|---|
 | `TerrainRenderer` | bufory chunków, frustum culling, teren z warstwami tekstur (splatting), teren do mapy cieni, trawa (GPU-driven, niżej) |
 | `MeshRenderer` | jedna siatka na prymityw (współdzielona), materiały (kompilacja w tle, pipeline'y, UBO parametrów); klatka: `prepare` → `renderShadow` → `renderOpaque` → `renderTransparent` (+ obrys zaznaczenia) |
+
+**Odrzucanie (culling).** Frustum culling (`math/Frustum`): chunki terenu, kafelki i źdźbła trawy, Party, światła;
+w cieniach – osobny frustum każdej kaskady (`ShadowCascades::casterFrustum`). Distance culling
+(`math/DistanceCulling.h`, `MeshRenderer::prepare`): Part dalej niż jego `PartComponent::drawDistance` (0 = bez
+limitu) albo na ekranie mniejszy niż `GraphicsSettings::minObjectSize` (średnica / wysokość ekranu; presety 0,6%
+→ 0,15%) nie jest rysowany ani nie rzuca cienia i nie ugina trawy; zaznaczony w edytorze – zawsze widoczny.
+Teren ma własny zasięg (`viewDistance` w chunkach), trawa – `grassDistance`.
 | `EnvironmentRenderer` | niebo (trójkąt na cały ekran na głębokości 0) i woda morska: pierścienie LOD (clipmapa, instancje) przypięte do siatki świata z płynnym przejściem między poziomami (nic nie przeskakuje przy ruchu kamery), 32 fale Gerstnera (`shaders/common/ocean.glsl`) – duże w wierzchołkach, wszystkie w pikselu (normalne, jakobian → białe grzywy, drobne fale przechodzą w szorstkość), stan morza `waterWaves`, refrakcja i pochłanianie światła wg głębokości (kopia sceny), piana przy brzegu i na grzbietach, odbicia SSR + niebo, odblaski słońca i lamp |
 | `TextureCache` | obrazy z plików (wspólne dla materiałów i terenu), wczytywanie w tle, hot reload |
 | `SceneRenderer` | spina wszystko: kaskady cieni, światła (klastry), przebiegi, teren + Party + niebo + woda, parametry postprocessu, floating origin; tego używają gra i edytor |

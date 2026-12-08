@@ -515,6 +515,17 @@ void entityProperties(EditorContext& ctx, Entity e) {
         if (ImGui::Checkbox("##cancollide", &part.canCollide)) ctx.dirty = true;
         trackEdit(ctx);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zderza się z innymi obiektami i graczem.");
+        row("DrawDistance");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::DragFloat("##drawdistance", &part.drawDistance, 1.0f, 0.0f, 100000.0f,
+                             part.drawDistance > 0.0f ? "%.0f m" : "bez limitu")) {
+            part.drawDistance = std::max(0.0f, part.drawDistance);
+            ctx.dirty = true;
+        }
+        trackEdit(ctx);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Odległość rysowania: dalej od kamery Part i jego cień nie są rysowane (0 = bez limitu).\n"
+                              "Drobne obiekty i tak znikają, gdy są na ekranie mniejsze niż próg z Widok → Grafika.");
         if (ctx.physics) {
             const glm::dvec3 v = ctx.physics->linearVelocity(e.id());
             row("Prędkość");

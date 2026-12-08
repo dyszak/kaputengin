@@ -3,6 +3,7 @@
 #include <kaput/core/JobSystem.h>
 #include <kaput/core/Log.h>
 #include <kaput/geometry/Primitives.h>
+#include <kaput/math/DistanceCulling.h>
 #include <kaput/math/Frustum.h>
 #include <kaput/math/LightClusters.h>
 #include <kaput/render/GraphicsSettings.h>
@@ -138,6 +139,22 @@ void frustum() {
     CHECK(!r.intersectsAabb({50.0f, -1.0f, -11.0f}, {52.0f, 1.0f, -9.0f})); // poza bokiem
 }
 
+void distanceCulling() {
+    // Fov 60 stopni: projScale = 1 / tan(30) ~ 1.73. Kostka 1 m (promien ~0.87 m).
+    ObjectCulling c{.camera = glm::vec3(0.0f), .projScale = 1.0f / std::tan(glm::radians(30.0f)), .minScreenSize = 0.004f};
+    const glm::vec3 half(0.5f);
+    auto at = [&](float z, float drawDistance) { return visibleAtDistance(c, glm::vec3(0, 0, z) - half, glm::vec3(0, 0, z) + half, drawDistance); };
+    CHECK(at(-10.0f, 0.0f));          // blisko
+    CHECK(at(-300.0f, 0.0f));         // ~0.5% ekranu - jeszcze widoczna
+    CHECK(!at(-500.0f, 0.0f));        // ~0.3% - za mala
+    CHECK(!at(-50.0f, 40.0f));        // dalej niz jej drawDistance
+    CHECK(at(-30.0f, 40.0f));
+    c.camera = glm::vec3(0.0f, 0.0f, -10.0f);
+    CHECK(at(-10.0f, 0.1f));          // kamera w srodku obiektu - zawsze widoczny
+    c = ObjectCulling{};              // wylaczone
+    CHECK(at(-100000.0f, 0.0f));
+}
+
 void streaming() {
     JobSystem jobs(2);
     auto terrain = std::make_shared<TerrainGenerator>();
@@ -244,6 +261,7 @@ void sceneSerialization() {
     part.transform().position = {1.0e7 + 0.125, 12.5, -3.0};
     part.transform().rotation = glm::normalize(glm::dquat(0.9, 0.1, 0.3, 0.0));
     part.get<scene::PartComponent>().color = {1.0f, 0.5f, 0.25f};
+    part.get<scene::PartComponent>().drawDistance = 150.0f;
     s.createScript("Skrypt", "print('hej')\n", part);
 
     const std::string json = scene::SceneSerializer::toJson(s);
@@ -262,6 +280,7 @@ void sceneSerialization() {
         CHECK(p.parent().id() == folder.id());
         CHECK(p.transform().position == part.transform().position); // double bez strat
         CHECK(p.get<scene::PartComponent>().shape == geometry::PrimitiveShape::Sphere);
+        CHECK(p.get<scene::PartComponent>().drawDistance == 150.0f);
         CHECK(nearlyEqual(loaded.worldMatrix(p), s.worldMatrix(part), 1e-9));
         CHECK(p.children().size() == 1);
         if (p.children().size() == 1) {
@@ -521,6 +540,10 @@ void luaPhysics() {
     s.createScript("Pulapka", R"lua(
         local floor = self
         assert(floor.anchored == true and floor.collide == true)
+        assert(floor.drawDistance == 0)
+        floor.drawDistance = 500
+        assert(floor.drawDistance == 500)
+        floor.drawDistance = 0
         hits, ends, maxSpeed = 0, 0, 0
         floor:on("touch", function(other, contact)
             hits = hits + 1
@@ -1339,6 +1362,11 @@ void surfaceEffects() {
     CHECK(graphicsPreset(GraphicsQuality::Medium).renderScale < 1.0f && graphicsPreset(GraphicsQuality::High).renderScale == 1.0f);
     CHECK(!graphicsPreset(GraphicsQuality::Medium).ssao && graphicsPreset(GraphicsQuality::High).ssao);
     CHECK(!graphicsPreset(GraphicsQuality::Medium).grassShadows && graphicsPreset(GraphicsQuality::High).grassShadows);
+    // Odrzucanie malych obiektow: mocniejsze na nizszych presetach.
+    CHECK(graphicsPreset(GraphicsQuality::Low).minObjectSize > graphicsPreset(GraphicsQuality::Epic).minObjectSize);
+    GraphicsSettings hugeCull;
+    hugeCull.minObjectSize = 5.0f;
+    CHECK(sanitized(hugeCull).minObjectSize == 0.05f);
     GraphicsSettings manySamples;
     manySamples.ssaoSamples = 1000;
     CHECK(sanitized(manySamples).ssaoSamples == 16);
@@ -1355,7 +1383,8 @@ int main() {
     const std::vector<TestCase> tests = {
         {"chunkCoords", chunkCoords},       {"floatingOrigin", floatingOrigin},
         {"terrainDeterminism", terrainDeterminism}, {"chunkMesh", chunkMesh},
-        {"frustum", frustum},               {"streaming", streaming},
+        {"frustum", frustum},               {"distanceCulling", distanceCulling},
+        {"streaming", streaming},
         {"sceneHierarchy", sceneHierarchy}, {"sceneSerialization", sceneSerialization},
         {"picking", picking},               {"primitives", primitives},
         {"surfaceEffects", surfaceEffects}, {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},

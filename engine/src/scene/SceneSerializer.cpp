@@ -1,5 +1,6 @@
 #include "kaput/scene/SceneSerializer.h"
 
+#include <algorithm>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -102,6 +103,7 @@ void writeEntity(const Scene& scene, entt::entity handle, json& out) {
             {"anchored", part->anchored},
             {"canCollide", part->canCollide},
         };
+        if (part->drawDistance > 0.0f) e["part"]["drawDistance"] = part->drawDistance;
         if (part->material.valid()) e["part"]["material"] = part->material.value();
         if (!part->materialParams.empty()) e["part"]["materialParams"] = paramsToJson(part->materialParams);
     }
@@ -270,6 +272,7 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
                 part.color = vec3FromJson(p->value("color", json()), part.color);
                 part.anchored = p->value("anchored", true);
                 part.canCollide = p->value("canCollide", true);
+                part.drawDistance = std::max(0.0f, p->value("drawDistance", 0.0f));
                 part.material = UUID(p->value("material", std::uint64_t{0}));
                 part.materialParams = paramsFromJson(p->value("materialParams", json::object()));
                 entity.add<PartComponent>(part);
