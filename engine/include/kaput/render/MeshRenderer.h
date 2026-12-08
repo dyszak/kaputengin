@@ -52,6 +52,9 @@ public:
     // klatki. hasMoving() - czy jest co rysowac.
     void renderVelocity(VkCommandBuffer cmd);
     [[nodiscard]] bool hasMoving() const { return !m_moving.empty(); }
+    // AABB (przestrzen renderowania, pary min/max) nieprzezroczystych Partow najblizszych punktowi, w promieniu
+    // radius, najwyzej max - np. obiekty przygniatajace trawe. Po prepare.
+    void nearbyBounds(const glm::vec3& point, float radius, std::size_t max, std::vector<glm::vec4>& out) const;
 
     [[nodiscard]] const MeshRenderStats& stats() const { return m_stats; }
 

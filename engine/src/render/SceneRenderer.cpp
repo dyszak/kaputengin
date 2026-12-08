@@ -164,13 +164,20 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                   .density = m_renderer.graphics().grassDensity,
                                   .height = terrain.grassHeight,
                                   .wind = terrain.wind};
-    m_terrainRenderer->prepareGrass(cmd, uniforms.viewProj, frustum, m_origin.origin(), camera.position,
-                                    grass ? grassParams : GrassParams{.distance = 0.0f});
+    // Party przygniatajace trawe (najblizsze kamerze w zasiegu trawy).
+    m_grassBenders.clear();
+    if (grass)
+        m_meshRenderer->nearbyBounds(glm::vec3(uniforms.cameraPos), grassParams.distance,
+                                     TerrainRenderer::kMaxGrassBenders, m_grassBenders);
+    m_terrainRenderer->prepareGrass(cmd, frustum, m_origin.origin(), camera.position,
+                                    grass ? grassParams : GrassParams{.distance = 0.0f}, m_grassBenders);
+    const bool grassShadows = grass && m_renderer.graphics().grassShadows;
     if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
             m_terrainRenderer->renderShadow(cmd, c, cascades.casterFrustum[c], m_origin.origin());
             m_meshRenderer->renderShadow(cmd, c, cascades.casterFrustum[c]);
+            if (grassShadows && c < 2) m_terrainRenderer->renderGrassShadow(cmd, c, grassParams);
             m_renderer.endShadowPass();
         }
     }

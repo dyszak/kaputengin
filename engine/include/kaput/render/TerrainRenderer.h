@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -54,13 +55,17 @@ public:
                 bool wireframe, bool water);
     // Trawa (GPU-driven), krok 1 - poza przebiegiem renderowania (przed cieniami): kafelki 16 m wokol kamery,
     // compute grass_cull wybiera widoczne zdzbla do bufora i liczy instancje dla rysowania posredniego.
-    // viewProj = macierz kamery tej klatki (przestrzen renderowania).
-    void prepareGrass(VkCommandBuffer cmd, const glm::mat4& viewProj, const Frustum& frustum,
-                      const world::WorldPos& floatingOrigin, const world::WorldPos& camera, const GrassParams& params);
+    // Po Renderer::setFrameUniforms (compute czyta macierz kamery z danych klatki). benders = AABB obiektow
+    // przygniatajacych trawe (przestrzen renderowania, pary min/max, najwyzej kMaxGrassBenders).
+    void prepareGrass(VkCommandBuffer cmd, const Frustum& frustum, const world::WorldPos& floatingOrigin,
+                      const world::WorldPos& camera, const GrassParams& params, std::span<const glm::vec4> benders = {});
+    static constexpr std::size_t kMaxGrassBenders = 64;
     // Krok 2 - w przebiegu sceny (po render): trzy vkCmdDrawIndirect (poziomy szczegolowosci zdzbel).
     void renderGrass(const FrameContext& frame, const GrassParams& params);
     // Wektory ruchu trawy na wietrze (TAA, Renderer::setVelocityPass) - te same zdzbla co renderGrass.
     void renderGrassVelocity(VkCommandBuffer cmd, const GrassParams& params);
+    // Cienie trawy (Renderer::beginShadowPass(cascade), bliskie kaskady): zdzbla do ~40 m.
+    void renderGrassShadow(VkCommandBuffer cmd, std::uint32_t cascade, const GrassParams& params);
     // Przebieg cieni (Renderer::beginShadowPass(cascade)).
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum,
                       const world::WorldPos& floatingOrigin);
@@ -98,13 +103,18 @@ private:
     VkPipeline m_shadowPipeline = VK_NULL_HANDLE;
     VkPipeline m_grassPipeline = VK_NULL_HANDLE;
     VkPipeline m_grassVelocityPipeline = VK_NULL_HANDLE;
+    VkPipeline m_grassShadowPipeline = VK_NULL_HANDLE;
+    void drawGrass(VkCommandBuffer cmd, std::uint32_t lods, const GrassParams& params, float cascade);
     VkPipelineLayout m_grassCullLayout = VK_NULL_HANDLE;
     VkPipeline m_grassCull = VK_NULL_HANDLE;
     GpuBuffer m_grassBlades;   // zdzbla wybrane przez compute (3 poziomy po kGrassCapacity)
     GpuBuffer m_grassDraws;    // 3 x VkDrawIndirectCommand
     std::array<GpuBuffer, Renderer::kFramesInFlight> m_grassTiles{}; // lista kafelkow (CPU -> GPU)
     std::array<void*, Renderer::kFramesInFlight> m_grassTilesMapped{};
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_grassBenders{}; // obiekty przygniatajace trawe
+    std::array<void*, Renderer::kFramesInFlight> m_grassBendersMapped{};
     bool m_grassReady = false; // prepareGrass w tej klatce cos wyslal
+    float m_grassDistance = 0.0f; // zasieg trawy tej klatki (grunt pod trawa ciemniejszy)
     VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT; // z jakim MSAA zbudowano pipeline'y
     std::unordered_map<world::ChunkCoord, Entry, world::ChunkCoordHash> m_chunks;
     TerrainRenderStats m_stats;

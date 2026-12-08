@@ -117,7 +117,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   pełnej rozdzielczości z kolejnych klatek, Średnia ma 75%), mapa cieni, bloom, **Odbicia na wodzie (SSR)**,
   **Wygładzanie czasowe (TAA)**, **Cienie otoczenia (SSAO)**, **Oświetlenie z otoczenia (IBL)** (światło i odbicia
   z nieba z chmurami), **Chmury** (płaskie / niska / wysoka / epicka) i
-  **Trawa** (wyłączona / 45 m / 70 m / 110 m – zasięg i gęstość; na Niskiej bez trawy) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
+  **Trawa** (wyłączona / 45 m / 70 m / 110 m – zasięg i gęstość; na Niskiej bez trawy), **Cienie trawy** (źdźbła
+  rzucają cień; od Wysokiej) (wtedy jakość = Własna). Zmiana od razu; to ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł.
 
 ## Materiały (własne shadery)
 

@@ -3,11 +3,16 @@
 #include "common/frame.glsl"
 #include "common/terrain.glsl"
 
+// Cieniowanie zdzbla (wg Ghost of Tsushima): kolor zmienia sie wzdluz zdzbla (ciemna nasada, jasny czubek)
+// i lekko miedzy kepami (plamy na lace, nie szum pojedynczych zdzbel), polysk z zylka wzdluz srodka,
+// przyslanianie u nasady, przeswitywanie pod slonce. W oddali normalne ida ku normalnej gruntu, a polysk maleje
+// (inaczej polyskliwe, falujace zdzbla migocza).
+
 layout(location = 0) in vec3 vPos;
 layout(location = 1) in vec3 vNormal;
 layout(location = 2) in vec3 vGround;
 layout(location = 3) in vec2 vTile;
-layout(location = 4) in vec2 vBlade;
+layout(location = 4) in vec4 vBlade; // x: polozenie na zdzble 0..1, y: losowa, z: kepa 0..1, w: strona 0..1
 
 // Warstwy terenu jak w terrain.frag (kolor trawy = kolor ziemi pod zdzblem).
 layout(set = 1, binding = 0) uniform sampler2D texGrass;
@@ -22,36 +27,44 @@ layout(push_constant) uniform Push {
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    // Kolor ziemi pod zdzblem (ta sama tekstura i laty, co teren), u nasady ciemniej (przyslanianie
-    // w gestwinie), ku czubkowi jasniej i bardziej zolto.
     vec3 base = terrainGrassColor(texGrass, textureSize(texGrass, 0).x > 1 /* brak pliku = biala 1x1 */, vTile);
     float h = vBlade.x;
     float r = vBlade.y;
-    vec3 c = base * mix(0.8, 1.15, r);
-    // Czesc zdzbel suchsza (zolta) i ciemniejsza (niebiesko-zielona) - laka nie jest jednolita.
-    c *= mix(vec3(1.0), vec3(1.3, 1.15, 0.55), smoothstep(0.82, 1.0, fract(r * 13.7)) * 0.7);
-    c *= mix(vec3(1.0), vec3(0.8, 0.95, 0.9), smoothstep(0.75, 1.0, fract(r * 7.9)) * 0.6);
-    c = mix(c * 0.62, c * vec3(1.22, 1.18, 0.95), smoothstep(0.0, 1.0, h));
+    float tone = vBlade.z;
+    float side = vBlade.w;
 
-    // Normalna: zdzblo dwustronne; mieszana z normalna gruntu (miekkie, "lakowe" swiatlo).
+    // Kolor: odcien kepy (subtelny - "malowana" laka), wzdluz zdzbla od ciemnej nasady do jasnego, cieplejszego czubka.
+    vec3 c = base * mix(0.92, 1.08, r);
+    c *= mix(vec3(0.9, 1.0, 0.92), vec3(1.12, 1.06, 0.82), tone);
+    c = mix(c * 0.62, c * vec3(1.35, 1.3, 0.85), smoothstep(0.0, 1.0, h));
+    // Zylka wzdluz srodka (jasniejsza, bardziej polyskliwa) i ciemniejsze brzegi.
+    float across = abs(side - 0.5) * 2.0;
+    float vein = 1.0 - smoothstep(0.0, 0.25, across);
+    c *= mix(0.92, 1.06, vein);
+    // Przyslanianie: nasada w gestwinie dostaje mniej swiatla.
+    float ao = mix(0.4, 1.0, smoothstep(0.0, 0.75, h));
+
+    float dist = length(vPos - frame.cameraPos.xyz);
+    float far = smoothstep(8.0, 45.0, dist);
     vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
     vec3 v = normalize(frame.cameraPos.xyz - vPos);
     if (dot(n, v) < 0.0) n = -n;
-    n = normalize(mix(n, vGround, 0.45));
+    n = normalize(mix(n, vGround, mix(0.4, 0.75, far)));
+    float roughness = mix(mix(0.42, 0.3, vein), 0.85, far);
 
-    vec3 lit = toLinear(shade(c, n, vPos, 0.75, 0.0));
+    vec3 lit = toLinear(shade(c, n, vPos, roughness, 0.0)) * ao;
 
-    // Swiatlo przechodzace przez zdzblo (pod slonce swieci na zolto-zielono).
+    // Swiatlo przechodzace przez zdzblo: slabe u grubej nasady, mocne przy cienkim czubku; najsilniej pod slonce.
     vec3 l = normalize(frame.sunDir.xyz);
     float ambient = pow(clamp(frame.sunDir.w, 0.0, 1.0), 2.2);
     float back = pow(clamp(dot(-v, l), 0.0, 1.0), 3.0);
     float sun = (1.0 - ambient) * max(l.y, 0.0) * shadowFactor(vPos, vGround);
-    lit += toLinear(c * vec3(1.0, 1.1, 0.6)) * toLinear(sunColor()) * sun * (back * 0.9 + 0.15) * h;
+    float translucency = mix(0.15, 1.0, h * h);
+    lit += toLinear(c * vec3(1.05, 1.15, 0.55)) * toLinear(sunColor()) * sun * (back * 1.2 + 0.25) * translucency;
 
     // Daleko trawa przechodzi w kolor terenu pod nia - bez widocznej granicy zasiegu.
-    float dist = length(vPos - frame.cameraPos.xyz);
     float fade = smoothstep(pc.params.y * 0.45, pc.params.y * 0.95, dist);
-    if (fade > 0.0) lit = mix(lit, toLinear(shade(base, vGround, vPos, 0.9, 0.0)), fade);
+    if (fade > 0.0) lit = mix(lit, toLinear(shade(base, vGround, vPos, 0.9, 0.0)) * terrainGrassShade(1.0, dist, pc.params.y), fade);
 
     outColor = kaputOutput(applyFog(toGamma(lit), vPos), 1.0);
 }

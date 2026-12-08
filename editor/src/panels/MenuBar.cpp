@@ -174,6 +174,9 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Zasięg i gęstość źdźbeł trawy. Trawę w scenie włącza Terrain → Trawa.");
+            ImGui::MenuItem("Cienie trawy", nullptr, &custom.grassShadows);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Źdźbła rzucają cień (na siebie i teren) w bliskich kaskadach cieni.");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

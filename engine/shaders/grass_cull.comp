@@ -2,12 +2,17 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
+#include "common/frame.glsl"
 #include "common/terrain.glsl"
 
 // Trawa, etap 1 (GPU-driven): dla kazdego mozliwego zdzbla w kafelkach 16 x 16 m wokol kamery sprawdza maske
 // terenu (laka, nie plaza/skala/snieg), zasieg wg rangi i widocznosc w kadrze, a zdzbla, ktore przejda, dopisuje
 // do bufora zdzbel w jednym z trzech poziomow szczegolowosci (3, 2 lub 1 segment). Rysowanie: grass.vert,
 // trzy vkCmdDrawIndirect (instancja = zdzblo).
+//
+// Ksztalt (jak w Ghost of Tsushima): zdzbla rosna w kepach (Voronoi, ~1.5 m) - kepa ma wspolna wysokosc,
+// kierunek i odcien, zdzbla sa sciagane ku srodkowi kepy i odchylone od niego. Obiekty (Party) przygniataja
+// i rozchylaja trawe; pod Partem stojacym na ziemi trawy nie ma.
 //
 // Gesta siatka zdzbel w kafelku: params.w w wierszu; krok 1, 2 lub 4 (dalekie kafelki). "Ranga" zdzbla:
 // co 4. w obu osiach rosnie do pelnego zasiegu, co 2. do 55%, reszta do 30% - znika plynnie (maleje).
@@ -25,10 +30,11 @@ struct Tile {
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Tiles { Tile tiles[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer TerrainVertices { float v[]; };
 
-struct Blade {
-    vec4 root;   // xyz: nasada (przestrzen renderowania), w: wysokosc (m)
-    vec4 ground; // xyz: normalna gruntu, w: szerokosc u nasady (m)
-    vec4 info;   // xy: pozycja w swiecie modulo okres, z: kat obrotu, w: losowa 0..1
+struct Blade { // jak common/grass.glsl
+    vec4 root;
+    vec4 shape;
+    vec4 look;
+    vec4 ground;
 };
 layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Blades { Blade blades[]; };
 
@@ -40,14 +46,20 @@ struct DrawCommand {
 };
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer Draws { DrawCommand draws[3]; };
 
+// Obiekty przygniatajace trawe: AABB w przestrzeni renderowania (min, max), najblizsze kamerze.
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Benders {
+    uvec4 count; // x: liczba AABB
+    vec4 boxes[]; // 2 na obiekt: min, max
+};
+
 layout(push_constant) uniform Push {
-    mat4 viewProj;      // z przesunieciem TAA - bez znaczenia dla odrzucania
     vec4 camera;        // xyz: kamera (przestrzen renderowania), w: liczba kafelkow
     vec4 params;        // x: zasieg (m), y: wysokosc (m), z: pojemnosc jednego poziomu, w: zdzbel w wierszu (gesta)
     uvec2 tilesAddr;
     uvec2 bladesAddr;
     uvec2 drawsAddr;
     vec2 lodDistances;  // granice poziomow szczegolowosci (m)
+    uvec2 bendersAddr;
 } pc;
 
 uint pcg(uint v) {
@@ -85,8 +97,8 @@ void ground(Tile t, vec2 local, out float height, out vec3 normal) {
 }
 
 bool visible(vec3 root, float height) {
-    vec4 a = pc.viewProj * vec4(root, 1.0);
-    vec4 b = pc.viewProj * vec4(root + vec3(0.0, height, 0.0), 1.0);
+    vec4 a = frame.viewProj * vec4(root, 1.0);
+    vec4 b = frame.viewProj * vec4(root + vec3(0.0, height, 0.0), 1.0);
     float ma = abs(a.w) * 0.05 + height, mb = abs(b.w) * 0.05 + height; // zapas na szerokosc i wygiecie
     if (a.w < -height && b.w < -height) return false; // za kamera
     if (a.x < -a.w - ma && b.x < -b.w - mb) return false;
@@ -94,6 +106,27 @@ bool visible(vec3 root, float height) {
     if (a.y < -a.w - ma && b.y < -b.w - mb) return false;
     if (a.y > a.w + ma && b.y > b.w + mb) return false;
     return true;
+}
+
+float rnd01(uint h) { return float(pcg(h)) * (1.0 / 4294967296.0); }
+
+// Kepa: najblizszy z 9 punktow siatki (co kClump m, przesuniete losowo) - srodek (tile), losowa kepy, odleglosc.
+const float kClump = 1.5; // dzieli okres tekstur (kPeriod)
+void clump(vec2 tile, out vec2 center, out uint id, out float dist) {
+    vec2 q = tile / kClump;
+    vec2 cell = floor(q);
+    float period = kPeriod / kClump;
+    dist = 1e9;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            vec2 c = cell + vec2(x, y);
+            uvec2 w = uvec2(mod(c, period));
+            uint h = pcg(w.x * 73856093u ^ pcg(w.y * 19349663u + 17u));
+            vec2 p = c + 0.1 + 0.8 * vec2(rnd01(h), rnd01(h ^ 0x9e3779b9u));
+            float d = length(q - p);
+            if (d < dist) { dist = d; center = p * kClump; id = h; }
+        }
+    dist *= kClump;
 }
 
 void main() {
@@ -118,6 +151,15 @@ void main() {
     vec2 inTile = clamp((vec2(cell) + 0.5 + jitter) * spacing, vec2(0.0), vec2(t.offset.w * float(t.blades * uint(stride))));
     vec2 tile = t.world.xy + inTile;
 
+    // Kepa: zdzbla sciagniete ku srodkowi (zbite kepy z przerwami miedzy nimi).
+    vec2 clumpCenter;
+    uint clumpId;
+    float clumpDist;
+    clump(tile, clumpCenter, clumpId, clumpDist);
+    vec2 pull = (clumpCenter - tile) * 0.12;
+    inTile = clamp(inTile + pull, vec2(0.0), vec2(t.offset.w * float(t.blades * uint(stride))));
+    tile = t.world.xy + inTile;
+
     float groundY;
     vec3 groundN;
     ground(t, t.chunk.xy + inTile, groundY, groundN);
@@ -133,12 +175,54 @@ void main() {
     float pick = rnd(seed);
     if (pick >= mask) return;
 
+    // Parametry kepy: wysokosc, wspolny kierunek, odcien; zdzbla wyzsze blizej srodka kepy.
+    float clumpHeight = mix(0.65, 1.35, rnd01(clumpId ^ 0x1234u));
+    float clumpAngle = rnd01(clumpId ^ 0x5678u) * 6.2831853;
+    float clumpTone = rnd01(clumpId ^ 0x9abcu);
     float r = rnd(seed);
-    float height = pc.params.y * mix(0.55, 1.35, r * r) * grow * mix(0.5, 1.0, smoothstep(0.0, 0.4, mask - pick));
+    float height = pc.params.y * clumpHeight * mix(0.7, 1.25, r) * mix(1.0, 0.85, smoothstep(0.2, 1.0, clumpDist)) * grow *
+                   mix(0.5, 1.0, smoothstep(0.0, 0.4, mask - pick));
+    // Kierunek: troche losowy, troche wspolny dla kepy, glownie od srodka kepy (kepa "rozklada sie").
+    float angle = rnd(seed) * 6.2831853;
+    vec2 away = tile - clumpCenter;
+    away = length(away) > 1e-3 ? normalize(away) : vec2(cos(angle), sin(angle));
+    vec2 facing = normalize(vec2(cos(angle), sin(angle)) * 0.45 + vec2(cos(clumpAngle), sin(clumpAngle)) * 0.35 + away * 0.35 + 1e-4);
+    float tilt = mix(0.15, 0.5, rnd(seed)) + 0.15 * smoothstep(0.2, 1.0, clumpDist);
+    float bend = mix(0.08, 0.3, rnd(seed));
+    float pressed = 0.0;
+
+    // Obiekty: pod Partem lezacym na ziemi trawy nie ma, nad nizszym jest przycieta; obok - rozchylona i pochylona.
+    Benders bs = Benders(pc.bendersAddr);
+    uint benders = bs.count.x;
+    for (uint i = 0u; i < benders; ++i) {
+        vec3 bmin = bs.boxes[i * 2u].xyz, bmax = bs.boxes[i * 2u + 1u].xyz;
+        if (bmin.y > root.y + height || bmax.y < root.y - 0.3) continue; // poza zasiegiem zdzbla w pionie
+        // Obrys: prostokat z zaokraglonymi rogami (kule i walce nie zostawiaja kwadratowej lysiny).
+        vec2 c = (bmin.xz + bmax.xz) * 0.5, he = max((bmax.xz - bmin.xz) * 0.5, vec2(1e-3));
+        float rr = min(he.x, he.y) * 0.6;
+        vec2 p = root.xz - c;
+        vec2 q = abs(p) - (he - rr);
+        vec2 qo = max(q, vec2(0.0));
+        float sd = length(qo) + min(max(q.x, q.y), 0.0) - rr;
+        vec2 outward = length(qo) > 1e-4 ? normalize(qo) * sign(p + 1e-6)
+                                          : (q.x > q.y ? vec2(sign(p.x + 1e-6), 0.0) : vec2(0.0, sign(p.y + 1e-6)));
+        const float margin = 0.6;
+        if (sd < 0.0) {
+            float room = bmin.y - root.y;
+            if (room < 0.08) return;
+            height = min(height, room);
+            pressed = 1.0;
+        } else if (sd < margin) {
+            float push = 1.0 - sd / margin;
+            facing = normalize(mix(facing, outward, push));
+            tilt = mix(tilt, 0.92, push);
+            pressed = max(pressed, push);
+        }
+    }
+
     if (height < 0.02 || !visible(root, height * 1.2)) return;
     // Dalekie zdzbla grubsze (rzadsze, a pokrywaja tyle samo).
-    float width = mix(0.035, 0.06, rnd(seed)) * mix(1.0, 3.2, smoothstep(0.0, pc.params.x, dist));
-    float angle = rnd(seed) * 6.2831853;
+    float width = mix(0.045, 0.08, rnd(seed)) * mix(1.0, 3.2, smoothstep(0.0, pc.params.x, dist));
 
     uint lod = dist < pc.lodDistances.x ? 0u : (dist < pc.lodDistances.y ? 1u : 2u);
     Draws d = Draws(pc.drawsAddr);
@@ -149,5 +233,6 @@ void main() {
         return;
     }
     Blades(pc.bladesAddr).blades[lod * capacity + slot] =
-        Blade(vec4(root, height), vec4(groundN, width), vec4(tile, angle, r));
+        Blade(vec4(root, height), vec4(facing, clamp(tilt, 0.0, 0.95), bend), vec4(width, r, clumpTone, pressed),
+              vec4(tile, uintBitsToFloat(packSnorm2x16(groundN.xz)), 0.0));
 }

@@ -53,8 +53,11 @@
      kamery), ruch bez jittera, upscaling TAA przy `renderScale` < 1 (wynik i postprocess w rozdzielczości okna,
      wyostrzanie), Średnia = 75% z upscalingiem. Dalej: ujemny LOD bias tekstur przy upscalingu, wektory ruchu
      dla wierzchołków przesuwanych w shaderach materiałów.
-   - [ ] 1.3 **Trawa dalej** – cienie trawy (bliska kaskada), uginanie trawy przez gracza i Party, kwiaty/odmiany
-     źdźbeł, kępy na plaży.
+   - [x] 1.3 **Trawa dalej** (wg „Procedural Grass in Ghost of Tsushima”) – źdźbła jako krzywe Béziera, kępy
+     (Voronoi: wysokość, kierunek, odcień), wiatr z powiewami i kołysaniem, cieniowanie wzdłuż źdźbła (prześwit,
+     żyłka, AO, mniej połysku w oddali), cienie trawy w bliskich kaskadach (od Wysokiej), uginanie i wycinanie
+     trawy przez Party i postać gracza, teren pod trawą przyciemniony bez granicy zasięgu. Dalej: kwiaty/odmiany
+     źdźbeł, kępy na plaży, składanie krótkich źdźbeł, trwałe ślady zgniecenia.
    - [ ] 1.4 **Drzewa i krzewy** – proceduralne drzewa rozmieszczane na terenie (jak trawa: na GPU), LOD
      i impostory w oddali, wiatr w koronach, cienie.
    - [ ] 1.5 **Cienie lamp** – mapy cieni dla reflektorów i lamp punktowych (atlas, budżet wg odległości).

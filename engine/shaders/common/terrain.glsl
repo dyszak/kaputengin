@@ -47,6 +47,11 @@ vec3 terrainGrassColor(sampler2D tex, bool hasTexture, vec2 tile) {
     return c;
 }
 
+// Przyciemnienie gruntu pod trawa (mask = terrainGrassMask): blisko gestwina (0.5), daleko lekko (0.8).
+float terrainGrassShade(float mask, float dist, float grassDistance) {
+    return mix(1.0, mix(0.5, 0.8, smoothstep(grassDistance * 0.3, grassDistance * 0.95, dist)), mask);
+}
+
 // Ile trawy rosnie w punkcie (0..1) - przyblizenie warstw z terrain.frag bez tekstur: trawa powyzej plazy,
 // nie na stromych stokach (skala) i nie w sniegu.
 float terrainGrassMask(vec2 tile, float height, float slope) {

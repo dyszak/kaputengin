@@ -68,10 +68,27 @@ Renderer::endFrame                    submit + present
   **buffer device address** (te same trójkąty co siatka terenu), maska łąki jak warstwy terenu, zasięg wg „rangi”
   (co 4. źdźbło do końca zasięgu, co 2. do 55%, reszta do 30% – znikające maleją płynnie), widoczność w kadrze;
   przechodzące trafiają do bufora źdźbeł w jednym z 3 poziomów (3/2/1 segment) z licznikiem w `VkDrawIndirectCommand`.
-  W przebiegu sceny trzy `vkCmdDrawIndirect` (instancja = źdźbło): kształt, wygięcie i wiatr (`TerrainSettings::wind`)
-  w `grass.vert`, kolor z tekstury trawy terenu, prześwit pod słońce, daleko kolor przechodzi w kolor ziemi.
-  Trawa nie rzuca jeszcze cieni (tylko je przyjmuje). Bufory: `Renderer::createDeviceBuffer`, adresy przez
-  `Renderer::bufferAddress` (urządzenie ma włączone `bufferDeviceAddress`).
+  W przebiegu sceny trzy `vkCmdDrawIndirect` (instancja = źdźbło).
+  Wygląd wg „Procedural Grass in Ghost of Tsushima” (GDC 2022), wspólny kod w `shaders/common/grass.glsl`:
+  - **źdźbło = krzywa Béziera 3. stopnia** (nasada, punkt nad nasadą, punkt łuku `bend`, czubek z wysokości
+    i pochylenia `tilt` w kierunku `facing`); wierzchołki gęściej ku czubkowi, szerokość zwęża się do zera,
+    normalne odchylone na boki (zaokrąglenie), źdźbło widziane z boku poszerzane w poprzek widoku;
+  - **kępy** (`grass_cull.comp`): Voronoi z 9 przesuniętych punktów (komórka ~1,5 m) – wspólna wysokość, kierunek
+    i odcień kępy, źdźbła lekko ściągane do środka i skierowane od niego (kępa „rozkłada się”);
+  - **wiatr** (`TerrainSettings::wind`): szum przesuwany z wiatrem (powiewy – fale na łące) kieruje, pochyla
+    i wygina źdźbła, do tego kołysanie sinusem z fazą z losowej źdźbła; to samo dla t i t − dt w wektorach ruchu;
+  - **cieniowanie** (`grass.frag`): ciemna nasada → jasny, cieplejszy czubek, żyłka wzdłuż środka (połysk),
+    przesłanianie u nasady, prześwit pod słońce rosnący ku czubkowi; w oddali normalne idą ku normalnej gruntu,
+    a połysk maleje (bez migotania); teren pod trawą przyciemniony (`terrainGrassShade`, ten sam cel zanikania),
+    więc koniec zasięgu nie tworzy granicy;
+  - **uginanie przez Party** (także postać gracza w trybie Graj – jest złożona z Partów): `SceneRenderer` przekazuje do 64 najbliższych prostopadłościanów Partów
+    (`MeshRenderer::nearbyBounds`); pod Partem leżącym na ziemi źdźbeł nie ma (obrys z zaokrąglonymi rogami),
+    pod wyższym są przycięte, w pasie 0,6 m – rozchylone na zewnątrz i pochylone (bez wiatru);
+  - **cienie trawy** (`GraphicsSettings::grassShadows`, od Wysokiej): `renderGrassShadow` rysuje 2 bliższe LOD
+    do kaskad 0–1 (`grass_shadow.vert`, ten sam kształt co w przebiegu sceny) – łąka cieniuje samą siebie.
+  Bufory: `Renderer::createDeviceBuffer`, adresy przez `Renderer::bufferAddress` (urządzenie ma włączone
+  `bufferDeviceAddress`). Dalej: składanie krótkich źdźbeł w dwa, kwiaty i odmiany, kępy na plaży, ślady
+  zgniecionej trawy zostające po przejściu (bufor w czasie).
 - **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
   z mapy „pogody” (szum 2D, próg wg `LightingSettings::cloudCover`) i szumu 3D (erozja), raymarching w `sky.frag`
   (`GraphicsSettings::cloudSteps`: 0 = płaska warstwa, 16/32/64; więcej kroków przy horyzoncie), światło: słońce

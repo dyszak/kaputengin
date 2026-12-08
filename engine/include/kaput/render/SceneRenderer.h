@@ -80,6 +80,7 @@ private:
     SceneRenderStats m_stats;
     std::vector<GpuLight> m_lights;
     std::vector<glm::vec4> m_lightSpheres;
+    std::vector<glm::vec4> m_grassBenders; // AABB Partow przygniatajacych trawe (pary min/max)
     LightClusterGrid m_clusters;
     std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
     double m_lastTime = 0.0;

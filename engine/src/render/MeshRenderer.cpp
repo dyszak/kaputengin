@@ -534,6 +534,22 @@ void MeshRenderer::renderTransparent(VkCommandBuffer cmd) {
     }
 }
 
+void MeshRenderer::nearbyBounds(const glm::vec3& point, float radius, std::size_t max,
+                                std::vector<glm::vec4>& out) const {
+    std::vector<std::pair<float, const Caster*>> near;
+    for (const Caster& c : m_casters) {
+        const float d = glm::length(glm::clamp(point, c.min, c.max) - point);
+        if (d <= radius) near.emplace_back(d, &c);
+    }
+    const std::size_t count = std::min(max, near.size());
+    std::partial_sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(count), near.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (std::size_t i = 0; i < count; ++i) {
+        out.emplace_back(near[i].second->min, 0.0f);
+        out.emplace_back(near[i].second->max, 0.0f);
+    }
+}
+
 void MeshRenderer::renderVelocity(VkCommandBuffer cmd) {
     if (m_moving.empty() || !m_velocityPipeline) return;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_velocityPipeline);

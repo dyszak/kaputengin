@@ -108,6 +108,10 @@ void main() {
     vec3 n = bump(vPos, n0, h * bumpScale);
 
     vec3 lit = toLinear(shade(c, n, vPos, roughness, 0.0));
+    // Grunt pod trawa (pc.tile.w = zasieg trawy): w gestwinie ciemniej, dalej lekko (laka widziana z daleka) -
+    // grass.frag zanika do tej samej wartosci (terrainGrassShade).
+    if (pc.tile.w > 0.0)
+        lit *= terrainGrassShade(terrainGrassMask(vTile, vHeight, slope), dist, pc.tile.w);
     if (water && vHeight < 0.0) {
         float depth = -vHeight;
         float fade = exp(-depth * 0.25) * (1.0 - exp(-depth * 3.0));

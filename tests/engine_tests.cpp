@@ -1338,6 +1338,7 @@ void surfaceEffects() {
     // Srednia: upscaling TAA (mniejsza rozdzielczosc renderowania + TAA); Wysoka - pelna rozdzielczosc.
     CHECK(graphicsPreset(GraphicsQuality::Medium).renderScale < 1.0f && graphicsPreset(GraphicsQuality::High).renderScale == 1.0f);
     CHECK(!graphicsPreset(GraphicsQuality::Medium).ssao && graphicsPreset(GraphicsQuality::High).ssao);
+    CHECK(!graphicsPreset(GraphicsQuality::Medium).grassShadows && graphicsPreset(GraphicsQuality::High).grassShadows);
     GraphicsSettings manySamples;
     manySamples.ssaoSamples = 1000;
     CHECK(sanitized(manySamples).ssaoSamples == 16);

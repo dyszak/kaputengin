@@ -13,6 +13,7 @@
 //            --waves 0..1  (stan morza: 0 = gladko, 1 = sztorm)
 //            --clouds 0..1  (zachmurzenie)
 //            --wind 0..1  (wiatr w trawie)
+//            --grass-height <m>  (srednia wysokosc zdzbla)
 //            --grass <m>  (zasieg trawy, 0 = bez trawy)
 //            --ibl 0|1  (oswietlenie z otoczenia)
 //            --scale 0.5..2  (rozdzielczosc sceny; < 1 z TAA = upscaling TAA)
@@ -45,6 +46,7 @@ public:
     void setWaves(float waves) { m_scene.settings().terrain.waterWaves = waves; }
     void setClouds(float cover) { m_scene.settings().lighting.cloudCover = cover; }
     void setWind(float wind) { m_scene.settings().terrain.wind = wind; }
+    void setGrassHeight(float h) { m_scene.settings().terrain.grassHeight = h; }
 
     void onInit(Engine& engine) override {
         m_sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
@@ -84,6 +86,17 @@ public:
             m_camera.position.y = std::max(m_camera.position.y, *ground + 2.0);
         }
         m_sceneRenderer->update(m_scene, m_camera.position);
+
+        // Glaz na lace (trawa wokol rozchylona, pod nim jej nie ma) - gdy teren w tym miejscu jest juz wczytany.
+        if (!m_rockPlaced) {
+            if (auto h = m_sceneRenderer->terrainHeight(-3548.0, -3962.0)) {
+                auto rock = m_scene.createPart("Glaz", geometry::PrimitiveShape::Sphere);
+                rock.transform().position = {-3548.0, *h + 0.6, -3962.0};
+                rock.transform().scale = {2.5, 2.0, 2.5};
+                rock.get<scene::PartComponent>().color = {0.45f, 0.44f, 0.42f};
+                m_rockPlaced = true;
+            }
+        }
 
         m_time += dt;
         scene::Entity block{m_block, &m_scene};
@@ -127,6 +140,7 @@ private:
     bool m_wireframe = false;
     entt::entity m_block = entt::null;
     double m_time = 0.0;
+    bool m_rockPlaced = false;
     world::WorldPos m_start{0.0, 200.0, 0.0};
     float m_startYaw = -90.0f;
     float m_startPitch = -10.0f;
@@ -163,6 +177,7 @@ int main(int argc, char** argv) {
             if (!std::strcmp(argv[i], "--waves")) app.setWaves(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--clouds")) app.setClouds(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--wind")) app.setWind(static_cast<float>(std::atof(argv[i + 1])));
+            else if (!std::strcmp(argv[i], "--grass-height")) app.setGrassHeight(static_cast<float>(std::atof(argv[i + 1])));
         return engine.run(app);
     } catch (const std::exception& e) {
         log::error("Fatal: {}", e.what());
