@@ -12,11 +12,13 @@ namespace kaput {
 SceneRenderer::SceneRenderer(Renderer& renderer, JobSystem& jobs)
     : m_renderer(renderer), m_jobs(jobs), m_textures(std::make_unique<TextureCache>(renderer, jobs)),
       m_terrainRenderer(std::make_unique<TerrainRenderer>(renderer, *m_textures)),
+      m_treeRenderer(std::make_unique<TreeRenderer>(renderer)),
       m_meshRenderer(std::make_unique<MeshRenderer>(renderer, jobs, *m_textures)),
       m_environment(std::make_unique<EnvironmentRenderer>(renderer)) {}
 
 SceneRenderer::~SceneRenderer() {
     m_streamer.reset(); // najpierw czekamy na zadania w tle
+    m_treeRenderer.reset();
     m_terrainRenderer.reset();
     m_meshRenderer.reset();
     m_environment.reset();
@@ -26,6 +28,7 @@ SceneRenderer::~SceneRenderer() {
 void SceneRenderer::rebuildTerrain(const scene::TerrainSettings& settings) {
     m_streamer.reset();
     m_terrainRenderer->clear();
+    m_treeRenderer->clear();
     m_terrain.reset();
     m_appliedTerrain = settings;
     if (!settings.enabled) return;
@@ -36,10 +39,17 @@ void SceneRenderer::rebuildTerrain(const scene::TerrainSettings& settings) {
 
     world::StreamingSettings streaming;
     streaming.viewDistance = std::max(2, settings.viewDistance);
+    streaming.placeTrees = true; // drzewa liczone zawsze (wlaczenie/gestosc - bez ponownego generowania)
     m_streamer = std::make_unique<world::WorldStreamer>(m_terrain, m_jobs, streaming);
     m_streamer->setCallbacks(
-        [this](world::ChunkMeshData&& mesh) { m_terrainRenderer->onChunkReady(std::move(mesh)); },
-        [this](world::ChunkCoord coord) { m_terrainRenderer->onChunkUnloaded(coord); });
+        [this](world::ChunkMeshData&& mesh) {
+            m_treeRenderer->onChunkReady(mesh.coord, mesh.trees);
+            m_terrainRenderer->onChunkReady(std::move(mesh));
+        },
+        [this](world::ChunkCoord coord) {
+            m_treeRenderer->onChunkUnloaded(coord);
+            m_terrainRenderer->onChunkUnloaded(coord);
+        });
     log::info("Terrain: seed {}, view distance {} chunks", settings.seed, streaming.viewDistance);
 }
 
@@ -176,12 +186,21 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_terrainRenderer->prepareGrass(cmd, frustum, m_origin.origin(), camera.position,
                                     grass ? grassParams : GrassParams{.distance = 0.0f}, m_grassBenders);
     const bool grassShadows = grass && grassParams.shadows;
+    // Drzewa: wybor i poziomy szczegolowosci na GPU (compute), jak trawa.
+    const bool trees = terrain.enabled && terrain.trees && !options.wireframe;
+    const TreeParams treeParams{.distance = trees ? m_renderer.graphics().treeDistance : 0.0f,
+                                .detail = m_renderer.graphics().treeDetail,
+                                .density = terrain.forestDensity,
+                                .wind = terrain.wind,
+                                .shadowDistance = shadows ? shadowDistance : 0.0f};
+    m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams);
     if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
             m_terrainRenderer->renderShadow(cmd, c, cascades.casterFrustum[c], m_origin.origin());
             m_meshRenderer->renderShadow(cmd, c, cascades.casterFrustum[c]);
             if (grassShadows && c < 2) m_terrainRenderer->renderGrassShadow(cmd, c, grassParams);
+            m_treeRenderer->renderShadow(cmd, c);
             m_renderer.endShadowPass();
         }
     }
@@ -191,6 +210,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_terrainRenderer->render(frame, frustum, m_origin.origin(), options.wireframe, water,
                               terrain.grass ? terrain.wind : -1.0f);
     if (grass) m_terrainRenderer->renderGrass(frame, grassParams);
+    m_treeRenderer->render(cmd);
     m_meshRenderer->renderOpaque(cmd);
     m_environment->renderSky(cmd, uniforms.invViewProj);
     if (sceneCopy) m_renderer.beginTransparentPass();
@@ -203,14 +223,17 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
 
     // Wektory ruchu dla TAA: ruchome Party i trawa na wietrze (reszta sceny - ruch kamery z glebi).
     const bool grassMotion = grass && grassParams.wind > 0.001f;
-    if (taa && (grassMotion || m_meshRenderer->hasMoving())) {
-        m_renderer.setVelocityPass([this, grassMotion, grassParams](VkCommandBuffer velocityCmd) {
+    const bool treeMotion = m_treeRenderer->active() && treeParams.wind > 0.001f;
+    if (taa && (grassMotion || treeMotion || m_meshRenderer->hasMoving())) {
+        m_renderer.setVelocityPass([this, grassMotion, treeMotion, grassParams](VkCommandBuffer velocityCmd) {
             if (grassMotion) m_terrainRenderer->renderGrassVelocity(velocityCmd, grassParams);
+            if (treeMotion) m_treeRenderer->renderVelocity(velocityCmd);
             m_meshRenderer->renderVelocity(velocityCmd);
         });
     }
 
     m_stats.terrain = m_terrainRenderer->stats();
+    m_stats.trees = m_treeRenderer->stats();
     m_stats.meshes = m_meshRenderer->stats();
 }
 

@@ -23,7 +23,7 @@ cmake --build --preset mingw-release -j 8
 ctest --preset mingw-release
 .\build\mingw-release\editor\kaputstudio.exe            # edytor
 .\build\mingw-release\samples\openworld\openworld.exe   # przykładowa gra
-# openworld.exe --quality low|medium|high|epic --waves 0..1 --clouds 0..1 --wind 0..1 --grass <m> --grass-height <m> --ibl 0|1 --taa 0|1 --scale 0.5..2 --camera x y z yaw pitch   (np. brzeg wyspy: --camera -820 12 -380 180 -12, łąka: --camera -3560 19 -3960 90 -6)
+# openworld.exe --quality low|medium|high|epic --waves 0..1 --clouds 0..1 --wind 0..1 --grass <m> --grass-height <m> --trees <m> --tree-detail 0.25..3 --ibl 0|1 --taa 0|1 --scale 0.5..2 --camera x y z yaw pitch   (np. brzeg wyspy: --camera -820 12 -380 180 -12, łąka: --camera -3560 19 -3960 90 -6)
 ```
 
 **Windows – Visual Studio 2022:** `cmake --preset vs2022` i `cmake --build --preset vs2022-release`

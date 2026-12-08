@@ -18,6 +18,7 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
@@ -26,8 +27,10 @@
 #include "kaput/core/Log.h"
 #include "kaput/world/ChunkMesher.h"
 #include "kaput/world/TerrainGenerator.h"
+#include "kaput/world/Vegetation.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -304,6 +307,22 @@ constexpr int kTerrainResolution = 64; // jak LOD 0 w SceneRenderer -> kolizja =
 constexpr double kTerrainKeepSeconds = 5.0;
 constexpr double kTerrainEdgeMargin = 16.0; // m - sasiedni chunk, gdy obiekt jest blisko krawedzi
 
+// Pnie drzew (kolizje): promien i wysokosc do pierwszych galezi z pelnej siatki rodzaju (krzewy - bez kolizji).
+struct TrunkSize {
+    float radius = 0.0f, height = 0.0f;
+};
+const std::array<TrunkSize, geometry::kTreeKinds>& trunkSizes() {
+    static const std::array<TrunkSize, geometry::kTreeKinds> sizes = [] {
+        std::array<TrunkSize, geometry::kTreeKinds> out{};
+        for (int k = 0; k < geometry::kTreeKinds; ++k) {
+            const geometry::TreeMesh mesh = geometry::generateTree(k, 0);
+            out[static_cast<std::size_t>(k)] = {mesh.trunkRadius, mesh.trunkHeight};
+        }
+        return out;
+    }();
+    return sizes;
+}
+
 } // namespace
 
 struct PhysicsWorld::Impl {
@@ -319,6 +338,7 @@ struct PhysicsWorld::Impl {
     struct TerrainChunk {
         JPH::BodyID body;
         double lastUsed = 0.0;
+        JPH::BodyID trees; // pnie drzew (StaticCompoundShape), moze nie byc
     };
 
     struct Character {
@@ -350,7 +370,10 @@ struct PhysicsWorld::Impl {
         character.reset();
         JPH::BodyInterface& bi = system.GetBodyInterface();
         for (auto& [id, rec] : bodies) destroyBody(rec.body);
-        for (auto& [coord, chunk] : terrainChunks) destroyBody(chunk.body);
+        for (auto& [coord, chunk] : terrainChunks) {
+            destroyBody(chunk.body);
+            destroyBody(chunk.trees);
+        }
         (void)bi;
     }
 
@@ -518,7 +541,37 @@ struct PhysicsWorld::Impl {
         bcs.mUserData = 0;
         const JPH::BodyID body = system.GetBodyInterface().CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
         if (body.IsInvalid()) return;
-        terrainChunks.emplace(coord, TerrainChunk{body, time});
+        terrainChunks.emplace(coord, TerrainChunk{body, time, createTreeColliders(mesh)});
+    }
+
+    // Pnie drzew w chunku: te same drzewa co w rendererze (world::placeTrees, gestosc lasu ze sceny).
+    JPH::BodyID createTreeColliders(const world::ChunkMeshData& mesh) {
+        const auto& t = scene.settings().terrain;
+        if (!t.trees || t.forestDensity <= 0.0f) return {};
+        const std::vector<world::TreeInstance> trees = world::placeTrees(*terrain, mesh, kTerrainChunkSize);
+        JPH::StaticCompoundShapeSettings compound;
+        int count = 0;
+        for (const world::TreeInstance& tree : trees) {
+            if (!world::treePresent(tree, t.forestDensity) || tree.kind >= static_cast<std::uint32_t>(geometry::kTreeKinds))
+                continue;
+            const TrunkSize trunk = trunkSizes()[tree.kind];
+            if (trunk.height <= 0.0f || trunk.radius <= 0.0f) continue;
+            const float half = trunk.height * tree.scale * 0.5f;
+            compound.AddShape(JPH::Vec3(tree.position.x, tree.position.y + half, tree.position.z), JPH::Quat::sIdentity(),
+                              new JPH::CylinderShapeSettings(half, trunk.radius * tree.scale));
+            ++count;
+        }
+        if (count == 0) return {};
+        const JPH::ShapeSettings::ShapeResult result = compound.Create();
+        if (result.HasError()) {
+            log::warn("Fizyka: pnie drzew: {}", result.GetError().c_str());
+            return {};
+        }
+        JPH::BodyCreationSettings bcs(result.Get(), toJolt(world::chunkOrigin(mesh.coord, kTerrainChunkSize)),
+                                      JPH::Quat::sIdentity(), JPH::EMotionType::Static, Layers::kNonMoving);
+        bcs.mFriction = settings.friction;
+        bcs.mUserData = 0;
+        return system.GetBodyInterface().CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
     }
 
     void updateTerrain() {
@@ -531,6 +584,7 @@ struct PhysicsWorld::Impl {
         for (auto it = terrainChunks.begin(); it != terrainChunks.end();) {
             if (time - it->second.lastUsed > kTerrainKeepSeconds) {
                 destroyBody(it->second.body);
+                destroyBody(it->second.trees);
                 it = terrainChunks.erase(it);
             } else {
                 ++it;

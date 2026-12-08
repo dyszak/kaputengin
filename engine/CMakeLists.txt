@@ -20,10 +20,12 @@ add_library(kaput_core STATIC
     src/math/LightClusters.cpp
     src/math/Ray.cpp
     src/geometry/Primitives.cpp
+    src/geometry/TreeGenerator.cpp
     src/world/FloatingOrigin.cpp
     src/world/TerrainGenerator.cpp
     src/world/ChunkMesher.cpp
     src/world/WorldStreamer.cpp
+    src/world/Vegetation.cpp
     src/scene/Scene.cpp
     src/scene/SceneSerializer.cpp
     src/scripting/ScriptEngine.cpp
@@ -72,6 +74,7 @@ add_library(kaput STATIC
     src/render/ScreenEffects.cpp
     src/render/SkyProbe.cpp
     src/render/SceneRenderer.cpp
+    src/render/TreeRenderer.cpp
     src/camera/FlyCamera.cpp
     src/ui/ImGuiLayer.cpp
 )
@@ -110,6 +113,17 @@ kaput_compile_shaders(kaput
     shaders/velocity.frag
     shaders/env_capture.comp
     shaders/env_filter.comp
+    shaders/tree_cull.comp
+    shaders/tree.vert
+    shaders/tree.frag
+    shaders/tree_shadow.vert
+    shaders/tree_shadow.frag
+    shaders/tree_velocity.vert
+    shaders/tree_velocity.frag
+    shaders/tree_capture.vert
+    shaders/tree_capture.frag
+    shaders/tree_impostor.vert
+    shaders/tree_impostor.frag
 )
 
 # Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.

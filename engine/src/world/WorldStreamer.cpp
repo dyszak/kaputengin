@@ -1,5 +1,7 @@
 #include "kaput/world/WorldStreamer.h"
 
+#include "kaput/world/Vegetation.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -113,7 +115,7 @@ void WorldStreamer::submit(const Request& request) {
     m_shared->running.fetch_add(1);
     m_jobs.submit([shared = m_shared, terrain = m_terrain, coord = request.coord, lod = request.lod,
                    ticket = st.ticket, chunkSize = m_settings.chunkSize,
-                   baseRes = m_settings.baseResolution] {
+                   baseRes = m_settings.baseResolution, trees = m_settings.placeTrees] {
         struct RunningGuard {
             Shared& s;
             ~RunningGuard() { s.running.fetch_sub(1); }
@@ -121,6 +123,7 @@ void WorldStreamer::submit(const Request& request) {
 
         if (shared->cancelled.load()) return;
         ChunkMeshData mesh = buildChunkMesh(*terrain, coord, lod, chunkSize, baseRes);
+        if (trees) mesh.trees = placeTrees(*terrain, mesh, chunkSize);
         std::lock_guard lock(shared->mutex);
         shared->results.push_back({ticket, std::move(mesh)});
     });

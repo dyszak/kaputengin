@@ -99,6 +99,38 @@ Renderer::endFrame                    submit + present
   Bufory: `Renderer::createDeviceBuffer`, adresy przez `Renderer::bufferAddress` (urządzenie ma włączone
   `bufferDeviceAddress`). Dalej: składanie krótkich źdźbeł w dwa, kwiaty i odmiany, kępy na plaży, ślady
   zgniecionej trawy zostające po przejściu (bufor w czasie).
+- **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGenerator`, `world/Vegetation`, shadery `tree*.vert/frag`,
+  `tree_cull.comp`, wspólny kod `shaders/common/tree.glsl`):
+  - **siatki** (`geometry::generateTree(kind, lod)`, CPU, testowane): 9 rodzajów = 3 gatunki (liściaste, iglaste,
+    krzewy) × 3 odmiany; pień i gałęzie to rurki (pierścienie z transportem równoległym), liście i igły – karty,
+    na których kształt rysuje shader (`treeLeafMask`: elipsy liści / dwie warstwy igieł). Normalne kart odchylone
+    od środka korony, w wierzchołku dane wiatru (ugięcie pnia h², gałęzi, faza, rodzaj powierzchni + AO).
+    LOD 0 (pełny) i LOD 1 (uproszczony: mniej gałęzi, większe karty);
+  - **rozmieszczenie** (`world::placeTrees`, w wątkach `WorldStreamer` przy `StreamingSettings::placeTrees`):
+    siatka kandydatów ~6,4 m z losowym przesunięciem (hash z ziarna terenu i globalnej komórki – niezależne od
+    LOD chunka), las/polany z szumu 650 m + 160 m, gatunek wg wysokości (wyżej iglaste, plamami), bez plaży,
+    stromych stoków i śniegu; wysokość z siatki chunka (`sampleChunkMesh`, ta sama triangulacja – drzewa stoją
+    na tym, co widać). Każdy kandydat ma `presence`; rośnie, gdy `presence < terrain.forestDensity` (zmiana
+    gęstości bez ponownego generowania). Te same dane bierze fizyka (pnie);
+  - **wybór na GPU** (`TreeRenderer::prepare`, przed cieniami): lista chunków w zasięgu
+    (`GraphicsSettings::treeDistance`) idzie do `tree_cull.comp` (wątek na drzewo), który sprawdza gęstość, zasięg
+    (krzewy ×0,25) i kadr, wybiera poziom: pełna siatka do 50 m × `treeDetail`, uproszczona do 170 m × `treeDetail`,
+    dalej impostor; w ostatnich 15% każdego zakresu oba sąsiednie poziomy z przeciwnym ditherem
+    (`treeFadeDiscard`, TAA wygładza). Osobno kubełki cieni: uproszczona siatka w każdej kaskadzie, której
+    dotyka drzewo (także spoza kadru), do zasięgu cieni. Kubełki (rodzaj × poziom, impostory, kaskada × rodzaj)
+    to polecenia `VkDrawIndexedIndirectCommand` (licznik instancji z `atomicAdd`); jedno polecenie na kubełek,
+    początek kubełka w push constants (bez `multiDrawIndirect` / `drawIndirectFirstInstance`);
+  - **impostory**: atlas 2D-array (warstwa na rodzaj, 1024 × 512, mipmapy) – 8 kierunków wokół drzewa
+    w siatce 4 × 2, kolor (alfa = pokrycie) i normalne w przestrzeni drzewa (a = liście/kora), przechwycone
+    w pierwszej klatce z siatek LOD 0 rzutem ortograficznym (`tree_capture.*`). `tree_impostor.vert` obraca
+    czworokąt wokół pionu ku kamerze i miesza dwa najbliższe kierunki; oświetlenie jak siatki, ale bez mapy cieni
+    (płaszczyzna leży w koronie i wpadałaby we własny cień) – tylko cień chmur. Po utracie urządzenia atlas
+    powstaje od nowa (z siatek CPU);
+  - **wiatr** (`treeWind`): pień ugina się z wiatrem i kołysze, gałęzie drgają z własną fazą, liście trzepoczą;
+    siła z tych samych powiewów co trawa (`meadowGust`, `terrain.wind`). Wektory ruchu dla TAA
+    (`renderVelocity`, `tree_velocity.*`) przy wietrze > 0;
+  - **koszt**: `treeDistance` / `treeDetail` w presetach (Niska 500 m / 0,5 … Epicka 2,5 km / 1,5); pojemności
+    kubełków stałe (`TreeRenderer.cpp`: `kCaps`), nadmiar instancji jest pomijany.
 - **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
   z mapy „pogody” (szum 2D, próg wg `LightingSettings::cloudCover`) i szumu 3D (erozja), raymarching w `sky.frag`
   (`GraphicsSettings::cloudSteps`: 0 = płaska warstwa, 16/32/64; więcej kroków przy horyzoncie), światło: słońce
@@ -131,7 +163,8 @@ Renderer::endFrame                    submit + present
     odrzuca fragmenty za `kaputSceneDepth`. Rysują: `MeshRenderer::renderVelocity` (nieprzezroczyste Party, których
     macierz świata zmieniła się od poprzedniej klatki – mapa `entity → dmat4`, poprzednia macierz w bieżącej
     przestrzeni renderowania; push 128 B: model + poprzedni model) i `TerrainRenderer::renderGrassVelocity` (trawa
-    przy wietrze > 0: to samo źdźbło w czasie `t` i `t − dt`, wspólny kod `common/grass.glsl`). Wierzchołki
+    przy wietrze > 0: to samo źdźbło w czasie `t` i `t − dt`, wspólny kod `common/grass.glsl`) oraz
+    `TreeRenderer::renderVelocity` (siatki drzew na wietrze, tak samo). Wierzchołki
     przesuwane w shaderach materiałów nie mają wektorów ruchu (tylko macierz Partu).
   - **Upscaling TAA** (`renderScale` < 1 przy włączonym TAA, `Renderer::taaUpscaling`): historia i wynik TAA
     w rozdzielczości okna (`ScreenEffects` ma własny obraz wyniku, postprocess – bloom, ekspozycja – też w niej).
@@ -167,6 +200,7 @@ Renderery wysokiego poziomu:
 | Klasa | Rola |
 |---|---|
 | `TerrainRenderer` | bufory chunków, frustum culling, teren z warstwami tekstur (splatting), teren do mapy cieni, trawa (GPU-driven, niżej) |
+| `TreeRenderer` | drzewa i krzewy: bufory instancji per chunk, wybór i LOD na GPU, atlas impostorów, cienie, wektory ruchu |
 | `MeshRenderer` | jedna siatka na prymityw (współdzielona), materiały (kompilacja w tle, pipeline'y, UBO parametrów); klatka: `prepare` → `renderShadow` → `renderOpaque` → `renderTransparent` (+ obrys zaznaczenia) |
 
 **Odrzucanie (culling).** Frustum culling (`math/Frustum`): chunki terenu, kafelki i źdźbła trawy, Party, światła;
@@ -174,7 +208,8 @@ w cieniach – osobny frustum każdej kaskady (`ShadowCascades::casterFrustum`).
 (`math/DistanceCulling.h`, `MeshRenderer::prepare`): Part dalej niż jego `PartComponent::drawDistance` (0 = bez
 limitu) albo na ekranie mniejszy niż `GraphicsSettings::minObjectSize` (średnica / wysokość ekranu; presety 0,6%
 → 0,15%) nie jest rysowany ani nie rzuca cienia i nie ugina trawy; zaznaczony w edytorze – zawsze widoczny.
-Teren ma własny zasięg (`viewDistance` w chunkach), trawa – `grassDistance`.
+Teren ma własny zasięg (`viewDistance` w chunkach), trawa – `grassDistance`, drzewa – `treeDistance` (kadr,
+odległość i kaskady cieni sprawdza na GPU `tree_cull.comp`).
 | `EnvironmentRenderer` | niebo (trójkąt na cały ekran na głębokości 0) i woda morska: pierścienie LOD (clipmapa, instancje) przypięte do siatki świata z płynnym przejściem między poziomami (nic nie przeskakuje przy ruchu kamery), 32 fale Gerstnera (`shaders/common/ocean.glsl`) – duże w wierzchołkach, wszystkie w pikselu (normalne, jakobian → białe grzywy, drobne fale przechodzą w szorstkość), stan morza `waterWaves`, refrakcja i pochłanianie światła wg głębokości (kopia sceny), piana przy brzegu i na grzbietach, odbicia SSR + niebo, odblaski słońca i lamp |
 | `TextureCache` | obrazy z plików (wspólne dla materiałów i terenu), wczytywanie w tle, hot reload |
 | `SceneRenderer` | spina wszystko: kaskady cieni, światła (klastry), przebiegi, teren + Party + niebo + woda, parametry postprocessu, floating origin; tego używają gra i edytor |

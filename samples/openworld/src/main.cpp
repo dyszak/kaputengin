@@ -119,6 +119,8 @@ public:
                     s.meshes.distanceCulled);
         if (s.terrain.grassTiles > 0)
             ImGui::Text("Trawa: %zu kafelkow, do %zu tys. zdzbel", s.terrain.grassTiles, s.terrain.grassBlades / 1000);
+        if (s.trees.chunks > 0)
+            ImGui::Text("Drzewa: %zu chunkow, %zu tys. kandydatow", s.trees.chunks, s.trees.trees / 1000);
         ImGui::End();
     }
 
@@ -166,6 +168,8 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--ibl")) config.graphics.environmentLighting = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--scale")) config.graphics.renderScale = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--taa")) config.graphics.taa = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--trees")) config.graphics.treeDistance = static_cast<float>(std::atof(argv[i + 1]));
+            else if (!std::strcmp(argv[i], "--tree-detail")) config.graphics.treeDetail = static_cast<float>(std::atof(argv[i + 1]));
         Engine engine(config);
         OpenWorldSample app;
         for (int i = 1; i + 5 < argc; ++i) {

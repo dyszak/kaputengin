@@ -1,0 +1,133 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#define TREE_NO_PUSH
+#include "common/frame.glsl"
+#include "common/terrain.glsl"
+#include "common/tree.glsl"
+
+// Drzewa (GPU-driven): dla kazdego drzewa chunkow w zasiegu sprawdza gestosc lasu, odleglosc i widocznosc
+// w kadrze, wybiera poziom szczegolowosci (siatka pelna / uproszczona / impostor; w pasie przejscia oba
+// sasiednie z ditherem) i dopisuje je do kubelkow rysowania posredniego. Osobno - do kubelkow cieni kazdej
+// kaskady (uproszczona siatka; drzewa poza kadrem tez rzucaja cien w kadr).
+//
+// Kubelki (TreeRenderer): [0, K) pelne wg rodzaju, [K, 2K) uproszczone, 2K impostory (wszystkie rodzaje),
+// 2K + 1 + c*K + k - cienie kaskady c. Licznik instancji = instanceCount polecenia; poczatek kubelka podaje TreeRenderer (push constants).
+
+layout(local_size_x = 64) in;
+
+struct Chunk {
+    vec4 offset;     // xyz: naroznik chunka (przestrzen renderowania), w: liczba drzew
+    uvec2 instances; // adres world::TreeInstance[]
+    uvec2 pad;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Chunks { Chunk chunks[]; };
+struct Instance { // world::TreeInstance (32 B)
+    vec4 a;  // xyz: nasada wzgledem naroznika chunka, w: skala
+    uvec4 b; // x: obrot (float), y: rodzaj, z: presence (float), w: odcien (float)
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Instances { Instance items[]; };
+struct Command { // VkDrawIndexedIndirectCommand
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Commands { Command cmds[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer TreeDrawsOut { TreeDraw draws[]; };
+
+layout(push_constant) uniform Push {
+    vec4 camera;   // xyz: kamera (przestrzen renderowania), w: liczba chunkow
+    vec4 lod;      // x: koniec pelnego LOD, y: koniec uproszczonego, z: zasieg drzew (impostory), w: gestosc lasu
+    uvec4 caps;    // pojemnosc kubelka: pelne, uproszczone, impostory, cienie
+    uvec2 chunks;
+    uvec2 draws;
+    uvec2 commands;
+    uvec2 kinds;
+    vec4 shadow;   // x: zasieg cieni drzew (m, 0 = bez cieni)
+} pc;
+
+const uint K = 9u;        // geometry::kTreeKinds
+const uint kCascades = 4u;
+
+bool inFrustum(vec3 c, float r) {
+    mat4 m = frame.viewProj;
+    vec4 r0 = vec4(m[0][0], m[1][0], m[2][0], m[3][0]);
+    vec4 r1 = vec4(m[0][1], m[1][1], m[2][1], m[3][1]);
+    vec4 r3 = vec4(m[0][3], m[1][3], m[2][3], m[3][3]);
+    vec4 planes[5] = vec4[5](r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3);
+    for (int i = 0; i < 5; ++i)
+        if (dot(planes[i].xyz, c) + planes[i].w < -r * length(planes[i].xyz)) return false;
+    return true;
+}
+
+void emit(uint bucket, uint base, uint capacity, vec4 pos, vec4 info) {
+    Commands cs = Commands(pc.commands);
+    uint slot = atomicAdd(cs.cmds[bucket].instanceCount, 1u);
+    if (slot >= capacity) {
+        atomicAdd(cs.cmds[bucket].instanceCount, 0xFFFFFFFFu); // pelny - licznik wraca do pojemnosci
+        return;
+    }
+    TreeDrawsOut(pc.draws).draws[base + slot] = TreeDraw(pos, info);
+}
+
+void main() {
+    uint chunkIndex = gl_WorkGroupID.y;
+    if (chunkIndex >= uint(pc.camera.w)) return;
+    Chunk ch = Chunks(pc.chunks).chunks[chunkIndex];
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= uint(ch.offset.w)) return;
+    Instance it = Instances(ch.instances).items[id];
+    if (uintBitsToFloat(it.b.z) >= pc.lod.w) return; // gestosc lasu
+
+    uint kind = min(it.b.y, K - 1u);
+    TreeKind tk = TreeKinds(pc.kinds).kinds[kind];
+    float scale = it.a.w;
+    vec3 root = ch.offset.xyz + it.a.xyz;
+    vec3 center = root + vec3(0.0, (tk.size.y + tk.size.z) * 0.5 * scale, 0.0);
+    float radius = tk.size.w * scale;
+    float dist = length(root - pc.camera.xyz);
+    vec4 pos = vec4(root, scale);
+    vec4 info = vec4(uintBitsToFloat(it.b.x), float(kind), uintBitsToFloat(it.b.w), 0.0);
+
+    uint lod0Base = 0u;
+    uint lod1Base = K * pc.caps.x;
+    uint impostorBase = lod1Base + K * pc.caps.y;
+    uint shadowBase = impostorBase + pc.caps.z;
+
+    // Kadr: pelny, uproszczony lub impostor (pasy przejscia: 15% przed granica, oba poziomy z ditherem).
+    float maxDist = pc.lod.z * tk.info.y;
+    if (dist < maxDist + radius && inFrustum(center, radius)) {
+        float t0 = smoothstep(pc.lod.x * 0.85, pc.lod.x, dist);
+        float t1 = smoothstep(pc.lod.y * 0.85, pc.lod.y, dist);
+        float end = smoothstep(maxDist * 0.85, maxDist, dist); // znikanie na koncu zasiegu
+        if (t0 < 1.0) {
+            info.w = max(t0, end);
+            emit(kind, lod0Base + kind * pc.caps.x, pc.caps.x, pos, info);
+        }
+        if (t0 > 0.0 && t1 < 1.0) {
+            info.w = t0 < 1.0 ? -t0 : max(t1, end);
+            emit(K + kind, lod1Base + kind * pc.caps.y, pc.caps.y, pos, info);
+        }
+        if (t1 > 0.0 && end < 1.0) {
+            info.w = t1 < 1.0 ? -t1 : end;
+            emit(2u * K, impostorBase, pc.caps.z, pos, info);
+        }
+    }
+
+    // Cienie: uproszczona siatka w kazdej kaskadzie, ktora drzewo dotyka (bez wzgledu na kadr).
+    if (pc.shadow.x > 0.0 && dist < min(pc.shadow.x, maxDist) + radius) {
+        info.w = 0.0;
+        for (uint c = 0u; c < kCascades; ++c) {
+            mat4 sm = frame.shadowMatrices[c];
+            vec4 s = sm * vec4(center, 1.0);
+            float r = radius * length(vec3(sm[0][0], sm[0][1], sm[0][2]));
+            if (abs(s.x) <= 1.0 + r && abs(s.y) <= 1.0 + r) {
+                uint bucket = c * K + kind;
+                emit(2u * K + 1u + bucket, shadowBase + bucket * pc.caps.w, pc.caps.w, pos, info);
+            }
+        }
+    }
+}

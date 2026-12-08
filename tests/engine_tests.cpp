@@ -3,6 +3,7 @@
 #include <kaput/core/JobSystem.h>
 #include <kaput/core/Log.h>
 #include <kaput/geometry/Primitives.h>
+#include <kaput/geometry/TreeGenerator.h>
 #include <kaput/math/DistanceCulling.h>
 #include <kaput/math/Frustum.h>
 #include <kaput/math/LightClusters.h>
@@ -19,6 +20,7 @@
 #include <kaput/world/ChunkMesher.h>
 #include <kaput/world/FloatingOrigin.h>
 #include <kaput/world/TerrainGenerator.h>
+#include <kaput/world/Vegetation.h>
 #include <kaput/world/WorldStreamer.h>
 
 #include <algorithm>
@@ -137,6 +139,78 @@ void frustum() {
     CHECK(!r.intersectsAabb({-1.0f, -1.0f, 9.0f}, {1.0f, 1.0f, 11.0f}));
     CHECK(!r.intersectsAabb({-1.0f, -1.0f, -2000.0f}, {1.0f, 1.0f, -1500.0f}));
     CHECK(!r.intersectsAabb({50.0f, -1.0f, -11.0f}, {52.0f, 1.0f, -9.0f})); // poza bokiem
+}
+
+void trees() {
+    using namespace geometry;
+    for (int kind = 0; kind < kTreeKinds; ++kind) {
+        const TreeMesh lod0 = generateTree(kind, 0), lod1 = generateTree(kind, 1);
+        CHECK(!lod0.vertices.empty() && lod0.indices.size() % 3 == 0);
+        CHECK(lod1.indices.size() < lod0.indices.size()); // uproszczone
+        bool inRange = true, finite = true;
+        for (std::uint32_t i : lod0.indices) inRange = inRange && i < lod0.vertices.size();
+        for (const TreeVertex& v : lod0.vertices)
+            finite = finite && std::isfinite(v.position.x + v.position.y + v.position.z + v.normal.x + v.wind.w) &&
+                     v.wind.x >= 0.0f && v.wind.x <= 1.0f;
+        CHECK(inRange && finite);
+        const float height = lod0.boundsMax.y;
+        if (treeSpecies(kind) == TreeSpecies::Bush) CHECK(height > 0.5f && height < 3.0f && lod0.trunkHeight == 0.0f);
+        else CHECK(height > 8.0f && height < 20.0f && lod0.trunkRadius > 0.1f && lod0.trunkHeight > 1.0f);
+        CHECK(lod0.boundsMin.y > -1.0f); // najwyzej koncowki kart lekko pod ziemia
+        CHECK(generateTree(kind, 0).vertices.size() == lod0.vertices.size()); // deterministyczne
+    }
+
+    // Rozmieszczenie: deterministyczne, w chunku, na siatce terenu, niezalezne od LOD siatki (poza wysokoscia).
+    world::TerrainSettings ts;
+    ts.seed = 20261206;
+    const world::TerrainGenerator terrain(ts);
+    std::size_t total = 0, present = 0, conifers = 0;
+    for (int cz = -6; cz <= 6; cz += 3)
+        for (int cx = -6; cx <= 6; cx += 3) {
+            const world::ChunkCoord coord{cx, cz};
+            const auto mesh = world::buildChunkMesh(terrain, coord, 0, 256.0, 64);
+            const auto a = world::placeTrees(terrain, mesh, 256.0);
+            const auto b = world::placeTrees(terrain, world::buildChunkMesh(terrain, coord, 2, 256.0, 64), 256.0);
+            CHECK(a.size() == b.size());
+            for (std::size_t i = 0; i < a.size() && i < b.size(); ++i)
+                CHECK(a[i].position.x == b[i].position.x && a[i].kind == b[i].kind && a[i].presence == b[i].presence);
+            for (const auto& t : a) {
+                CHECK(t.position.x >= 0.0f && t.position.x <= 256.0f && t.position.z >= 0.0f && t.position.z <= 256.0f);
+                CHECK(t.position.y > 4.0f && t.kind < static_cast<std::uint32_t>(kTreeKinds));
+                CHECK(std::abs(world::sampleChunkMesh(mesh, 256.0, t.position.x, t.position.z) - t.position.y) < 1e-3f);
+                ++total;
+                if (world::treePresent(t, 1.0f)) ++present;
+                if (treeSpecies(static_cast<int>(t.kind)) == TreeSpecies::Conifer) ++conifers;
+            }
+        }
+    CHECK(total > 500 && present > 100 && present < total && conifers > 0);
+
+    // Kolizje pni (fizyka): promien poziomy w pien drzewa trafia; bez drzew w scenie - nie.
+    world::ChunkCoord coord{0, 0};
+    std::vector<world::TreeInstance> placed;
+    const world::TreeInstance* tree = nullptr;
+    for (int i = 0; i < 169 && !tree; ++i) { // pierwszy chunk z drzewem (nie morze/laka)
+        coord = {i % 13 - 6, i / 13 - 6};
+        placed = world::placeTrees(terrain, world::buildChunkMesh(terrain, coord, 0, world::kDefaultChunkSize, 64),
+                                   world::kDefaultChunkSize);
+        for (const auto& t : placed)
+            if (world::treePresent(t, 1.0f) && treeSpecies(static_cast<int>(t.kind)) != TreeSpecies::Bush) {
+                tree = &t;
+                break;
+            }
+    }
+    CHECK(tree != nullptr);
+    if (tree) {
+        const world::WorldPos root = world::chunkOrigin(coord) + glm::dvec3(tree->position);
+        for (const bool enabled : {true, false}) {
+            scene::Scene s;
+            s.settings().terrain.seed = ts.seed;
+            s.settings().terrain.trees = enabled;
+            physics::PhysicsWorld world(s);
+            const auto hit = world.raycast(root + glm::dvec3(-4.0, 1.2, 0.0), {1.0, 0.0, 0.0}, 4.0);
+            CHECK(enabled ? (hit && hit->distance < 4.0 && hit->normal.x < -0.5) : !hit);
+        }
+    }
 }
 
 void distanceCulling() {
@@ -1193,6 +1267,8 @@ void graphics() {
     s.settings().terrain.grass = false;
     s.settings().terrain.grassHeight = 0.9f;
     s.settings().terrain.wind = 0.7f;
+    s.settings().terrain.trees = false;
+    s.settings().terrain.forestDensity = 1.6f;
     scene::Scene loaded;
     CHECK(scene::SceneSerializer::fromJson(loaded, scene::SceneSerializer::toJson(s)));
     CHECK(!loaded.settings().lighting.shadows && loaded.settings().lighting.shadowDistance == 123.0f);
@@ -1201,9 +1277,11 @@ void graphics() {
     CHECK(!loaded.settings().terrain.grass && loaded.settings().terrain.grassHeight == 0.9f &&
           loaded.settings().terrain.wind == 0.7f);
     CHECK(loaded.settings().terrain.waterColor == glm::vec3(0.1f, 0.2f, 0.3f));
+    CHECK(!loaded.settings().terrain.trees && loaded.settings().terrain.forestDensity == 1.6f);
     scene::Scene defaults; // stary plik bez nowych pol = wartosci domyslne
     CHECK(scene::SceneSerializer::fromJson(defaults, R"({"format":"kaputengin.scene","version":1,"lighting":{},"terrain":{}})"));
-    CHECK(defaults.settings().lighting.shadows && defaults.settings().terrain.water && defaults.settings().terrain.grass);
+    CHECK(defaults.settings().lighting.shadows && defaults.settings().terrain.water && defaults.settings().terrain.grass &&
+          defaults.settings().terrain.trees && defaults.settings().terrain.forestDensity == 1.0f);
 
     // PBR i funkcje oswietlenia w shaderach uzytkownika.
     const shader::CompiledSurface pbr = shader::compileSurfaceShader(
@@ -1364,6 +1442,13 @@ void surfaceEffects() {
     CHECK(!graphicsPreset(GraphicsQuality::Medium).grassShadows && graphicsPreset(GraphicsQuality::High).grassShadows);
     // Odrzucanie malych obiektow: mocniejsze na nizszych presetach.
     CHECK(graphicsPreset(GraphicsQuality::Low).minObjectSize > graphicsPreset(GraphicsQuality::Epic).minObjectSize);
+    // Drzewa: dalej i wiecej pelnych siatek na wyzszych presetach.
+    CHECK(graphicsPreset(GraphicsQuality::Low).treeDistance < graphicsPreset(GraphicsQuality::Epic).treeDistance);
+    CHECK(graphicsPreset(GraphicsQuality::Low).treeDetail < graphicsPreset(GraphicsQuality::High).treeDetail);
+    GraphicsSettings farTrees;
+    farTrees.treeDistance = 1e6f;
+    farTrees.treeDetail = 0.0f;
+    CHECK(sanitized(farTrees).treeDistance == 5000.0f && sanitized(farTrees).treeDetail == 0.25f);
     GraphicsSettings hugeCull;
     hugeCull.minObjectSize = 5.0f;
     CHECK(sanitized(hugeCull).minObjectSize == 0.05f);
@@ -1383,7 +1468,7 @@ int main() {
     const std::vector<TestCase> tests = {
         {"chunkCoords", chunkCoords},       {"floatingOrigin", floatingOrigin},
         {"terrainDeterminism", terrainDeterminism}, {"chunkMesh", chunkMesh},
-        {"frustum", frustum},               {"distanceCulling", distanceCulling},
+        {"frustum", frustum},               {"distanceCulling", distanceCulling}, {"trees", trees},
         {"streaming", streaming},
         {"sceneHierarchy", sceneHierarchy}, {"sceneSerialization", sceneSerialization},
         {"picking", picking},               {"primitives", primitives},

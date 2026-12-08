@@ -2,6 +2,7 @@
 
 #include "kaput/geometry/MeshData.h"
 #include "kaput/world/TerrainGenerator.h"
+#include "kaput/world/TreeInstance.h"
 #include "kaput/world/WorldTypes.h"
 
 #include <cstdint>
@@ -22,6 +23,7 @@ struct ChunkMeshData {
     std::vector<std::uint32_t> indices;
     float minY = 0.0f;
     float maxY = 0.0f;
+    std::vector<TreeInstance> trees; // drzewa i krzewy (world::placeTrees; WorldStreamer z placeTrees = true)
 };
 
 // Buduje siatke terenu dla chunka. Rozdzielczosc = baseResolution >> lod.

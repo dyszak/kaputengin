@@ -48,7 +48,9 @@ struct TerrainSettings {
     float waterWaves = 0.35f; // stan morza: 0 = gladko, 1 = sztorm (wysokie fale, biale grzywy)
     bool grass = true;          // trawa na terenie (gestosc i zasieg: ustawienia grafiki)
     float grassHeight = 0.5f;   // srednia wysokosc zdzbla (m)
-    float wind = 0.4f;          // wiatr w trawie: 0 = cisza, 1 = wichura
+    float wind = 0.4f;          // wiatr w trawie i koronach drzew: 0 = cisza, 1 = wichura
+    bool trees = true;          // drzewa i krzewy na terenie (zasieg i szczegolowosc: ustawienia grafiki)
+    float forestDensity = 1.0f; // gestosc lasu: 0 = bez drzew, 1 = naturalna, 2 = gesty las (world::kMaxForestDensity)
 };
 
 // Fizyka sceny (w Eksploratorze: "Physics").

@@ -31,6 +31,8 @@ struct GraphicsSettings {
     bool grassShadows = true;           // zdzbla rzucaja cienie (bliskie kaskady, do ~40 m)
     float minObjectSize = 0.0025f;      // odrzucanie z odleglosci: Party mniejsze na ekranie (srednica / wysokosc
                                         // ekranu) nie sa rysowane ani nie rzucaja cienia; 0 = wylaczone
+    float treeDistance = 1500.0f;       // zasieg drzew (m; dalej impostory znikaja), 0 = bez drzew
+    float treeDetail = 1.0f;            // mnoznik odleglosci pelnych siatek drzew (dalej uproszczone i impostory)
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };
@@ -50,16 +52,16 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
     s.quality = q;
     switch (q) {
     case GraphicsQuality::Low:
-        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0, false, false, 8, 0.0f, 20.0f, false, false, 0.006f};
+        s = {q, 1, 0.75f, 1024, 0.5f, false, 64, false, 0, false, false, 8, 0.0f, 20.0f, false, false, 0.006f, 500.0f, 0.5f};
         break;
     case GraphicsQuality::Medium:
-        s = {q, 1, 0.75f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f, true, false, 0.004f}; // upscaling TAA
+        s = {q, 1, 0.75f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f, true, false, 0.004f, 900.0f, 0.75f}; // upscaling TAA
         break;
     case GraphicsQuality::High:
-        s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12, 70.0f, 45.0f, true, true, 0.0025f};
+        s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12, 70.0f, 45.0f, true, true, 0.0025f, 1500.0f, 1.0f};
         break;
     case GraphicsQuality::Epic:
-        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16, 110.0f, 70.0f, true, true, 0.0015f};
+        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16, 110.0f, 70.0f, true, true, 0.0015f, 2500.0f, 1.5f};
         break;
     default:
         break;
@@ -79,6 +81,8 @@ inline GraphicsSettings sanitized(GraphicsSettings s) {
     s.grassDistance = std::clamp(s.grassDistance, 0.0f, 300.0f);
     s.grassDensity = std::clamp(s.grassDensity, 1.0f, 200.0f);
     s.minObjectSize = std::clamp(s.minObjectSize, 0.0f, 0.05f);
+    s.treeDistance = std::clamp(s.treeDistance, 0.0f, 5000.0f);
+    s.treeDetail = std::clamp(s.treeDetail, 0.25f, 3.0f);
     return s;
 }
 

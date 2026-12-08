@@ -642,7 +642,18 @@ void terrainProperties(EditorContext& ctx) {
     row("Wiatr");
     ImGui::SliderFloat("##wind", &t.wind, 0.0f, 1.0f, "%.2f");
     trackEdit(ctx);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Jak mocno wiatr kołysze trawą: 0 = cisza, 1 = wichura.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Jak mocno wiatr kołysze trawą i koronami drzew: 0 = cisza, 1 = wichura.");
+    row("Drzewa");
+    if (ImGui::Checkbox("##trees", &t.trees)) ctx.dirty = true;
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Proceduralne drzewa i krzewy: lasy i polany, wyżej iglaste.\n"
+                          "Pnie drzew mają kolizje. Zasięg i szczegółowość: Widok → Grafika.");
+    row("Gęstość lasu");
+    ImGui::SliderFloat("##forestDensity", &t.forestDensity, 0.0f, 2.0f, "%.2f");
+    trackEdit(ctx);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0 = bez drzew, 1 = naturalna, 2 = gęsty las (więcej drzew także na polanach).");
     ImGui::EndTable();
     ImGui::TextDisabled("Teren jest generowany proceduralnie i nieskończony.");
 }

@@ -7,6 +7,7 @@
 #include "kaput/render/MeshRenderer.h"
 #include "kaput/render/Renderer.h"
 #include "kaput/render/TerrainRenderer.h"
+#include "kaput/render/TreeRenderer.h"
 #include "kaput/scene/Scene.h"
 #include "kaput/world/FloatingOrigin.h"
 #include "kaput/world/TerrainGenerator.h"
@@ -27,6 +28,7 @@ struct SceneRenderStats {
     std::uint32_t lights = 0;        // swiatla w klatce (po odrzuceniu i limicie jakosci)
     std::uint32_t lightsDropped = 0; // wpisy klastrow pominiete przez limit
     TerrainRenderStats terrain;
+    TreeRenderStats trees;
     MeshRenderStats meshes;
     world::StreamingStats streaming;
 };
@@ -73,6 +75,7 @@ private:
     std::unique_ptr<world::WorldStreamer> m_streamer;
     std::unique_ptr<TextureCache> m_textures;
     std::unique_ptr<TerrainRenderer> m_terrainRenderer;
+    std::unique_ptr<TreeRenderer> m_treeRenderer;
     std::unique_ptr<MeshRenderer> m_meshRenderer;
     std::unique_ptr<EnvironmentRenderer> m_environment;
     std::optional<scene::TerrainSettings> m_appliedTerrain;

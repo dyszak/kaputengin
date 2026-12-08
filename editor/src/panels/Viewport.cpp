@@ -176,6 +176,8 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
         ImGui::Text("Party: %zu/%zu (odrzucone z odległości: %zu)", s.meshes.drawnParts, s.meshes.parts,
                     s.meshes.distanceCulled);
         ImGui::Text("Światła: %u", s.lights);
+        if (s.trees.chunks > 0)
+            ImGui::Text("Drzewa: %zu chunków, %zu tys. kandydatów", s.trees.chunks, s.trees.trees / 1000);
         if (ctx.physics) {
             const auto& ps = ctx.physics->stats();
             ImGui::Text("Fizyka: %zu ciał (%zu ruchome, %zu aktywne), teren %zu, %.2f ms", ps.bodies,

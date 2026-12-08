@@ -61,8 +61,12 @@
      trawy przez Party i postać gracza, teren pod trawą przyciemniony bez granicy zasięgu; spokojny wiatr dla
      wysokiej trawy, płynne LOD (geomorfing, stopniowe przerzedzanie), łąka w oddali na terenie (łaty, fale
      powiewów). Dalej: kwiaty/odmiany źdźbeł, kępy na plaży, składanie krótkich źdźbeł, trwałe ślady zgniecenia.
-   - [ ] 1.4 **Drzewa i krzewy** – proceduralne drzewa rozmieszczane na terenie (jak trawa: na GPU), LOD
-     i impostory w oddali, wiatr w koronach, cienie.
+   - [x] 1.4 **Drzewa i krzewy** – proceduralne drzewa (3 gatunki × 3 odmiany: liściaste, iglaste, krzewy; pień
+     i gałęzie z rurek, liście/igły na kartach rysowane shaderem), rozmieszczenie per chunk (lasy i polany,
+     wyżej iglaste, gęstość lasu w scenie), wybór na GPU (odległość, kadr, kaskady cieni), 2 poziomy siatek
+     i impostory (atlas 8 kierunków, kolor + normalne) z przejściami ditherem, wiatr w koronach (te same powiewy
+     co trawa), cienie, wektory ruchu, kolizje pni. Dalej: więcej gatunków i opadłe liście, impostory oktaedryczne
+     (widok z góry), cienie impostorów w dalekiej kaskadzie, edycja/sadzenie drzew w edytorze.
    - [ ] 1.5 **Cienie lamp** – mapy cieni dla reflektorów i lamp punktowych (atlas, budżet wg odległości).
    - [ ] 1.6 **Mgła wolumetryczna** – mgła i promienie słońca (god rays) przez froxele, światła lamp w mgle.
    - [ ] 1.7 **Chmury taniej i ostrzej** – raymarching w niższej rozdzielczości z akumulacją w czasie.

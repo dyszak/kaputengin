@@ -104,7 +104,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   Niebo, słońce, chmury i wieczorne barwy liczą się z tych ustawień.
 - **Terrain**: **Woda** (morze na wysokości 0: fale, załamanie światła, przejrzystość zależna od głębokości, piana
   przy brzegu, odbicia), **Kolor wody** (kolor głębi), **Mętność wody** (0 = krystalicznie czysta), **Stan morza** (0 = gładka tafla, 1 = sztorm z białymi grzywami), **Trawa** (źdźbła na łąkach – nie
-  na plaży, skałach i śniegu), **Wysokość trawy** i **Wiatr** (kołysanie trawy). Tekstury terenu:
+  na plaży, skałach i śniegu), **Wysokość trawy** i **Wiatr** (kołysanie trawy i koron drzew), **Drzewa**
+  (lasy i polany, wyżej iglaste; pnie mają kolizje) i **Gęstość lasu** (0 = bez drzew, 1 = naturalna, 2 = gęsty). Tekstury terenu:
   `assets/textures/terrain/{grass,rock,sand,snow}.png` (podmień pliki – hot reload; brak pliku = kolor jednolity).
 - **Lighting → Ekspozycja i efekty**: automatyczna ekspozycja, ekspozycja (EV), bloom (poświata jasnych miejsc),
   kontrast, nasycenie, temperatura barwowa, winieta. Zapisywane w scenie.
@@ -119,9 +120,10 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   **Wygładzanie czasowe (TAA)**, **Cienie otoczenia (SSAO)**, **Oświetlenie z otoczenia (IBL)** (światło i odbicia
   z nieba z chmurami), **Chmury** (płaskie / niska / wysoka / epicka) i
   **Trawa** (wyłączona / 45 m / 70 m / 110 m – zasięg i gęstość; na Niskiej bez trawy), **Cienie trawy** (źdźbła
-  rzucają cień; od Wysokiej), **Odrzucanie małych obiektów** (distance culling: Party mniejsze na ekranie niż próg
+  rzucają cień; od Wysokiej), **Drzewa** (wyłączone / 500 m / 900 m / 1,5 km / 2,5 km – zasięg i odległość
+  pełnych siatek), **Odrzucanie małych obiektów** (distance culling: Party mniejsze na ekranie niż próg
   nie są rysowane; wyłączone / minimalne / słabe / średnie / mocne) (wtedy jakość = Własna). Zmiana od razu; to
-  ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł i Partów odrzuconych z odległości.
+  ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości i drzew w zasięgu.
 
 ## Materiały (własne shadery)
 

@@ -168,6 +168,8 @@ std::string SceneSerializer::toJson(const Scene& scene) {
         {"grass", s.terrain.grass},
         {"grassHeight", s.terrain.grassHeight},
         {"wind", s.terrain.wind},
+        {"trees", s.terrain.trees},
+        {"forestDensity", s.terrain.forestDensity},
     };
     root["physics"] = {
         {"gravity", vec3ToJson(s.physics.gravity)},
@@ -230,6 +232,8 @@ bool SceneSerializer::fromJson(Scene& scene, const std::string& text, std::strin
             s.terrain.grass = it->value("grass", s.terrain.grass);
             s.terrain.grassHeight = it->value("grassHeight", s.terrain.grassHeight);
             s.terrain.wind = it->value("wind", s.terrain.wind);
+            s.terrain.trees = it->value("trees", s.terrain.trees);
+            s.terrain.forestDensity = std::clamp(it->value("forestDensity", s.terrain.forestDensity), 0.0f, 2.0f);
         }
         if (const auto it = root.find("physics"); it != root.end()) {
             s.physics.gravity = vec3FromJson(it->value("gravity", json()), s.physics.gravity);

@@ -54,6 +54,12 @@ Kolizja terenu to statyczne `MeshShape` per chunk (256 m), zbudowane z tej samej
 gracza i promieni `raycast` (chunk pod obiektem + sąsiedni, gdy obiekt jest < 16 m od krawędzi) i znikają po
 5 s nieużywania. Teren jest wyłączony, gdy `terrain.enabled = false` w scenie.
 
+Razem z chunkiem powstaje osobne ciało statyczne z **pniami drzew** (`StaticCompoundShape` z cylindrów): te same
+drzewa co w rendererze (`world::placeTrees` z siatki chunka, obecne przy `terrain.forestDensity` ze sceny,
+tylko przy `terrain.trees`), promień i wysokość pnia do pierwszych gałęzi z pełnej siatki rodzaju
+(`geometry::generateTree`). Korony i krzewy nie mają kolizji. Pnie zachowują się jak teren (`raycast` daje
+`part = 0`).
+
 ## Warstwy kolizji
 
 | Warstwa obiektu | Kto | Zderza się z |

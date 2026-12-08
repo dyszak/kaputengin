@@ -177,6 +177,26 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             ImGui::MenuItem("Cienie trawy", nullptr, &custom.grassShadows);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Źdźbła rzucają cień (na siebie i teren) w bliskich kaskadach cieni.");
+            if (ImGui::BeginMenu("Drzewa")) {
+                struct Level {
+                    float distance, detail;
+                    const char* label;
+                };
+                const Level levels[] = {{0.0f, 1.0f, "Wyłączone"},       {500.0f, 0.5f, "Niska (500 m)"},
+                                        {900.0f, 0.75f, "Średnia (900 m)"}, {1500.0f, 1.0f, "Wysoka (1,5 km)"},
+                                        {2500.0f, 1.5f, "Epicka (2,5 km)"}};
+                for (const Level& l : levels) {
+                    const bool current = g.treeDistance == l.distance && (l.distance == 0.0f || g.treeDetail == l.detail);
+                    if (ImGui::MenuItem(l.label, nullptr, current)) {
+                        custom.treeDistance = l.distance;
+                        custom.treeDetail = l.detail;
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Zasięg drzew i odległość pełnych siatek (dalej uproszczone, potem impostory).\n"
+                                  "Drzewa w scenie włącza Terrain → Drzewa.");
             if (ImGui::BeginMenu("Odrzucanie małych obiektów")) {
                 const std::pair<float, const char*> levels[] = {
                     {0.0f, "Wyłączone"}, {0.0015f, "Minimalne"}, {0.0025f, "Słabe"}, {0.004f, "Średnie"},
