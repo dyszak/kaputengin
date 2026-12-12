@@ -96,6 +96,13 @@
      od LOD) i siatki terenu, kompaktowanie w grupie (jeden `atomicAdd` na kubełek), `multiDrawIndirect`
      z `firstInstance`; ~1,4 mln miejsc w zasięgu na Epickiej przy ~90 FPS. Dalej: `drawIndirectCount`
      i listy bez stałych pojemności (sumy prefiksowe), gdy rysowanie przejdzie na klastry (1.7).
+   - [x] 1.6b **Pomiar wydajności (baseline)** – timery GPU per przebieg (timestampy Vulkan; czas GPU zamiast
+     samego FPS, który ogranicza VSync) w statystykach edytora i openworld; tryb pomiaru w openworld (`--bench`:
+     stała kamera bez wejścia, rozgrzewka, średnie z kilku sekund, wynik do pliku, gęstość i zasięg lasu z linii
+     poleceń); zestaw ujęć (las z bliska, z góry, horyzont) i wyniki obecnego lasu (siatki + impostory)
+     w `docs/PERFORMANCE.md` – punkt odniesienia dla kolejnych kroków (każdy krok grafiki dopisuje tam pomiar).
+     Wynik (RTX 4060, 1600 × 900, Epicka): 82–100 FPS, klatka ograniczona przez GPU; drzewa 0,2 ms wyboru
+     + 0,6–1,35 ms rysowania, najdroższe niebo z chmurami (3,8–7 ms); zasięg lasu ogranicza zasięg terenu.
    - [ ] 1.7 **Wirtualna geometria: klastry i visibility buffer** – rdzeń jak Nanite: siatki dzielone na klastry
      (~128 trójkątów) z hierarchią uproszczeń (DAG, meshoptimizer `clusterlod`), błąd geometryczny i obrys każdej
      grupy; budowa w wątkach `JobSystem`, cache na dysku. Na GPU: przejście drzewa BVH instancji → klastrów
@@ -122,6 +129,9 @@
    - [ ] 1.11 **Proxy bez danych instancji** – najdalszy las (od ~1–2 km) to jedna reprezentacja na komórkę:
      woksele komórki (pokrycie i kolor lasu) liczone na GPU z rozmieszczenia (1.6), bez ani jednej instancji;
      koszt jak teren, niezależny od liczby drzew. Ciągłe przejście proxy ↔ drzewa przez błąd w pikselach.
+   - [ ] 1.11b **Test lasu docelowego** – po 1.9–1.11 (klastry, woksele, proxy): pełne testy gęstości i zasięgu
+     (gęstość 1–2, zasięg do horyzontu, miliony drzew w zasięgu) na tych samych ujęciach co baseline; cel – stałe
+     60 FPS na Epickiej; strojenie progów błędu, zasięgów wokseli i proxy w presetach; wyniki w `PERFORMANCE.md`.
    - [ ] 1.12 **Wirtualne mapy cieni (VSM)** – zamiast 4 kaskad: wirtualna mapa 16k × 16k w stronach (np. 128 px)
      alokowanych tylko tam, gdzie piksele ekranu ich potrzebują; strony z cache – przerysowywane tylko po zmianie
      (ruch słońca, ruchome obiekty, wiatr blisko kamery); rasteryzacja tym samym potokiem klastrów (1.7), daleko

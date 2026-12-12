@@ -125,7 +125,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   nie są rysowane; wyłączone / minimalne / słabe / średnie / mocne), **Odrzucanie zasłoniętych (Hi-Z)** (occlusion
   culling: drzewa za wzgórzami i innymi obiektami nie są rysowane) (wtedy jakość = Własna). Zmiana od razu; to
   ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew
-  w zasięgu i drzew odrzuconych jako zasłonięte.
+  w zasięgu i drzew odrzuconych jako zasłonięte oraz czas GPU klatki z podziałem na etapy (cienie, teren, trawa,
+  drzewa, niebo, TAA…; `docs/PERFORMANCE.md`).
 
 ## Materiały (własne shadery)
 

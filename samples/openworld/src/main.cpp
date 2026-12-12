@@ -18,6 +18,11 @@
 //            --ibl 0|1  (oswietlenie z otoczenia)
 //            --scale 0.5..2  (rozdzielczosc sceny; < 1 z TAA = upscaling TAA)
 //            --taa 0|1  (wygladzanie czasowe)
+//            --trees <m>, --tree-detail <x>, --occlusion 0|1  (zasieg i szczegolowosc lasu, odrzucanie Hi-Z)
+//            --density 0..2  (gestosc lasu)
+//            --bench <s> [--bench-out plik] [--label tekst]  (pomiar wydajnosci: stala kamera bez wejscia,
+//                bez VSync; czeka na wczytanie terenu, 3 s rozgrzewki, potem <s> sekund pomiaru; wynik do logu
+//                i jako wiersz tabeli Markdown dopisany do pliku; potem wyjscie - docs/PERFORMANCE.md)
 
 #include <kaput/Engine.h>
 #include <kaput/camera/FlyCamera.h>
@@ -27,10 +32,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <imgui.h>
 #include <memory>
+#include <string>
+#include <vector>
 
 using namespace kaput;
 
@@ -47,6 +55,13 @@ public:
     void setClouds(float cover) { m_scene.settings().lighting.cloudCover = cover; }
     void setWind(float wind) { m_scene.settings().terrain.wind = wind; }
     void setGrassHeight(float h) { m_scene.settings().terrain.grassHeight = h; }
+    void setForestDensity(float d) { m_scene.settings().terrain.forestDensity = d; }
+    // Tryb pomiaru (--bench): sekundy pomiaru, plik wynikow (pusty = tylko log), etykieta wiersza.
+    void setBenchmark(double seconds, std::string out, std::string label) {
+        m_benchSeconds = seconds;
+        m_benchOut = std::move(out);
+        m_benchLabel = std::move(label);
+    }
 
     void onInit(Engine& engine) override {
         m_sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
@@ -79,8 +94,10 @@ public:
         if (input.pressed(Key::F2)) m_camera.position.x += 100'000.0;
         if (input.pressed(Key::F3)) resetCamera();
 
-        const bool mouseLook = window.cursorCaptured() || input.mouseDown(MouseButton::Right);
-        m_camera.update(input, dt, mouseLook);
+        if (m_benchSeconds <= 0.0) { // w trybie pomiaru kamera stoi (wejscie ignorowane)
+            const bool mouseLook = window.cursorCaptured() || input.mouseDown(MouseButton::Right);
+            m_camera.update(input, dt, mouseLook);
+        }
 
         if (auto ground = m_sceneRenderer->terrainHeight(m_camera.position.x, m_camera.position.z)) {
             m_camera.position.y = std::max(m_camera.position.y, *ground + 2.0);
@@ -101,9 +118,10 @@ public:
         m_time += dt;
         scene::Entity block{m_block, &m_scene};
         block.transform().position.x = -30.0 + 45.0 * std::sin(m_time * 0.8);
+        if (m_benchSeconds > 0.0) updateBenchmark(engine, dt);
     }
 
-    void onGui(Engine&) override {
+    void onGui(Engine& engine) override {
         // Prosty overlay ze statystykami (Dear ImGui).
         const auto& s = m_sceneRenderer->stats();
         ImGui::SetNextWindowPos(ImVec2(10, 10));
@@ -124,6 +142,17 @@ public:
                         "zasloniete (Hi-Z): %zu tys.",
                         s.trees.chunks, s.trees.trees / 1000, s.trees.cells, s.trees.present / 1000, s.trees.visible / 1000,
                         s.trees.occluded / 1000);
+        const GpuTimings& gpu = engine.renderer().gpuTimings();
+        if (gpu.available) {
+            ImGui::Text("GPU: %.2f ms", gpu.totalMs);
+            for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
+                if (gpu.ms[i] >= 0.05f)
+                    ImGui::Text("  %-22s %6.2f ms", gpuPhaseName(static_cast<GpuPhase>(i)), gpu.ms[i]);
+        }
+        if (m_benchSeconds > 0.0)
+            ImGui::Text("Pomiar: %s %.1f s", m_benchState == Bench::Loading ? "wczytywanie" :
+                                              m_benchState == Bench::Warmup ? "rozgrzewka" : "pomiar",
+                        m_benchTime);
         ImGui::End();
     }
 
@@ -134,6 +163,73 @@ public:
     void onShutdown(Engine&) override { m_sceneRenderer.reset(); }
 
 private:
+    enum class Bench { Loading, Warmup, Measure };
+
+    void updateBenchmark(Engine& engine, double dt) {
+        const auto& s = m_sceneRenderer->stats();
+        m_benchTime += dt;
+        if (m_benchState == Bench::Loading) {
+            // Teren wczytany: wszystkie chunki w pamieci i brak zadan (najwyzej 60 s czekania).
+            const bool ready = s.streaming.desiredChunks > 0 && s.streaming.residentChunks == s.streaming.desiredChunks &&
+                               s.streaming.jobsInFlight == 0;
+            if (ready || m_benchTime > 60.0) {
+                m_benchState = Bench::Warmup;
+                m_benchTime = 0.0;
+            }
+            return;
+        }
+        if (m_benchState == Bench::Warmup) {
+            if (m_benchTime >= 3.0) {
+                m_benchState = Bench::Measure;
+                m_benchTime = 0.0;
+                m_frameMs.clear();
+                m_gpuSum = {};
+                m_gpuFrames = 0;
+            }
+            return;
+        }
+        m_frameMs.push_back(static_cast<float>(dt * 1000.0));
+        const GpuTimings& gpu = engine.renderer().gpuTimingsLast();
+        if (gpu.available) {
+            for (std::size_t i = 0; i < kGpuPhaseCount; ++i) m_gpuSum.ms[i] += gpu.ms[i];
+            m_gpuSum.totalMs += gpu.totalMs;
+            ++m_gpuFrames;
+        }
+        if (m_benchTime < m_benchSeconds) return;
+        finishBenchmark(engine);
+        engine.quit();
+    }
+
+    void finishBenchmark(Engine& engine) {
+        const auto& s = m_sceneRenderer->stats();
+        double sum = 0.0;
+        for (float v : m_frameMs) sum += v;
+        const double avgMs = m_frameMs.empty() ? 0.0 : sum / static_cast<double>(m_frameMs.size());
+        std::vector<float> sorted = m_frameMs;
+        std::sort(sorted.begin(), sorted.end());
+        const double p99 = sorted.empty() ? 0.0 : sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)];
+        const auto n = static_cast<float>(std::max(m_gpuFrames, 1));
+        auto gpu = [&](GpuPhase p) { return m_gpuSum.ms[static_cast<std::size_t>(p)] / n; };
+        const glm::ivec2 ext = engine.window().framebufferSize();
+        char line[1024];
+        std::snprintf(line, sizeof line,
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu |",
+                      m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
+                      avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows), gpu(GpuPhase::Trees),
+                      gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
+                      s.trees.trees / 1000, s.trees.present / 1000, s.trees.visible / 1000);
+        log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
+        for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
+            log::info("  {:<24} {:.2f} ms", gpuPhaseName(static_cast<GpuPhase>(i)), m_gpuSum.ms[i] / n);
+        log::info("{}", line);
+        if (!m_benchOut.empty()) {
+            if (std::FILE* f = std::fopen(m_benchOut.c_str(), "a")) {
+                std::fprintf(f, "%s\n", line);
+                std::fclose(f);
+            }
+        }
+    }
+
     void resetCamera() {
         m_camera.position = m_start;
         m_camera.yawDeg = m_startYaw;
@@ -150,6 +246,14 @@ private:
     world::WorldPos m_start{0.0, 200.0, 0.0};
     float m_startYaw = -90.0f;
     float m_startPitch = -10.0f;
+    // Tryb pomiaru (--bench).
+    double m_benchSeconds = 0.0;
+    std::string m_benchOut, m_benchLabel;
+    Bench m_benchState = Bench::Loading;
+    double m_benchTime = 0.0;
+    std::vector<float> m_frameMs;
+    GpuTimings m_gpuSum;
+    int m_gpuFrames = 0;
 };
 
 int main(int argc, char** argv) {
@@ -174,6 +278,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--trees")) config.graphics.treeDistance = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--tree-detail")) config.graphics.treeDetail = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--occlusion")) config.graphics.occlusionCulling = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--bench")) config.window.vsync = false; // pomiar bez limitu klatek
         Engine engine(config);
         OpenWorldSample app;
         for (int i = 1; i + 5 < argc; ++i) {
@@ -187,6 +292,16 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--clouds")) app.setClouds(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--wind")) app.setWind(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--grass-height")) app.setGrassHeight(static_cast<float>(std::atof(argv[i + 1])));
+            else if (!std::strcmp(argv[i], "--density")) app.setForestDensity(static_cast<float>(std::atof(argv[i + 1])));
+        {
+            double benchSeconds = 0.0;
+            std::string out, label;
+            for (int i = 1; i + 1 < argc; ++i)
+                if (!std::strcmp(argv[i], "--bench")) benchSeconds = std::atof(argv[i + 1]);
+                else if (!std::strcmp(argv[i], "--bench-out")) out = argv[i + 1];
+                else if (!std::strcmp(argv[i], "--label")) label = argv[i + 1];
+            if (benchSeconds > 0.0) app.setBenchmark(benchSeconds, std::move(out), std::move(label));
+        }
         return engine.run(app);
     } catch (const std::exception& e) {
         log::error("Fatal: {}", e.what());

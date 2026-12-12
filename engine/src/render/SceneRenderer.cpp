@@ -189,6 +189,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     if (grass)
         m_meshRenderer->nearbyBounds(glm::vec3(uniforms.cameraPos), grassParams.distance,
                                      TerrainRenderer::kMaxGrassBenders, m_grassBenders);
+    m_renderer.gpuPhase(GpuPhase::GrassCull);
     m_terrainRenderer->prepareGrass(cmd, frustum, m_origin.origin(), camera.position,
                                     grass ? grassParams : GrassParams{.distance = 0.0f}, m_grassBenders);
     const bool grassShadows = grass && grassParams.shadows;
@@ -200,6 +201,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                 .wind = terrain.wind,
                                 .shadowDistance = shadows ? shadowDistance : 0.0f};
     // Odrzucanie zaslonietych: przebieg 1 z piramida Hi-Z poprzedniej klatki, przebieg 2 po nieprzezroczystych.
+    m_renderer.gpuPhase(GpuPhase::TreeCull);
     m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams,
                             sceneCopy && m_renderer.hizHistoryValid());
     if (m_treeRenderer->occlusionActive())
@@ -219,9 +221,13 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const bool water = terrain.enabled && terrain.water;
     m_terrainRenderer->render(frame, frustum, m_origin.origin(), options.wireframe, water,
                               terrain.grass ? terrain.wind : -1.0f);
+    m_renderer.gpuPhase(GpuPhase::Grass);
     if (grass) m_terrainRenderer->renderGrass(frame, grassParams);
+    m_renderer.gpuPhase(GpuPhase::Trees);
     m_treeRenderer->render(cmd);
+    m_renderer.gpuPhase(GpuPhase::Parts);
     m_meshRenderer->renderOpaque(cmd);
+    m_renderer.gpuPhase(GpuPhase::Sky);
     m_environment->renderSky(cmd, uniforms.invViewProj);
     if (sceneCopy) m_renderer.beginTransparentPass();
     m_treeRenderer->renderOccluded(cmd); // drzewa odsloniete w tej klatce (przebieg 2 Hi-Z)

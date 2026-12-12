@@ -18,7 +18,7 @@ Uruchamianie: `build\mingw-release\editor\kaputstudio.exe` (edytor), `build\ming
 
 ## Struktura
 - `engine/` silnik, `editor/` Kaput Studio (panele w `editor/src/panels/`, jeden plik = jeden panel), `samples/` przykładowe gry, `tests/` testy, `docs/` dokumentacja.
-- Szczegóły: `docs/ARCHITECTURE.md`, `docs/EDITOR.md`, `docs/SCENE_FORMAT.md`, `docs/SCRIPTING.md`, `docs/PHYSICS.md`, `docs/SHADERS.md`, `docs/CONTRIBUTING.md` (jak dodać komponent/shader/panel), `docs/ROADMAP.md`. Aktualizuj je razem z kodem.
+- Szczegóły: `docs/PERFORMANCE.md` (pomiary, `openworld --bench`; każdy krok grafiki dopisuje pomiar, nowy kosztowny przebieg = nowy `GpuPhase`), `docs/ARCHITECTURE.md`, `docs/EDITOR.md`, `docs/SCENE_FORMAT.md`, `docs/SCRIPTING.md`, `docs/PHYSICS.md`, `docs/SHADERS.md`, `docs/CONTRIBUTING.md` (jak dodać komponent/shader/panel), `docs/ROADMAP.md`. Aktualizuj je razem z kodem.
 
 ## Architektura
 - `kaput_core` (engine/src/core, math, geometry, world, scene): bez Vulkan/GLFW/ImGui, w pełni testowalne w `tests/`.

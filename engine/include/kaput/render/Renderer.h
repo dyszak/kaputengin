@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kaput/render/DepthPyramid.h"
+#include "kaput/render/GpuTimer.h"
 #include "kaput/render/GraphicsSettings.h"
 #include "kaput/render/PostProcess.h"
 #include "kaput/render/ScreenEffects.h"
@@ -155,6 +156,13 @@ public:
     [[nodiscard]] bool hizHistoryValid() const {
         return m_graphics.occlusionCulling && m_hizBuiltFrame != kNoFrame && m_hizBuiltFrame + 1 == m_frameNumber;
     }
+    // Pomiar czasu GPU: etap klatki od tego miejsca w buforze polecen (Renderer sam oznacza przebiegi;
+    // SceneRenderer dzieli przygotowanie i scene na rodzaje obiektow). Wyniki z opoznieniem kFramesInFlight.
+    void gpuPhase(GpuPhase phase) {
+        if (m_inFrame) m_gpuTimer->phase(m_current.cmd, phase);
+    }
+    [[nodiscard]] const GpuTimings& gpuTimings() const { return m_gpuTimer->smoothed(); }     // wygladzone
+    [[nodiscard]] const GpuTimings& gpuTimingsLast() const { return m_gpuTimer->last(); }     // ostatnia klatka
     // Upscaling TAA aktywny (renderScale < 1 i TAA): postprocess w rozdzielczosci okna.
     [[nodiscard]] bool taaUpscaling() const { return m_appliedUpscale; }
 
@@ -299,6 +307,7 @@ private:
     std::function<void(VkCommandBuffer)> m_velocityDraw;
     std::function<void(VkCommandBuffer)> m_occlusionPass;
     std::unique_ptr<DepthPyramid> m_hiz; // piramida Hi-Z (set 0 / binding 9)
+    std::unique_ptr<GpuTimer> m_gpuTimer; // czasy etapow klatki na GPU
     static constexpr std::uint64_t kNoFrame = ~std::uint64_t{0};
     std::uint64_t m_hizBuiltFrame = kNoFrame;
     [[nodiscard]] bool wantsUpscale() const { return m_graphics.taa && m_graphics.renderScale < 0.999f; }

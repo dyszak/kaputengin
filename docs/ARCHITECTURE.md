@@ -168,6 +168,9 @@ Renderer::endFrame                    submit + present
   samym celu (`LOAD`). Set 0 / binding 5 = kolor, 6 = głębia; w shaderach `sceneColor`, `sceneDepth`,
   `scenePosition`, `screenUv`, SSR `kaputScreenReflection` (z `FrameUniforms::invViewProj` i `sceneParams`). Woda
   i materiały przezroczyste dostają refrakcję, głębokość wody i odbicia; nieprzezroczyste widzą poprzednią klatkę.
+- **Czasy GPU** (`render/GpuTimer`, `Renderer::gpuPhase`, `gpuTimings`): timestampy Vulkan przy zmianie etapu
+  klatki (`GpuPhase`), czytane bez czekania po plocie klatki w locie; etapy przebiegów stawia `Renderer`,
+  rodzaje obiektów `SceneRenderer`. Wyświetlane w statystykach widoku; pomiary i tryb `--bench`: `PERFORMANCE.md`.
 - **Piramida Hi-Z** (`render/DepthPyramid`, `hiz.comp`; `GraphicsSettings::occlusionCulling`, włączone we wszystkich
   presetach): w `beginTransparentPass` zaraz po kopii głębi compute buduje mipy najdalszej głębi (reverse-Z:
   minimum) – mip 0 = pół rozdzielczości sceny, dalej po połowie do 1 × 1; przy nieparzystych rozmiarach teksel bierze

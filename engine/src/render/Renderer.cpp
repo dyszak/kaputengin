@@ -75,6 +75,7 @@ Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) 
     m_effects = std::make_unique<ScreenEffects>(*this);
     m_skyProbe = std::make_unique<SkyProbe>(*this);
     m_hiz = std::make_unique<DepthPyramid>(*this);
+    m_gpuTimer = std::make_unique<GpuTimer>(*m_context, kFramesInFlight);
     writeEnvironmentDescriptors();
     createSwapchainResources();
     createShadowMap(m_graphics.shadowMapSize);
@@ -112,6 +113,7 @@ Renderer::~Renderer() {
     destroySwapchainResources();
     m_effects.reset();
     m_hiz.reset();
+    m_gpuTimer.reset();
     m_skyProbe.reset();
     m_post.reset();
     for (auto& f : m_frames) {
@@ -629,6 +631,9 @@ FrameContext* Renderer::beginFrame() {
                                              .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     KAPUT_VK_CHECK(vkBeginCommandBuffer(frame.cmd, &beginInfo));
 
+    const auto slot = static_cast<std::uint32_t>(frameNumber % kFramesInFlight);
+    m_gpuTimer->collect(slot); // plot tej klatki w locie juz zasygnalizowany
+    m_gpuTimer->begin(frame.cmd, slot);
     recordUploads(frame.cmd);
 
     const VkImageAspectFlags depthAspect =
@@ -713,6 +718,7 @@ void Renderer::beginShadowPass(std::uint32_t cascade) {
         throw std::logic_error("Renderer::beginShadowPass: zla kolejnosc przebiegow");
     updateEnvironment();
     VkCommandBuffer cmd = m_current.cmd;
+    m_gpuTimer->phase(cmd, GpuPhase::Shadows);
     const VkPipelineStageFlags2 depthStages =
         VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
     if (!m_shadowWritten) {
@@ -762,6 +768,7 @@ void Renderer::beginMainPass() {
     endShadowPass();
     updateEnvironment();
     VkCommandBuffer cmd = m_current.cmd;
+    m_gpuTimer->phase(cmd, GpuPhase::Opaque);
     if (m_shadowWritten) {
         VkImageMemoryBarrier2 b = imageBarrier(
             m_shadowImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
@@ -837,6 +844,7 @@ void Renderer::beginTransparentPass() {
     m_transparentDone = true;
     VkCommandBuffer cmd = m_current.cmd;
     vkCmdEndRendering(cmd);
+    m_gpuTimer->phase(cmd, GpuPhase::Occlusion);
     copySceneForTransparent(cmd);
     // Piramida Hi-Z z glebi nieprzezroczystych, potem drugi przebieg odrzucania zaslonietych (setOcclusionPass).
     if (m_graphics.occlusionCulling) {
@@ -848,6 +856,7 @@ void Renderer::beginTransparentPass() {
     // SSAO z glebi nieprzezroczystych, nakladane na obraz przed woda i przezroczystymi.
     const bool ssao = m_graphics.ssao && m_uniformsSet;
     if (ssao) m_effects->computeAo(cmd, frameSet(), m_frameNumber, m_graphics.ssaoSamples, 1.0f, 1.0f);
+    m_gpuTimer->phase(cmd, GpuPhase::Transparent);
     beginSceneRendering(true);
     if (ssao) m_effects->applyAo(cmd, frameSet());
 }
@@ -1002,6 +1011,7 @@ void Renderer::beginOverlayPass() {
     beginMainPass();
     if (m_pass == Pass::Main) vkCmdEndRendering(m_current.cmd);
     VkCommandBuffer cmd = m_current.cmd;
+    m_gpuTimer->phase(cmd, GpuPhase::Taa);
     // TAA potrzebuje koncowej glebi (z woda) - ponowna kopia; potem wektory ruchu obiektow (wg tej glebi).
     const bool taa = m_graphics.taa && m_uniformsSet && m_taaJitterUsed;
     if (taa) copyDepth(cmd);
@@ -1029,6 +1039,7 @@ void Renderer::beginOverlayPass() {
         m_effects->scaleWithoutTaa(cmd); // upscaling bez TAA w tej klatce (np. siatka w edytorze)
     }
     m_taaLastFrame = taa;
+    m_gpuTimer->phase(cmd, GpuPhase::Post);
     m_post->execute(cmd, m_postParams, m_graphics.bloom, static_cast<float>(m_frameDt));
 
     // Obraz koncowy: composite wypelnia caly swapchain, potem UI w tym samym przebiegu.
@@ -1046,6 +1057,7 @@ void Renderer::beginOverlayPass() {
         .colorAttachmentCount = 1,
         .pColorAttachments = &color,
     };
+    m_gpuTimer->phase(cmd, GpuPhase::Ui);
     vkCmdBeginRendering(cmd, &renderingInfo);
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(ext.width), static_cast<float>(ext.height), 0.0f, 1.0f};
     const VkRect2D scissor{{0, 0}, ext};
@@ -1065,6 +1077,7 @@ void Renderer::endFrame() {
     beginOverlayPass(); // scena (chocby wyczyszczona) zawsze przechodzi przez postprocess na ekran
     if (m_pass == Pass::Overlay) vkCmdEndRendering(frame.cmd);
     m_pass = Pass::None;
+    m_gpuTimer->end(frame.cmd);
 
     const VkImageMemoryBarrier2 toPresent = imageBarrier(
         m_swapchain->image(m_imageIndex), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

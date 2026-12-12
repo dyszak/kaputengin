@@ -176,6 +176,14 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
         ImGui::Text("Party: %zu/%zu (odrzucone z odległości: %zu)", s.meshes.drawnParts, s.meshes.parts,
                     s.meshes.distanceCulled);
         ImGui::Text("Światła: %u", s.lights);
+        // Czas GPU per etap klatki (timestampy, wygladzone); pomijamy etapy ponizej 0,05 ms.
+        const GpuTimings& gpu = ctx.engine->renderer().gpuTimings();
+        if (gpu.available) {
+            ImGui::Text("GPU: %.2f ms", gpu.totalMs);
+            for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
+                if (gpu.ms[i] >= 0.05f)
+                    ImGui::Text("  %-22s %6.2f ms", gpuPhaseName(static_cast<GpuPhase>(i)), gpu.ms[i]);
+        }
         if (s.trees.chunks > 0)
             ImGui::Text("Drzewa: %zu chunków, %zu tys. miejsc, %zu komórek, %zu tys. w komórkach, %zu tys. w kadrze, "
                         "zasłonięte (Hi-Z): %zu tys.",

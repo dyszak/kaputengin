@@ -1,0 +1,65 @@
+# Wydajność – pomiary
+
+Każdy krok grafiki z `ROADMAP.md` (pkt 1) dopisuje tu pomiar na tych samych ujęciach, żeby było widać, co dał.
+
+## Jak mierzyć
+
+- **Czasy GPU per etap** (`render/GpuTimer`): timestampy Vulkan (`vkCmdWriteTimestamp2`) przy zmianie etapu klatki;
+  czas etapu = od jego znacznika do następnego. Znaczniki przebiegów stawia `Renderer` (przygotowanie, cienie,
+  scena, kopia + Hi-Z + SSAO, przezroczyste, TAA, postprocess, kompozycja + UI), `SceneRenderer` dzieli je dalej
+  (`Renderer::gpuPhase`: wybór trawy i drzew, teren, trawa, drzewa, Party, niebo). Wyniki czytane bez czekania,
+  gdy plot klatki w locie jest już zasygnalizowany (opóźnienie 2 klatki). `Renderer::gpuTimings()` – średnia
+  wygładzona (statystyki widoku w edytorze i openworld), `gpuTimingsLast()` – ostatnia klatka. Nowy kosztowny
+  przebieg = nowy `GpuPhase` (nazwa w `gpuPhaseName`).
+- **Tryb pomiaru openworld** (`--bench <s>`): bez VSync, kamera stoi (wejście ignorowane), czeka na wczytanie
+  terenu (wszystkie chunki, brak zadań), 3 s rozgrzewki, potem `<s>` sekund pomiaru; wynik w logu (wszystkie etapy)
+  i jako wiersz tabeli Markdown dopisany do `--bench-out <plik>` (`--label <tekst>` = pierwsza kolumna). Przełączniki
+  sceny i jakości jak zwykle: `--quality`, `--density`, `--trees`, `--tree-detail`, `--occlusion`, `--grass`…
+- **Ujęcia** (`--camera x y z yaw pitch`):
+  - las z bliska: `-3560 30 -3250 90 -2` (kamera przy ziemi, las zasłania resztę),
+  - z góry: `-3560 140 -3960 90 -12` (las po horyzont),
+  - horyzont: `-3560 400 -3960 90 -3` (wysoko, wzrok na horyzont).
+
+Przykład:
+
+```powershell
+build\mingw-release\samples\openworld\openworld.exe --quality epic --camera -3560 140 -3960 90 -12 --bench 8 --bench-out bench.md --label "Epic, z gory"
+```
+
+Kolumny tabel: FPS i czas klatki CPU (średnia, 99. percentyl), GPU razem i etapy (ms), drzewa: miejsca w zasięgu
+(tys.), drzewa obecne w wybranych komórkach (tys.), drzewa w kadrze po odrzucaniu (tys.).
+
+## Baseline – las z siatek i impostorów (po 1.6, grudzień 2026)
+
+NVIDIA GeForce RTX 4060, 1600 × 900, VSync wyłączony, 8 s pomiaru. Drzewa: komórki lasu i rozmieszczenie na GPU
+(1.6), pełne / uproszczone siatki + impostory, odrzucanie Hi-Z. Zasięg terenu 12 chunków (~3 km) – drzewa dalej
+nie istnieją, więc `--trees 5000` daje tylko ~1,9 mln miejsc zamiast ~4 mln.
+
+| Ujęcie | FPS | CPU ms | p99 ms | GPU ms | Wybór drzew | Cienie | Drzewa | Trawa | Teren | Niebo | Kopia+Hi-Z+przezr. | Miejsca | Obecne | W kadrze |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Epic, las z bliska | 99 | 10.10 | 11.47 | 10.06 | 0.22 | 0.98 | 0.58 | 1.31 | 1.02 | 3.81 | 1.34 | 1437 | 70 | 5 |
+| Epic, las z bliska, bez Hi-Z | 100 | 9.97 | 11.09 | 9.93 | 0.22 | 1.02 | 0.63 | 1.33 | 0.97 | 3.75 | 1.20 | 1437 | 70 | 43 |
+| Epic, z góry | 90 | 11.14 | 12.47 | 11.11 | 0.19 | 0.69 | 0.85 | 0.00 | 1.52 | 5.86 | 1.64 | 1437 | 82 | 54 |
+| Epic, z góry, gęstość 2 | 86 | 11.59 | 13.10 | 11.57 | 0.20 | 0.69 | 1.24 | 0.00 | 1.52 | 5.91 | 1.64 | 1437 | 132 | 79 |
+| Epic, z góry, bez drzew | 97 | 10.30 | 11.62 | 10.27 | 0.13 | 0.72 | 0.00 | 0.00 | 1.78 | 5.66 | 1.63 | 0 | 0 | 0 |
+| Epic, horyzont | 86 | 11.66 | 12.91 | 11.63 | 0.19 | 0.50 | 0.85 | 0.00 | 1.18 | 6.88 | 1.68 | 1437 | 81 | 53 |
+| Epic, horyzont, gęstość 2 | 82 | 12.17 | 14.06 | 12.14 | 0.19 | 0.55 | 1.19 | 0.00 | 1.20 | 6.97 | 1.68 | 1437 | 129 | 77 |
+| Epic, horyzont, zasięg 5 km | 81 | 12.30 | 13.51 | 11.93 | 0.22 | 0.53 | 1.02 | 0.00 | 1.22 | 6.93 | 1.66 | 1859 | 100 | 73 |
+| Epic, horyzont, 5 km, gęstość 2 | 82 | 12.22 | 13.71 | 12.20 | 0.21 | 0.49 | 1.35 | 0.00 | 1.17 | 6.97 | 1.64 | 1859 | 163 | 110 |
+| High, las z bliska | 174 | 5.76 | 6.89 | 5.73 | 0.15 | 0.33 | 0.29 | 0.73 | 0.77 | 1.86 | 0.95 | 561 | 31 | 5 |
+| High, z góry | 152 | 6.56 | 7.87 | 6.53 | 0.16 | 0.23 | 0.48 | 0.00 | 1.03 | 2.87 | 1.26 | 565 | 38 | 25 |
+
+Wnioski:
+
+- **Klatka jest ograniczona przez GPU** (czas GPU ≈ czas klatki), a największy koszt to **niebo z chmurami
+  wolumetrycznymi** (3,8–7 ms na Epickiej, rośnie z widocznym niebem) – nie drzewa. Kandydat do tańszej techniki
+  (1.18: chmury w niższej rozdzielczości + rekonstrukcja czasowa).
+- **Drzewa dziś są tanie, bo jest ich mało w kadrze**: wybór 0,2 ms, rysowanie 0,6–1,35 ms przy 5–110 tys. drzew
+  w kadrze, cienie < 1 ms. Gęstość 2 kosztuje +0,4–0,5 ms. Impostory trzymają koszt, ale wyglądają płasko i znikają
+  za 1,5 km – to zastępują klastry (1.7, 1.9) i woksele (1.10).
+- **Hi-Z** w lesie z bliska odrzuca ~90% drzew w kadrze (43 → 5 tys.), ale zysk czasu jest mały, bo zasłonięte
+  impostory i tak są tanie. Przy pełnej geometrii (1.9) to odrzucanie zacznie mieć znaczenie.
+- **Zasięg drzew jest ograniczony zasięgiem terenu** (12 chunków): 5 km daje 1,9 mln miejsc. Las po horyzont
+  wymaga taniego dalekiego terenu (1.14) i proxy komórek lasu (1.11).
+- Cel 1.11b: stałe 60 FPS (16,7 ms) na Epickiej z gęstym lasem po horyzont – dziś zapas to ~4–6 ms, który zjada
+  głównie niebo.
