@@ -116,7 +116,20 @@ FetchContent_Declare(stb
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR  _no_cmake) # tylko naglowki
 
-FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo lua jolt stb)
+# --- Wirtualna geometria: meshoptimizer (klastry, upraszczanie; demo/clusterlod.h = hierarchia LOD klastrow) ---
+FetchContent_Declare(meshoptimizer
+    GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+    GIT_TAG        v1.3
+    GIT_SHALLOW    TRUE
+    SYSTEM)
+
+FetchContent_MakeAvailable(glfw glm vulkan_headers volk vma entt nlohmann_json imgui imguizmo lua jolt stb meshoptimizer)
+if(TARGET meshoptimizer)
+    set_target_properties(meshoptimizer PROPERTIES FOLDER "ThirdParty")
+    target_compile_options(meshoptimizer PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
+endif()
+add_library(kaput_clusterlod INTERFACE) # naglowek clusterlod.h (implementacja w geometry/ClusterMesh.cpp)
+target_include_directories(kaput_clusterlod SYSTEM INTERFACE ${meshoptimizer_SOURCE_DIR}/demo)
 add_library(kaput_stb INTERFACE)
 target_include_directories(kaput_stb SYSTEM INTERFACE ${stb_SOURCE_DIR})
 if(TARGET Jolt)

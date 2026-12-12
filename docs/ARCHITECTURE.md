@@ -9,7 +9,7 @@
               |
            kaput_core (core, math, geometry, world, scene, scripting, physics, shader)  <- czysta logika, bez GPU, testowana
               |
-  glm · EnTT · nlohmann_json · Lua 5.4 · Jolt Physics · (GLFW · volk · VMA · Vulkan-Headers · Dear ImGui · ImGuizmo dla kaput)
+  glm · EnTT · nlohmann_json · Lua 5.4 · Jolt Physics · meshoptimizer · (GLFW · volk · VMA · Vulkan-Headers · Dear ImGui · ImGuizmo dla kaput)
 ```
 
 Reguła zależności: **kaput_core nigdy nie dołącza nagłówków grafiki ani okna.** Dzięki temu scena, teren, picking
@@ -100,6 +100,13 @@ Renderer::endFrame                    submit + present
   Bufory: `Renderer::createDeviceBuffer`, adresy przez `Renderer::bufferAddress` (urządzenie ma włączone
   `bufferDeviceAddress`). Dalej: składanie krótkich źdźbeł w dwa, kwiaty i odmiany, kępy na plaży, ślady
   zgniecionej trawy zostające po przejściu (bufor w czasie).
+- **Zasoby klastrowe** (`geometry/ClusterMesh`, ROADMAP 1.7 – wirtualna geometria): `buildClusterMesh` dzieli
+  siatkę na klastry ≤ 128 trójkątów i buduje DAG uproszczeń (meshoptimizer `clusterlod`: grupy sąsiednich klastrów
+  upraszczane razem z zablokowanymi granicami, błąd skumulowany) oraz BVH grup (drzewo na poziom). Klaster zna sferę
+  do odrzucania, stożek normalnych, sferę i błąd swój (`lodSphere`) i rodzica (`parentSphere`); rysowany, gdy
+  `clusterProjectedError(parent) > próg >= clusterProjectedError(lod)` – cięcie spójne bez dziur. `selectClusters`
+  = referencja CPU wyboru na GPU (przejście BVH). Struktury w układzie std430 (bufory GPU 1:1), zapis binarny
+  `saveClusterMesh`/`loadClusterMesh` (cache, wersja formatu). Czyste obliczenia – budowa w wątkach `JobSystem`.
 - **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGenerator`, `world/Vegetation`, shadery `tree*.vert/frag`,
   `tree_cull.comp`, wspólny kod `shaders/common/tree.glsl`):
   - **siatki** (`geometry::generateTree(kind, lod)`, CPU, testowane): 9 rodzajów = 3 gatunki (liściaste, iglaste,

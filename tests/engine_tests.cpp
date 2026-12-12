@@ -2,6 +2,7 @@
 #include <kaput/core/Image.h>
 #include <kaput/core/JobSystem.h>
 #include <kaput/core/Log.h>
+#include <kaput/geometry/ClusterMesh.h>
 #include <kaput/geometry/Primitives.h>
 #include <kaput/geometry/TreeGenerator.h>
 #include <kaput/math/DistanceCulling.h>
@@ -418,6 +419,99 @@ void picking() {
     s.destroyEntity(nearPart);
     hit = s.raycast(ray);
     CHECK(hit && hit->entity == farPart && std::abs(hit->distance - 13.0) < 1e-9);
+}
+
+// Wirtualna geometria (1.7a): klastry, hierarchia uproszczen, ciecie bez dziur, cache binarny.
+void clusterMesh() {
+    using namespace kaput::geometry;
+    const MeshData sphere = makeSphere(256, 128); // ~65 tys. trojkatow, szew UV i bieguny
+    const ClusterMesh cm = buildClusterMesh(sphere);
+    CHECK(cm.sourceTriangles == sphere.indices.size() / 3);
+    CHECK(!cm.clusters.empty() && !cm.groups.empty() && !cm.nodes.empty());
+    CHECK(cm.levelCount >= 5);
+
+    std::uint32_t level0 = 0;
+    bool limits = true, indices = true, errors = true, groupsOk = true;
+    for (std::size_t i = 0; i < cm.clusters.size(); ++i) {
+        const MeshCluster& c = cm.clusters[i];
+        limits &= c.triangleCount > 0 && c.triangleCount <= kClusterMaxTriangles && c.vertexCount <= kClusterMaxVertices;
+        for (std::uint32_t k = 0; k < c.triangleCount * 3; ++k) indices &= cm.clusterTriangles[c.triangleOffset + k] < c.vertexCount;
+        for (std::uint32_t k = 0; k < c.vertexCount; ++k) indices &= cm.clusterVertices[c.vertexOffset + k] < cm.vertices.size();
+        errors &= c.lodError <= c.parentError;
+        const ClusterGroup& g = cm.groups[c.group];
+        groupsOk &= i >= g.clusterOffset && i < g.clusterOffset + g.clusterCount;
+        if (c.refined < 0) level0 += c.triangleCount;
+    }
+    CHECK(limits);
+    CHECK(indices);
+    CHECK(errors);
+    CHECK(groupsOk);
+    CHECK(level0 == cm.sourceTriangles);
+
+    // Pole powierzchni wybranych trojkatow (ciecie bez dziur i podwojnych klastrow ~ pole kuli).
+    auto area = [&](const std::vector<std::uint32_t>& sel) {
+        double a = 0.0;
+        for (std::uint32_t ci : sel) {
+            const MeshCluster& c = cm.clusters[ci];
+            for (std::uint32_t t = 0; t < c.triangleCount; ++t) {
+                glm::vec3 p[3];
+                for (int k = 0; k < 3; ++k)
+                    p[k] = cm.vertices[cm.clusterVertices[c.vertexOffset + cm.clusterTriangles[c.triangleOffset + t * 3 + k]]].position;
+                a += 0.5 * glm::length(glm::cross(p[1] - p[0], p[2] - p[0]));
+            }
+        }
+        return a;
+    };
+    const std::vector<std::uint32_t> all = [&] {
+        std::vector<std::uint32_t> v;
+        for (std::uint32_t i = 0; i < cm.clusters.size(); ++i)
+            if (cm.clusters[i].refined < 0) v.push_back(i);
+        return v;
+    }();
+    const double fullArea = area(all);
+
+    ClusterView view;
+    view.proj = 1.0f / std::tan(glm::radians(30.0f));
+    view.threshold = 0.0f; // bez bledu: tylko geometria oryginalna
+    view.camera = glm::vec3(0.0f, 0.0f, 3.0f);
+    const auto exact = selectClusters(cm, view);
+    CHECK(exact == all);
+
+    view.threshold = 1.0f / 1080.0f;
+    std::uint32_t previous = ~0u;
+    bool monotonic = true, validCut = true, areaOk = true;
+    for (float d = 1.5f; d < 5000.0f; d *= 2.0f) {
+        view.camera = glm::vec3(0.0f, 0.0f, d);
+        const auto sel = selectClusters(cm, view);
+        const std::uint32_t tris = clusterTriangleCount(cm, sel);
+        monotonic &= tris <= previous + previous / 20;
+        previous = tris;
+        // Klaster i jego bezposrednie uproszczenie nigdy razem.
+        std::unordered_set<std::uint32_t> selectedGroups;
+        for (std::uint32_t c : sel) selectedGroups.insert(cm.clusters[c].group);
+        for (std::uint32_t c : sel)
+            if (cm.clusters[c].refined >= 0) validCut &= !selectedGroups.count(static_cast<std::uint32_t>(cm.clusters[c].refined));
+        // Uproszczona kula ma mniejsze pole (do ~6% przy jednym klastrze); dziura lub podwojny klaster - skok.
+        const double a = area(sel);
+        areaOk &= a > fullArea * 0.9 && a < fullArea * 1.005;
+    }
+    CHECK(monotonic);
+    CHECK(validCut);
+    CHECK(areaOk);
+    view.camera = glm::vec3(0.0f, 0.0f, 3000.0f);
+    CHECK(clusterTriangleCount(cm, selectClusters(cm, view)) < cm.sourceTriangles / 50);
+
+    // Cache binarny: te same dane, uszkodzony = blad.
+    const std::vector<std::uint8_t> bytes = serializeClusterMesh(cm);
+    ClusterMesh loaded;
+    CHECK(deserializeClusterMesh(bytes, loaded));
+    CHECK(loaded.clusters.size() == cm.clusters.size() && loaded.nodes.size() == cm.nodes.size() &&
+          loaded.levelCount == cm.levelCount && loaded.clusterTriangles == cm.clusterTriangles);
+    view.camera = glm::vec3(0.0f, 0.0f, 20.0f);
+    CHECK(selectClusters(loaded, view) == selectClusters(cm, view));
+    std::vector<std::uint8_t> broken(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(bytes.size() / 2));
+    ClusterMesh bad;
+    CHECK(!deserializeClusterMesh(broken, bad));
 }
 
 void primitives() {
@@ -1505,7 +1599,7 @@ int main() {
         {"frustum", frustum},               {"distanceCulling", distanceCulling}, {"trees", trees},
         {"streaming", streaming},
         {"sceneHierarchy", sceneHierarchy}, {"sceneSerialization", sceneSerialization},
-        {"picking", picking},               {"primitives", primitives},
+        {"picking", picking},               {"primitives", primitives},     {"clusterMesh", clusterMesh},
         {"surfaceEffects", surfaceEffects}, {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
         {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},
         {"deleteDuringPlay", deleteDuringPlay},     {"sceneSettingsSerialization", sceneSettingsSerialization},

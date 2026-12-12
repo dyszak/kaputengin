@@ -21,6 +21,7 @@ add_library(kaput_core STATIC
     src/math/Ray.cpp
     src/geometry/Primitives.cpp
     src/geometry/TreeGenerator.cpp
+    src/geometry/ClusterMesh.cpp
     src/world/FloatingOrigin.cpp
     src/world/TerrainGenerator.cpp
     src/world/ChunkMesher.cpp
@@ -39,7 +40,7 @@ add_library(kaput_core STATIC
 add_library(kaput::core ALIAS kaput_core)
 target_include_directories(kaput_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(kaput_core PUBLIC glm::glm Threads::Threads EnTT::EnTT nlohmann_json::nlohmann_json
-    PRIVATE kaput_lua Jolt glslang glslang-default-resource-limits kaput_stb)
+    PRIVATE kaput_lua Jolt glslang glslang-default-resource-limits kaput_stb meshoptimizer kaput_clusterlod)
 # shaders/common/frame.glsl wbudowany w program - ten sam plik dostaja shadery uzytkownika
 kaput_embed_text(kaput_core shaders/common/frame.glsl kFrameGlsl)
 # Vulkan: glebia w zakresie [0, 1] (uzywamy reverse-Z); gtx/* (decompose, quaternion).

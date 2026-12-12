@@ -103,16 +103,28 @@
      w `docs/PERFORMANCE.md` – punkt odniesienia dla kolejnych kroków (każdy krok grafiki dopisuje tam pomiar).
      Wynik (RTX 4060, 1600 × 900, Epicka): 82–100 FPS, klatka ograniczona przez GPU; drzewa 0,2 ms wyboru
      + 0,6–1,35 ms rysowania, najdroższe niebo z chmurami (3,8–7 ms); zasięg lasu ogranicza zasięg terenu.
-   - [ ] 1.7 **Wirtualna geometria: klastry i visibility buffer** – rdzeń jak Nanite: siatki dzielone na klastry
-     (~128 trójkątów) z hierarchią uproszczeń (DAG, meshoptimizer `clusterlod`), błąd geometryczny i obrys każdej
-     grupy; budowa w wątkach `JobSystem`, cache na dysku. Na GPU: przejście drzewa BVH instancji → klastrów
-     (trwałe wątki, kolejka w buforze), wybór cięcia hierarchii (błąd < 1 px), odrzucanie klastrów (kadr, stożek
-     normalnych, Hi-Z, dwa przebiegi). Rasteryzacja do **visibility buffera** (64-bit: głębia + ID klastra
-     i trójkąta): duże trójkąty sprzętowo, drobne compute'em (programowy rasteryzator, atomiki 64-bit;
-     bez `shaderBufferInt64Atomics` – tylko sprzętowo). Potem rozwiązanie materiałów: klasyfikacja kafli wg
-     materiału, odtworzenie atrybutów (barycentryczne + pochodne analityczne), `shade()` raz na piksel (koniec
-     overdrawu liści). Przezroczyste i woda – dalej forward. Wizualizacje w edytorze: klastry, trójkąty, poziomy
-     hierarchii, overdraw, raster sprzętowy / programowy.
+   - [ ] 1.7 **Wirtualna geometria: klastry i visibility buffer** – rdzeń jak Nanite, w krokach:
+     - [x] 1.7a **Zasoby klastrowe (CPU)** – siatki dzielone na klastry (≤ 128 trójkątów) z hierarchią uproszczeń
+       (DAG, meshoptimizer `clusterlod`), sfery i błąd geometryczny klastra oraz jego rodzica, BVH grup na każdy
+       poziom; wybór cięcia hierarchii na CPU (referencja dla GPU i testów: błąd < 1 px, cięcie bez dziur
+       i podwójnych klastrów); zapis/odczyt binarny (cache na dysku); budowa w wątkach `JobSystem`. W `kaput_core`,
+       z testami. Wynik: `geometry/ClusterMesh` (meshoptimizer 1.3); kula 65 tys. trójkątów → 7+ poziomów, przy
+       progu 1 px od ~10 tys. trójkątów z bliska do 1 klastra (126) z daleka, pole powierzchni ciągłe.
+     - [ ] 1.7b **Przejście i odrzucanie na GPU** – zasoby klastrowe w buforach GPU (jedna pula, adresy), instancje
+       w buforze; compute: przejście BVH instancji → grup → klastrów (trwałe wątki, kolejka w buforze), cięcie
+       błąd < 1 px, odrzucanie klastrów (kadr, stożek normalnych, Hi-Z w dwóch przebiegach jak drzewa); rysowanie
+       sprzętowe klastrów (indirect) jeszcze w obecnym przebiegu forward – pierwsze obiekty: drzewa testowe
+       w openworld/edytorze; pomiar w `PERFORMANCE.md`.
+     - [ ] 1.7c **Visibility buffer** – rasteryzacja klastrów do bufora 64-bit (głębia + ID instancji/klastra/
+       trójkąta), rozwiązanie materiałów: klasyfikacja kafli wg materiału, odtworzenie atrybutów (barycentryczne
+       + pochodne analityczne), `shade()` raz na piksel z obecnym oświetleniem (cienie, światła, IBL, mgła); wektory
+       ruchu z visibility buffera; przezroczyste i woda – dalej forward.
+     - [ ] 1.7d **Rasteryzator programowy** – drobne trójkąty compute'em (atomiki 64-bit
+       `shaderBufferInt64Atomics`/`shaderImageInt64Atomics`; bez nich wszystko sprzętowo), podział wg rozmiaru
+       klastra na ekranie; cienie z tej samej ścieżki (przed VSM – kaskady).
+     - [ ] 1.7e **Narzędzia** – wizualizacje w edytorze (klastry, trójkąty, poziomy hierarchii, overdraw, raster
+       sprzętowy / programowy), statystyki (klastry, trójkąty po odrzuceniu), przełączniki w `GraphicsSettings`
+       (próg błędu w px w presetach, raster programowy).
    - [ ] 1.8 **Party i modele w klastrach** – prymitywy Partów i (po imporcie glTF, pkt 3) modele jako zasoby
      klastrowe; instancje Partów w buforze GPU aktualizowanym tylko przy zmianach (ruchome – osobna lista z
      wektorami ruchu); `MeshRenderer` rysuje przez ten sam potok; distance culling (`drawDistance`,
