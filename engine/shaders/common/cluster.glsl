@@ -90,16 +90,19 @@ uint clusterTriangleByte(ClusterTriangles t, uint offset) { return (t.bytes[offs
 const uint kClusterInstanceMask = 0x0FFFFFFFu;
 const uint kClusterListMain = 0u, kClusterListShadow = 1u, kClusterListSecond = 5u, kClusterListOccluded = 6u;
 const uint kClusterShadowBackCommand = 6u; // polecenie drugiej polowy listy kaskady k: 6 + k
+const uint kClusterSoftwareCommand = 10u;  // raster programowy (1.7d): klastry w drugiej polowie listy kadru
 
 // Stan wyboru (ClusterRenderer): polecenia rysowania, naglowki kolejek (dispatch posredni), listy.
 const uint kClusterStages = 24u;
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterState {
-    uvec4 commands[10];            // VkDrawIndirectCommand: 0 kadr, 1-4 kaskady cieni (strona slonca), 5 kadr po
-                                   // przebiegu 2 Hi-Z, 6-9 kaskady cieni (strona cienia: druga polowa listy kaskady)
+    uvec4 commands[11];            // VkDrawIndirectCommand: 0 kadr (raster sprzetowy, 1. polowa listy kadru), 1-4
+                                   // kaskady cieni (strona slonca), 5 kadr po przebiegu 2 Hi-Z, 6-9 kaskady cieni
+                                   // (strona cienia), 10 = dispatch rastra programowego {klastry, 1, 1} (2. polowa)
     uvec4 queues[kClusterStages];  // {grupy X, 1, 1, liczba}: wezly BVH etapu
     uvec4 occluded;                // {grupy X, 1, 1, liczba}: klastry zasloniete w przebiegu 1
     uvec4 counters;                // x klastry rysowane, y trojkaty, z zasloniete po przebiegu 2, w odwiedzone wezly
-    uvec4 counters2;               // x instancje w kadrze/cieniach, y klastry w cieniach, z trojkaty w kaskadach
+    uvec4 counters2;               // x instancje w kadrze/cieniach, y klastry w cieniach, z trojkaty w kaskadach,
+                                   // w klastry rastra programowego
     uvec2 items[];                 // [0,Q) [Q,2Q) kolejki; potem kadr (D), cienie (4 x S), przebieg 2 (D), zasloniete (O)
 };
 
@@ -108,11 +111,15 @@ uint clusterHash(uint x) {
     return x;
 }
 
-// Dane materialu wierzcholka/piksela: x gatunek, y odcien, z ziarno lisci, w kolor podgladu (hash klastra albo
-// poziomu hierarchii; mode = tryb podgladu).
+// Kolory podgladu rastra (tryb 3; 5 bitow na kanal jak w clusterShade): programowy - czerwony, sprzetowy - niebieski.
+const uint kClusterDebugSoftware = 31u | (6u << 5) | (4u << 10), kClusterDebugHardware = 4u | (12u << 5) | (31u << 10);
+
+// Dane materialu wierzcholka/piksela: x gatunek, y odcien, z ziarno lisci, w kolor podgladu (mode: 1 hash klastra,
+// 2 poziom hierarchii, 3 raster - tu sprzetowy, programowy nadpisuje cluster_resolve).
 vec4 clusterInfo(ClusterInstance inst, uint clusterIndex, MeshCluster cl, vec4 extra, float mode, ClusterGroups groups) {
     uint key = mode > 1.5 ? uint(groups.groups[cl.group].depth) * 0x9E3779B9u : clusterIndex;
-    return vec4(inst.params.x, inst.params.y, extra.z * 7.0 + inst.params.z, float(clusterHash(key) & 0xFFFFu));
+    uint debug = mode > 2.5 ? kClusterDebugHardware : clusterHash(key) & 0xFFFFu;
+    return vec4(inst.params.x, inst.params.y, extra.z * 7.0 + inst.params.z, float(debug));
 }
 
 // Bufor widocznosci (1.7c): piksel = 64 bity, hi = glebia reverse-Z (bity float), lo = ((wpis listy kadru + 1) << 7)

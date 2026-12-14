@@ -21,10 +21,11 @@
 //            --trees <m>, --tree-detail <x>, --occlusion 0|1  (zasieg i szczegolowosc lasu, odrzucanie Hi-Z)
 //            --density 0..2  (gestosc lasu)
 //            --cluster-trees <n> [--cluster-radius <m>]  (wirtualna geometria: n drzew z klastrow wokol startu)
-//            --cluster-debug 0|1|2  (podglad klastrow: material / kolor klastra / poziom hierarchii)
+//            --cluster-debug 0|1|2|3  (podglad klastrow: material / kolor klastra / poziom hierarchii / raster)
 //            --cluster-error <px>  (prog bledu ciecia hierarchii klastrow)
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
 //            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
+//            --cluster-sw 0|1 --cluster-sw-px <px>  (raster programowy malych klastrow, prog: promien na ekranie)
 //            --bench <s> [--bench-out plik] [--label tekst]  (pomiar wydajnosci: stala kamera bez wejscia,
 //                bez VSync; czeka na wczytanie terenu, 3 s rozgrzewki, potem <s> sekund pomiaru; wynik do logu
 //                i jako wiersz tabeli Markdown dopisany do pliku; potem wyjscie - docs/PERFORMANCE.md)
@@ -66,10 +67,11 @@ public:
     void setGrassHeight(float h) { m_scene.settings().terrain.grassHeight = h; }
     void setForestDensity(float d) { m_scene.settings().terrain.forestDensity = d; }
     // Drzewa testowe wirtualnej geometrii (--cluster-trees): liczba, promien rozrzutu (m), podglad.
-    void setClusterTrees(int count, double radius, int debugView) {
+    void setClusterTrees(int count, double radius, int debugView, float softwarePixels) {
         m_clusterTreeCount = std::max(count, 0);
         m_clusterRadius = radius;
         m_clusterDebug = debugView;
+        m_clusterSoftwarePixels = softwarePixels;
     }
     // Tryb pomiaru (--bench): sekundy pomiaru, plik wynikow (pusty = tylko log), etykieta wiersza.
     void setBenchmark(double seconds, std::string out, std::string label) {
@@ -165,7 +167,9 @@ public:
                         s.clusters.visibleInstances, s.clusters.instances, s.clusters.clusters, s.clusters.triangles / 1000,
                         s.clusters.shadowClusters, s.clusters.shadowTriangles / 1000, s.clusters.occluded, s.clusters.nodes,
                         s.clusters.visibilityBuffer ? "bufor widocznosci" : "rysowanie bezposrednie");
-        if (s.clusters.visibilityBuffer) ImGui::Text("  kafle cieniowane: %zu", s.clusters.tiles);
+        if (s.clusters.visibilityBuffer)
+            ImGui::Text("  kafle cieniowane: %zu, raster programowy: %zu klastrow", s.clusters.tiles,
+                        s.clusters.softwareClusters);
         const GpuTimings& gpu = engine.renderer().gpuTimings();
         if (gpu.available) {
             ImGui::Text("GPU: %.2f ms", gpu.totalMs);
@@ -194,6 +198,7 @@ private:
         const auto start = std::chrono::steady_clock::now();
         ClusterRenderer& clusters = m_sceneRenderer->clusters();
         clusters.setDebugView(m_clusterDebug);
+        if (m_clusterSoftwarePixels >= 0.0f) clusters.setSoftwareRasterPixels(m_clusterSoftwarePixels);
         std::size_t triangles = 0, clusterCount = 0;
         for (int kind = 0; kind < geometry::kTreeKinds; ++kind) {
             const geometry::TreeMesh tree = geometry::generateTree(kind, 0);
@@ -299,13 +304,13 @@ private:
         const glm::ivec2 ext = engine.window().framebufferSize();
         char line[1024];
         std::snprintf(line, sizeof line,
-                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu |",
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu |",
                       m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
                       avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows), gpu(GpuPhase::Trees),
                       gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
                       s.trees.trees / 1000, s.trees.present / 1000, s.trees.visible / 1000, gpu(GpuPhase::ClusterCull),
                       gpu(GpuPhase::Clusters), s.clusters.clusters, s.clusters.triangles / 1000, gpu(GpuPhase::ClusterRaster),
-                      s.clusters.shadowTriangles / 1000);
+                      s.clusters.shadowTriangles / 1000, s.clusters.softwareClusters);
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
         for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
             log::info("  {:<24} {:.2f} ms", gpuPhaseName(static_cast<GpuPhase>(i)), m_gpuSum.ms[i] / n);
@@ -338,6 +343,7 @@ private:
     int m_clusterTreeCount = 0;
     double m_clusterRadius = 400.0;
     int m_clusterDebug = 0;
+    float m_clusterSoftwarePixels = -1.0f; // < 0 = domyslny prog ClusterRenderer
     std::vector<ClusterInstance> m_clusterPending, m_clusterPlaced;
     // Tryb pomiaru (--bench).
     double m_benchSeconds = 0.0;
@@ -374,6 +380,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--bench")) config.window.vsync = false; // pomiar bez limitu klatek
             else if (!std::strcmp(argv[i], "--cluster-error")) config.graphics.clusterError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--cluster-shadow-error")) config.graphics.clusterShadowError = static_cast<float>(std::atof(argv[i + 1]));
+            else if (!std::strcmp(argv[i], "--cluster-sw")) config.graphics.softwareRaster = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--cluster-vis")) config.graphics.visibilityBuffer = std::atoi(argv[i + 1]) != 0;
         Engine engine(config);
         OpenWorldSample app;
@@ -399,11 +406,13 @@ int main(int argc, char** argv) {
             if (benchSeconds > 0.0) app.setBenchmark(benchSeconds, std::move(out), std::move(label));
             int clusterTrees = 0, clusterDebug = 0;
             double clusterRadius = 400.0;
+            float clusterSoftwarePixels = -1.0f;
             for (int i = 1; i + 1 < argc; ++i)
                 if (!std::strcmp(argv[i], "--cluster-trees")) clusterTrees = std::atoi(argv[i + 1]);
                 else if (!std::strcmp(argv[i], "--cluster-radius")) clusterRadius = std::atof(argv[i + 1]);
                 else if (!std::strcmp(argv[i], "--cluster-debug")) clusterDebug = std::atoi(argv[i + 1]);
-            app.setClusterTrees(clusterTrees, clusterRadius, clusterDebug);
+                else if (!std::strcmp(argv[i], "--cluster-sw-px")) clusterSoftwarePixels = static_cast<float>(std::atof(argv[i + 1]));
+            app.setClusterTrees(clusterTrees, clusterRadius, clusterDebug, clusterSoftwarePixels);
         }
         return engine.run(app);
     } catch (const std::exception& e) {

@@ -129,6 +129,13 @@ Renderer::endFrame                    submit + present
   z rysowaniem bezpośrednim), `gl_FragDepth` z bufora. Wymaga `vk::Context::int64Atomics()`
   (`shaderBufferInt64Atomics`); `GraphicsSettings::visibilityBuffer`. Cienie i drugi przebieg Hi-Z – rysowanie
   bezpośrednie.
+- **Raster programowy klastrów** (1.7d, `cluster_raster.comp`): w `cluster_cull.comp` klaster kadru, którego
+  sfera ma na ekranie promień < `ClusterRenderer::softwareRasterPixels()` (8 px) i leży cała przed bliską
+  płaszczyzną, trafia do drugiej połowy listy kadru (`kClusterSoftwareCommand` = dispatch pośredni; pierwsza
+  połowa – raster sprzętowy). W `rasterize` po przebiegu sprzętowym: grupa 128 wątków na klaster, wierzchołki
+  → pamięć wspólna, wątek = trójkąt (prostokąt obejmujący, środki pikseli, krawędzie włącznie, dwustronnie,
+  alpha test `treeLeafCovered`), `atomicMax` do bufora widoczności z tym samym id (numer wpisu na liście kadru)
+  – cieniowanie i kafle bez zmian. `GraphicsSettings::softwareRaster`; tylko z buforem widoczności.
 - **Cienie klastrów**: każda kaskada ma własne cięcie hierarchii (`cluster_cull.comp: shadowAccept` – błąd
   akceptowany, gdy wystarcza kamerze albo jest mniejszy niż `GraphicsSettings::clusterShadowError` tekseli tej
   kaskady; oba testy monotoniczne w DAG, więc cięcie jest poprawne i nigdy drobniejsze niż w obrazie). Lista kaskady

@@ -240,6 +240,10 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria: najpierw zapis, który trójkąt jest widoczny w pikselu, potem\n"
                                   "jedno cieniowanie na piksel (gęste liście nie są cieniowane wiele razy).");
+            ImGui::MenuItem("Raster programowy", nullptr, &custom.softwareRaster);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Wirtualna geometria: drobne, odległe klastry rasteryzowane w compute (karta graficzna\n"
+                                  "rysuje małe trójkąty nieefektywnie). Działa razem z buforem widoczności.");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

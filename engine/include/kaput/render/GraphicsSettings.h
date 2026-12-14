@@ -40,6 +40,8 @@ struct GraphicsSettings {
                                         // atomikow 64-bit; bez nich klastry rysowane bezposrednio)
     float clusterShadowError = 2.0f;    // wirtualna geometria w cieniach: dopuszczalny blad (teksele mapy cieni
                                         // kaskady); wiecej = mniej trojkatow w cieniach
+    bool softwareRaster = true;         // wirtualna geometria: male klastry rasteryzowane compute'em (szybciej dla
+                                        // drobnych trojkatow; tylko z buforem widocznosci)
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };

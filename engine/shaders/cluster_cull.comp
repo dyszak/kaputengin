@@ -31,6 +31,7 @@ layout(push_constant) uniform Push {
     uvec2 groups;
     uvec2 clusters;
     uvec2 state;
+    vec4 raster; // x: prog rastra programowego (promien sfery klastra w NDC), y: wlaczony (1)
 } pc;
 
 const uint kCascades = 4u;
@@ -84,6 +85,30 @@ void appendDrawAt(uint command, uint base, uint list, uvec2 item, uint cap, uint
 }
 void appendDraw(uint list, uvec2 item, uint cap, uint triangles) {
     appendDrawAt(list, itemBase(list), list, item, cap, triangles);
+}
+
+// Raster programowy: druga polowa listy kadru (wpis = polowa + slot, ten sam numer w buforze widocznosci).
+// Pelna lista (albo limit dispatchu 65535 grup) -> false, klaster idzie do rastra sprzetowego.
+bool appendSoftware(uvec2 item, uint triangles) {
+    ClusterState st = ClusterState(pc.state);
+    uint mainHalf = pc.caps.x / 2u;
+    uint slot = atomicAdd(st.commands[kClusterSoftwareCommand].x, 1u);
+    if (slot >= min(mainHalf, 65535u)) {
+        atomicAdd(st.commands[kClusterSoftwareCommand].x, 0xFFFFFFFFu);
+        return false;
+    }
+    st.items[itemBase(kClusterListMain) + mainHalf + slot] = item;
+    atomicAdd(st.counters.x, 1u);
+    atomicAdd(st.counters.y, triangles);
+    atomicAdd(st.counters2.w, 1u);
+    return true;
+}
+
+// Klaster maly na ekranie i w calosci przed bliska plaszczyzna (raster programowy nie obcina).
+bool softwareCandidate(vec3 c, float r) {
+    if (pc.raster.y < 0.5) return false;
+    float depth = dot(c - pc.camera.xyz, frame.cameraForward.xyz) - r;
+    return depth > max(pc.view.y, 0.05) * 2.0 && r * pc.view.x < pc.raster.x * depth;
 }
 
 void appendQueue(uint stage, uvec2 item) {
@@ -166,7 +191,8 @@ void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint 
         appendOccluded(uvec2(instIndex, clusterIndex));
         return;
     }
-    appendDraw(kClusterListMain, uvec2(instIndex, clusterIndex), pc.caps.x, cl.triangleCount);
+    if (softwareCandidate(c, r) && appendSoftware(uvec2(instIndex, clusterIndex), cl.triangleCount)) return;
+    appendDraw(kClusterListMain, uvec2(instIndex, clusterIndex), pc.caps.x / 2u, cl.triangleCount);
 }
 
 void nodes() {

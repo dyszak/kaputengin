@@ -142,9 +142,17 @@
        Cienie −14…−24% (100 tys. drzew z góry: 3,62 → 2,93 ms; gęsty las 13,6 → 10,4 ms). Pomiar pokazał, że
        reszta to **wypełnianie** bliskich kaskad 4096² kartami liści (kaskada 0: 4,4 ms, 1: 3,3 ms, 2: 1,6 ms,
        3: 0,5 ms), nie liczba trójkątów – rozwiąże to dopiero cache stron cieni dla statycznej geometrii (VSM, 1.12).
-     - [ ] 1.7d **Rasteryzator programowy** – drobne trójkąty compute'em (atomiki 64-bit
+     - [x] 1.7d **Rasteryzator programowy** – drobne trójkąty compute'em (atomiki 64-bit
        `shaderBufferInt64Atomics`/`shaderImageInt64Atomics`; bez nich wszystko sprzętowo), podział wg rozmiaru
        klastra na ekranie; cienie z tej samej ścieżki (przed VSM – kaskady).
+       Wynik: `cluster_raster.comp` – grupa = klaster (wierzchołki w pamięci wspólnej, wątek = trójkąt, funkcje
+       krawędzi w środkach pikseli, alpha test liści z UV z korekcją perspektywy), zapis `atomicMax` do tego samego
+       bufora widoczności. Klaster idzie do compute, gdy promień jego sfery na ekranie < 8 px i leży cały przed
+       bliską płaszczyzną (druga połowa listy kadru, dispatch pośredni). `GraphicsSettings::softwareRaster`,
+       podgląd `--cluster-debug 3`. Rasteryzacja dalekich lasów 2,8–3,1× szybciej (100 tys. drzew z góry:
+       1,75 → 0,62 ms; razem z wyborem i cieniowaniem klastry kosztują tu 0,88 ms wobec 3,25 ms w 1.7b).
+       Cienie zostają sprzętowe: ich koszt to wypełnianie bliskich kaskad dużymi klastrami (1.7c2), raster
+       programowy cieni wejdzie razem ze stronami VSM (1.12).
      - [ ] 1.7e **Narzędzia** – wizualizacje w edytorze (klastry, trójkąty, poziomy hierarchii, overdraw, raster
        sprzętowy / programowy), statystyki (klastry, trójkąty po odrzuceniu), przełączniki w `GraphicsSettings`
        (próg błędu w px w presetach, raster programowy).

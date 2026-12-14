@@ -1,0 +1,91 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+#define TREE_NO_PUSH
+#include "common/frame.glsl"
+#include "common/terrain.glsl"
+#include "common/tree.glsl"
+#include "common/cluster.glsl"
+#include "common/cluster_draw.glsl"
+
+// Raster programowy klastrow (1.7d): grupa = klaster z drugiej polowy listy kadru (male na ekranie - sprzet
+// rasteryzuje drobne trojkaty po 2 x 2 piksele naraz, tu watek = trojkat). Wierzcholki do pamieci wspolnej,
+// trojkat: prostokat obejmujacy, srodki pikseli, funkcje krawedzi (dwustronnie, wlacznie z krawedzia - bez
+// dziur), glebia liniowo w ekranie, UV z korekcja perspektywy do alpha testu lisci. Zapis jak cluster_vis.frag:
+// atomicMax(glebia << 32 | id) - ten sam bufor widocznosci, to samo cieniowanie.
+// params: x = pierwszy wpis (items), y = jego numer na liscie kadru (id w buforze), w = szerokosc bufora.
+
+layout(local_size_x = 128) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer ClusterVisWrite { uint64_t px[]; };
+
+shared vec4 sPos[128];  // piksel x, y, glebia (NDC z), 1 / w
+shared vec4 sAttr[128]; // uv, extra.w (rodzaj powierzchni), extra.z (ziarno)
+
+const int kMaxSpan = 64; // bezpiecznik: dluzszy bok prostokata (nie powinien wystapic przy progu klastra)
+
+float edge(vec2 a, vec2 b, vec2 p) { return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x); }
+
+void main() {
+    uint local = gl_WorkGroupID.x;
+    uvec2 item = ClusterState(pc.state).items[uint(pc.params.x) + local];
+    MeshCluster cl = MeshClusters(pc.clusters).clusters[item.y];
+    ClusterInstance inst = ClusterInstances(pc.instances).inst[item.x & kClusterInstanceMask];
+    uint t = gl_LocalInvocationIndex;
+    vec2 size = frame.viewport.xy;
+    if (t < cl.vertexCount) {
+        ClusterVertex v = ClusterVertices(pc.vertices).v[ClusterVertexIndices(pc.indices).idx[cl.vertexOffset + t]];
+        vec4 clip = frame.viewProj * vec4(clusterToWorld(inst, v.a.xyz), 1.0);
+        float iw = 1.0 / clip.w;
+        vec3 ndc = clip.xyz * iw;
+        sPos[t] = vec4((ndc.x * 0.5 + 0.5) * size.x, (0.5 - ndc.y * 0.5) * size.y, ndc.z, iw); // viewport Y w gore
+        sAttr[t] = vec4(v.a.w, v.b.w, v.c.w, v.c.z);
+    }
+    barrier();
+    if (t >= cl.triangleCount) return;
+
+    ClusterTriangles tris = ClusterTriangles(pc.triangles);
+    uint i0 = clusterTriangleByte(tris, cl.triangleOffset + t * 3u);
+    uint i1 = clusterTriangleByte(tris, cl.triangleOffset + t * 3u + 1u);
+    uint i2 = clusterTriangleByte(tris, cl.triangleOffset + t * 3u + 2u);
+    vec4 p0 = sPos[i0], p1 = sPos[i1], p2 = sPos[i2];
+    float area = edge(p0.xy, p1.xy, p2.xy);
+    if (abs(area) < 1e-8) return;
+    float invArea = 1.0 / area;
+
+    vec2 lo = min(min(p0.xy, p1.xy), p2.xy), hi = max(max(p0.xy, p1.xy), p2.xy);
+    ivec2 a = max(ivec2(ceil(lo - 0.5)), ivec2(0));
+    ivec2 b = min(ivec2(floor(hi - 0.5)), ivec2(size) - 1);
+    if (any(greaterThan(a, b))) return; // miedzy srodkami pikseli albo poza ekranem
+    b = min(b, a + kMaxSpan - 1);
+
+    vec4 a0 = sAttr[i0];
+    float surface = a0.z < 0.0 ? -1.0 : floor(a0.z + 0.001); // pierwszy wierzcholek - jak flat/provoking
+    float seed = a0.w * 7.0 + inst.params.z;
+    vec2 uv0 = a0.xy, uv1 = sAttr[i1].xy, uv2 = sAttr[i2].xy;
+    uint64_t id = uint64_t(clusterVisId(uint(pc.params.y) + local, t));
+    uint width = uint(pc.params.w);
+    ClusterVisWrite vis = ClusterVisWrite(pc.vis);
+
+    for (int y = a.y; y <= b.y; ++y) {
+        for (int x = a.x; x <= b.x; ++x) {
+            vec2 p = vec2(x, y) + 0.5;
+            vec3 w = vec3(edge(p1.xy, p2.xy, p), edge(p2.xy, p0.xy, p), edge(p0.xy, p1.xy, p)) * invArea;
+            if (min(w.x, min(w.y, w.z)) < 0.0) continue;
+            float z = dot(w, vec3(p0.z, p1.z, p2.z));
+            if (z <= 0.0) continue;
+            if (surface >= 1.0) {
+                vec3 pw = w * vec3(p0.w, p1.w, p2.w);
+                vec2 uv = (uv0 * pw.x + uv1 * pw.y + uv2 * pw.z) / (pw.x + pw.y + pw.z);
+                if (!treeLeafCovered(uv, surface, seed)) continue;
+            }
+            uint index = uint(y) * width + uint(x);
+            uint64_t value = (uint64_t(floatBitsToUint(z)) << 32) | id;
+            if (vis.px[index] >= value) continue;
+            atomicMax(vis.px[index], value);
+        }
+    }
+}

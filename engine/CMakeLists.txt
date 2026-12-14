@@ -125,6 +125,7 @@ kaput_compile_shaders(kaput
     shaders/cluster_shadow.frag
     shaders/cluster_vis.frag
     shaders/cluster_classify.comp
+    shaders/cluster_raster.comp
     shaders/cluster_resolve.vert
     shaders/cluster_resolve.frag
     shaders/tree.vert

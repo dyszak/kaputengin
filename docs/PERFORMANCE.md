@@ -138,3 +138,31 @@ Skąd koszt cieni w gęstym lesie (eksperymenty na tym ujęciu):
 - Koszt kaskad (dodany przez klastry): 0 – 4,4 ms, 1 – 3,3 ms, 2 – 1,6 ms, 3 – 0,5 ms. Bliskie kaskady 4096²
   pokryte dziesiątkami warstw kart liści – to **wypełnianie**. Rzadsze odświeżanie dalekich kaskad dałoby mało;
   prawdziwe rozwiązanie to cache stron cieni statycznej geometrii (VSM, 1.12) – las nie zmienia się między klatkami.
+
+## 1.7d – raster programowy klastrów
+
+1600 × 900, Epicka. „Widoczność” = czyszczenie bufora + raster sprzętowy + raster programowy + klasyfikacja kafli.
+
+Dobór progu (promień sfery klastra na ekranie, px; `--cluster-sw-px`), czas „Widoczność” w ms:
+
+| Ujęcie | wyłączony | 6 px | 8 px | 12 px | 24 px | 48 px |
+|---|---|---|---|---|---|---|
+| 100 tys. drzew, z góry | 1.74 | 0.64 | 0.63 | 0.70 | 0.88 | 0.92 |
+| 100 tys. drzew, horyzont | 1.29 | 0.40 | – | 0.38 | 0.38 | 0.39 |
+| 20 tys. drzew, las z bliska | 0.33 | 0.30 | 0.31 | 0.36 | 0.61 | 1.04 |
+
+Duże klastry (wiele pikseli na trójkąt) rasteryzuje lepiej sprzęt – próg 8 px.
+
+Końcowo (próg 8 px):
+
+| Ujęcie | FPS | GPU ms | Widoczność (1.7c2 → teraz) | Klastrów | w tym programowo |
+|---|---|---|---|---|---|
+| 20 tys. drzew, las z bliska | 92 | 10.84 | 0.33 → **0.31** | 6029 | 2684 |
+| 20 tys. drzew, z góry | 86 | 11.61 | 0.66 → **0.41** | 14776 | 12136 |
+| 100 tys. drzew, z góry | 78 | 12.83 | 1.75 → **0.62** | 37376 | 34172 |
+| 100 tys. drzew, horyzont | 79 | 12.69 | 1.18 → **0.38** | 30968 | 30390 |
+| gęsty las z bliska | 59 | 16.90 | 0.86 → 0.88 | 4318 | 1 |
+
+- Klastry razem (wybór + widoczność + cieniowanie) dla 100 tys. drzew z góry: **0,88 ms** (1.7b: 3,25 ms).
+- Gęsty las z bliska nie korzysta (klastry duże na ekranie) – tam liczą się cienie (10,4 ms).
+- Po 1.7d największe koszty klatki z lasem: niebo i chmury (5–6,5 ms), cienie (2,2–3,2 ms; gęsty las 10,4 ms).

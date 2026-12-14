@@ -11,6 +11,7 @@
 #include "shaders/cluster.vert.h"
 #include "shaders/cluster_classify.comp.h"
 #include "shaders/cluster_cull.comp.h"
+#include "shaders/cluster_raster.comp.h"
 #include "shaders/cluster_resolve.frag.h"
 #include "shaders/cluster_resolve.vert.h"
 #include "shaders/cluster_shadow.frag.h"
@@ -46,8 +47,9 @@ struct CullPush { // cluster_cull.comp: Push
     glm::uvec4 cfg;
     glm::uvec4 caps;
     std::uint32_t instances[2], assets[2], nodes[2], groups[2], clusters[2], state[2];
+    glm::vec4 raster;
 };
-static_assert(sizeof(CullPush) == 112);
+static_assert(sizeof(CullPush) == 128 && offsetof(CullPush, raster) == 112);
 struct DrawPush { // common/cluster_draw.glsl: Push
     std::uint32_t state[2], instances[2], clusters[2], vertices[2], indices[2], triangles[2], groups[2], vis[2];
     glm::vec4 params;
@@ -67,13 +69,14 @@ static_assert(sizeof(ResolvePush) == 96 && offsetof(ResolvePush, params) == 80);
 constexpr std::uint32_t kTileSize = 16; // common/cluster.glsl: kClusterTileSize
 
 struct StateHeader { // common/cluster.glsl: ClusterState (bez list)
-    glm::uvec4 commands[10];
+    glm::uvec4 commands[11];
     glm::uvec4 queues[ClusterRenderer::kStages];
     glm::uvec4 occluded;
     glm::uvec4 counters;
     glm::uvec4 counters2;
 };
-static_assert(sizeof(StateHeader) == 592);
+static_assert(sizeof(StateHeader) == 608);
+constexpr std::uint32_t kSoftwareCommand = 10; // common/cluster.glsl: kClusterSoftwareCommand
 constexpr std::uint32_t kShadowBackCommand = 6; // common/cluster.glsl: kClusterShadowBackCommand
 constexpr VkDeviceSize kQueuesOffset = offsetof(StateHeader, queues);
 constexpr VkDeviceSize kOccludedOffset = offsetof(StateHeader, occluded);
@@ -164,6 +167,26 @@ ClusterRenderer::ClusterRenderer(Renderer& renderer) : m_renderer(renderer) {
                                                        .pushConstantRangeCount = 1,
                                                        .pPushConstantRanges = &resolveRange};
     KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &resolveLayoutInfo, nullptr, &m_resolveLayout));
+    if (renderer.context().int64Atomics()) {
+        const VkPushConstantRange rasterRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(DrawPush)};
+        const VkPipelineLayoutCreateInfo rasterLayoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                                          .setLayoutCount = 1,
+                                                          .pSetLayouts = &frameLayout,
+                                                          .pushConstantRangeCount = 1,
+                                                          .pPushConstantRanges = &rasterRange};
+        KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &rasterLayoutInfo, nullptr, &m_rasterLayout));
+        const VkShaderModule rasterModule = vk::createShaderModule(dev, kSpv_cluster_raster_comp);
+        const VkComputePipelineCreateInfo rasterInfo{
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                      .module = rasterModule,
+                      .pName = "main"},
+            .layout = m_rasterLayout,
+        };
+        KAPUT_VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &rasterInfo, nullptr, &m_rasterPipeline));
+        vkDestroyShaderModule(dev, rasterModule, nullptr);
+    }
     createPipelines();
 
     const VkDeviceSize items = 2ull * kQueueCapacity + 2ull * kDrawCapacity + 4ull * kShadowCapacity + kOccludedCapacity;
@@ -180,6 +203,8 @@ ClusterRenderer::~ClusterRenderer() {
     VkDevice dev = m_renderer.device();
     vkDestroyPipeline(dev, m_cull, nullptr);
     vkDestroyPipeline(dev, m_classify, nullptr);
+    if (m_rasterPipeline) vkDestroyPipeline(dev, m_rasterPipeline, nullptr);
+    if (m_rasterLayout) vkDestroyPipelineLayout(dev, m_rasterLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_cullLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_classifyLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_resolveLayout, nullptr);
@@ -352,6 +377,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_lastStats.visibleInstances = h.counters2.x;
         m_lastStats.shadowClusters = h.counters2.y;
         m_lastStats.shadowTriangles = h.counters2.z;
+        m_lastStats.softwareClusters = h.counters2.w;
         m_readbackValid[fi] = false;
     }
     if (m_tilesReadback[fi]) {
@@ -368,6 +394,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_stats.triangles = m_lastStats.triangles;
     m_stats.shadowClusters = m_lastStats.shadowClusters;
     m_stats.shadowTriangles = m_lastStats.shadowTriangles;
+    m_stats.softwareClusters = m_lastStats.softwareClusters;
     m_stats.occluded = m_lastStats.occluded;
     m_stats.tiles = m_lastStats.tiles;
     m_visibility = false;
@@ -410,6 +437,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     StateHeader header{};
     for (glm::uvec4& c : header.commands) c = glm::uvec4(kVerticesPerCluster, 0u, 0u, 0u);
     for (std::uint32_t k = 0; k < 4; ++k) header.commands[kShadowBackCommand + k].w = kShadowCapacity / 2; // 2. polowa
+    header.commands[kSoftwareCommand] = glm::uvec4(0u, 1u, 1u, 0u); // dispatch posredni rastra programowego
     for (glm::uvec4& q : header.queues) q = glm::uvec4(0u, 1u, 1u, 0u);
     header.occluded = glm::uvec4(0u, 1u, 1u, 0u);
     vkCmdUpdateBuffer(cmd, m_state.buffer, 0, sizeof(header), &header);
@@ -425,6 +453,12 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     std::uint32_t shadowErrorBits = 0;
     std::memcpy(&shadowErrorBits, &shadowError, sizeof(shadowErrorBits));
     push.caps = glm::uvec4(kDrawCapacity, kShadowCapacity, kOccludedCapacity, shadowErrorBits);
+    // Raster programowy tylko z buforem widocznosci (rasterize musi sie wykonac - te same warunki).
+    const VkExtent2D ext = m_renderer.sceneExtent();
+    m_software = m_wantVisibility && params.softwareRaster && m_visPipeline && m_resolvePipeline && m_rasterPipeline &&
+                 ext.width > 0 && ext.height > 0;
+    push.raster = glm::vec4(std::max(m_softwarePixels, 0.0f) * 2.0f / std::max(screenHeight, 1.0f),
+                            m_software ? 1.0f : 0.0f, 0.0f, 0.0f);
     splitAddress(m_frameInstances, push.instances);
     splitAddress(m_renderer.bufferAddress(m_assets), push.assets);
     splitAddress(m_renderer.bufferAddress(m_nodes), push.nodes);
@@ -555,9 +589,31 @@ void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
     draw(cmd, 0, -1.0f, m_visPipeline);
     vkCmdEndRendering(cmd);
 
-    // Kafle z klastrami -> polecenie posrednie cieniowania.
+    // Raster programowy malych klastrow (druga polowa listy kadru) do tego samego bufora.
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kStorageRW);
+    if (m_software) {
+        DrawPush raster{};
+        splitAddress(m_renderer.bufferAddress(m_state), raster.state);
+        splitAddress(m_frameInstances, raster.instances);
+        splitAddress(m_renderer.bufferAddress(m_clusters), raster.clusters);
+        splitAddress(m_renderer.bufferAddress(m_vertices), raster.vertices);
+        splitAddress(m_renderer.bufferAddress(m_indices), raster.indices);
+        splitAddress(m_renderer.bufferAddress(m_triangles), raster.triangles);
+        splitAddress(m_renderer.bufferAddress(m_groups), raster.groups);
+        splitAddress(m_renderer.bufferAddress(m_vis), raster.vis);
+        raster.params = glm::vec4(static_cast<float>(itemBase(0) + kDrawCapacity / 2), static_cast<float>(kDrawCapacity / 2),
+                                  0.0f, static_cast<float>(ext.width));
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_rasterPipeline);
+        const VkDescriptorSet frameSet = m_renderer.frameSet();
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_rasterLayout, 0, 1, &frameSet, 0, nullptr);
+        vkCmdPushConstants(cmd, m_rasterLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(raster), &raster);
+        vkCmdDispatchIndirect(cmd, m_state.buffer, sizeof(glm::uvec4) * kSoftwareCommand);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kStorageRW);
+    }
+
+    // Kafle z klastrami -> polecenie posrednie cieniowania.
     ClassifyPush classify{};
     splitAddress(m_renderer.bufferAddress(m_vis), classify.vis);
     splitAddress(m_renderer.bufferAddress(m_tiles), classify.tiles);
@@ -595,7 +651,7 @@ void ClusterRenderer::resolve(VkCommandBuffer cmd) {
     splitAddress(m_renderer.bufferAddress(m_triangles), push.triangles);
     splitAddress(m_renderer.bufferAddress(m_groups), push.groups);
     push.params = glm::vec4(static_cast<float>(itemBase(0)), static_cast<float>(m_visExtent.width),
-                            static_cast<float>(m_debugView), 0.0f);
+                            static_cast<float>(m_debugView), static_cast<float>(kDrawCapacity / 2));
     vkCmdPushConstants(cmd, m_resolveLayout, kDrawStages, 0, sizeof(push), &push);
     vkCmdDrawIndirect(cmd, m_tiles.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
 }

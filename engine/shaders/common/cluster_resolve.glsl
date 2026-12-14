@@ -10,5 +10,6 @@ layout(push_constant) uniform Push {
     uvec2 triangles;
     uvec2 groups;
     uvec2 pad;
-    vec4 params; // x: pierwszy wpis listy kadru, y: szerokosc bufora widocznosci, z: tryb podgladu, w: -
+    vec4 params; // x: pierwszy wpis listy kadru, y: szerokosc bufora widocznosci, z: tryb podgladu,
+                 // w: pierwszy wpis rastra programowego na liscie kadru
 } pc;

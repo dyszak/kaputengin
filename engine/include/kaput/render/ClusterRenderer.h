@@ -25,6 +25,7 @@ struct ClusterParams {
     float shadowDistance = 0.0f; // zasieg cieni (m), 0 = bez cieni
     float shadowError = 1.0f;    // prog bledu ciecia cieni (teksele mapy cieni kaskady; nigdy drobniej niz kamera)
     bool visibilityBuffer = true; // 1.7c: bufor widocznosci + cieniowanie raz na piksel (wymaga atomikow 64-bit)
+    bool softwareRaster = true;   // 1.7d: male klastry rasteryzowane compute'em (tylko z buforem widocznosci)
 };
 
 struct ClusterRenderStats {
@@ -36,6 +37,7 @@ struct ClusterRenderStats {
     std::size_t triangles = 0;        // ich trojkaty
     std::size_t shadowClusters = 0;   // klastry w cieniach
     std::size_t shadowTriangles = 0;  // trojkaty we wszystkich kaskadach
+    std::size_t softwareClusters = 0; // klastry z rastra programowego (czesc clusters)
     std::size_t occluded = 0;         // klastry zasloniete (Hi-Z, po przebiegu 2)
     std::size_t tiles = 0;            // kafle 16 x 16 cieniowane z bufora widocznosci
     bool visibilityBuffer = false;    // bufor widocznosci aktywny w tej klatce
@@ -59,8 +61,12 @@ public:
     std::uint32_t addMesh(geometry::ClusterMesh mesh, bool backfaceCulling = true);
     void setInstances(std::vector<ClusterInstance> instances);
     [[nodiscard]] const std::vector<ClusterInstance>& instances() const { return m_instances; }
-    // Podglad: 0 = material, 1 = kolor klastra, 2 = kolor poziomu hierarchii.
+    // Podglad: 0 = material, 1 = kolor klastra, 2 = kolor poziomu hierarchii, 3 = raster (programowy czerwony,
+    // sprzetowy niebieski).
     void setDebugView(int mode) { m_debugView = mode; }
+    // Prog rastra programowego: promien sfery klastra na ekranie (px); mniejsze klastry - compute.
+    void setSoftwareRasterPixels(float px) { m_softwarePixels = px; }
+    [[nodiscard]] float softwareRasterPixels() const { return m_softwarePixels; }
     [[nodiscard]] int debugView() const { return m_debugView; }
 
     // Poza przebiegami (przed cieniami), po setFrameUniforms. proj = projection[1][1], screenHeight = wysokosc
@@ -120,14 +126,17 @@ private:
     std::array<bool, Renderer::kFramesInFlight> m_tilesReadback{};
 
     VkPipelineLayout m_layout = VK_NULL_HANDLE, m_cullLayout = VK_NULL_HANDLE;
-    VkPipelineLayout m_classifyLayout = VK_NULL_HANDLE, m_resolveLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_classifyLayout = VK_NULL_HANDLE, m_resolveLayout = VK_NULL_HANDLE, m_rasterLayout = VK_NULL_HANDLE;
+    VkPipeline m_rasterPipeline = VK_NULL_HANDLE; // raster programowy (compute, nie zalezy od MSAA)
     VkPipeline m_cull = VK_NULL_HANDLE, m_pipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE;
     VkPipeline m_visPipeline = VK_NULL_HANDLE, m_classify = VK_NULL_HANDLE, m_resolvePipeline = VK_NULL_HANDLE;
 
-    std::array<std::uint32_t, 28> m_cullPush{}; // CullPush z prepare (przebieg 2)
+    std::array<std::uint32_t, 32> m_cullPush{}; // CullPush z prepare (przebieg 2)
     VkDeviceAddress m_frameInstances = 0;
     bool m_ready = false, m_occlusion = false, m_shadows = false;
     bool m_wantVisibility = false, m_visibility = false; // prepare: zadany; rasterize: aktywny w tej klatce
+    bool m_software = false; // prepare: male klastry na liscie rastra programowego
+    float m_softwarePixels = 8.0f; // dobrany pomiarem (PERFORMANCE.md, 1.7d)
     int m_debugView = 0;
     ClusterRenderStats m_stats, m_lastStats;
 };

@@ -211,7 +211,8 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const ClusterParams clusterParams{.errorPixels = m_renderer.graphics().clusterError,
                                       .shadowDistance = shadows ? shadowDistance : 0.0f,
                                       .shadowError = m_renderer.graphics().clusterShadowError,
-                                      .visibilityBuffer = m_renderer.graphics().visibilityBuffer};
+                                      .visibilityBuffer = m_renderer.graphics().visibilityBuffer,
+                                      .softwareRaster = m_renderer.graphics().softwareRaster};
     m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, camera.projection(aspect)[1][1],
                                std::max(camera.nearPlane, 0.01f), static_cast<float>(sceneExtent.height), clusterParams,
                                sceneCopy && m_renderer.hizHistoryValid());
