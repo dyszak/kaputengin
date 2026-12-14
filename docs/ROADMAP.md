@@ -110,11 +110,18 @@
        i podwójnych klastrów); zapis/odczyt binarny (cache na dysku); budowa w wątkach `JobSystem`. W `kaput_core`,
        z testami. Wynik: `geometry/ClusterMesh` (meshoptimizer 1.3); kula 65 tys. trójkątów → 7+ poziomów, przy
        progu 1 px od ~10 tys. trójkątów z bliska do 1 klastra (126) z daleka, pole powierzchni ciągłe.
-     - [ ] 1.7b **Przejście i odrzucanie na GPU** – zasoby klastrowe w buforach GPU (jedna pula, adresy), instancje
+     - [x] 1.7b **Przejście i odrzucanie na GPU** – zasoby klastrowe w buforach GPU (jedna pula, adresy), instancje
        w buforze; compute: przejście BVH instancji → grup → klastrów (trwałe wątki, kolejka w buforze), cięcie
        błąd < 1 px, odrzucanie klastrów (kadr, stożek normalnych, Hi-Z w dwóch przebiegach jak drzewa); rysowanie
        sprzętowe klastrów (indirect) jeszcze w obecnym przebiegu forward – pierwsze obiekty: drzewa testowe
        w openworld/edytorze; pomiar w `PERFORMANCE.md`.
+       Wynik: `render/ClusterRenderer` – przejście BVH dispatchem na poziom (zamiast trwałych wątków), Hi-Z
+       w dwóch przebiegach, listy cieni na kaskadę, `GraphicsSettings::clusterError`; openworld
+       `--cluster-trees N` (drzewa z `TreeGenerator` jako zasoby klastrowe) i `--cluster-debug`. 100 tys. drzew:
+       wybór 0,2 ms, 28–38 tys. klastrów / 1,4–2 mln trójkątów w kadrze, rysowanie 1,9–3 ms + cienie ~3,5 ms.
+       Wąskie gardła do kolejnych kroków: drobne trójkąty i karty z alfą w rasteryzacji sprzętowej (1.7c/d),
+       cienie z cięciem kamery dla każdej kaskady (osobny, grubszy próg dla cieni albo VSM 1.12), stały koszt
+       384 wierzchołków na klaster. Edytor dostanie klastry z Partami (1.8).
      - [ ] 1.7c **Visibility buffer** – rasteryzacja klastrów do bufora 64-bit (głębia + ID instancji/klastra/
        trójkąta), rozwiązanie materiałów: klasyfikacja kafli wg materiału, odtworzenie atrybutów (barycentryczne
        + pochodne analityczne), `shade()` raz na piksel z obecnym oświetleniem (cienie, światła, IBL, mgła); wektory

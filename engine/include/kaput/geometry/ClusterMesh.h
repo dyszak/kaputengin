@@ -60,6 +60,7 @@ static_assert(sizeof(ClusterNode) == 32);
 
 struct ClusterMesh {
     std::vector<Vertex> vertices;                 // wierzcholki (wspolne dla wszystkich poziomow)
+    std::vector<glm::vec4> extra;                 // opcjonalne dane wierzcholka (pusty albo jak vertices; drzewa: wiatr)
     std::vector<std::uint32_t> clusterVertices;   // per klaster: indeksy do vertices
     std::vector<std::uint8_t> clusterTriangles;   // per klaster: trojkaty (indeksy lokalne, 3 bajty)
     std::vector<MeshCluster> clusters;

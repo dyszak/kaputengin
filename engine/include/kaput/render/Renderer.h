@@ -223,6 +223,7 @@ public:
     [[nodiscard]] VkFormat sceneColorFormat() const { return kSceneColorFormat; } // pipeline'y sceny (HDR)
     [[nodiscard]] VkExtent2D sceneExtent() const { return m_sceneExtent; }
     [[nodiscard]] VkFormat depthFormat() const { return m_depthFormat; }
+    [[nodiscard]] std::uint64_t frameNumber() const { return m_frameNumber; } // biezaca klatka (od 1)
     [[nodiscard]] std::uint32_t swapchainImageCount() const { return m_swapchain->imageCount(); }
 
 private:

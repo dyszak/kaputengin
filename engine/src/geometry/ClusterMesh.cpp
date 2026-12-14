@@ -159,7 +159,7 @@ std::uint32_t clusterTriangleCount(const ClusterMesh& mesh, std::span<const std:
 namespace {
 
 constexpr std::uint32_t kMagic = 0x4D4C434Bu; // "KCLM"
-constexpr std::uint32_t kVersion = 1;
+constexpr std::uint32_t kVersion = 2;
 
 template <typename T>
 void writeArray(std::vector<std::uint8_t>& out, const std::vector<T>& v) {
@@ -208,6 +208,7 @@ std::vector<std::uint8_t> serializeClusterMesh(const ClusterMesh& mesh) {
     writeValue(out, mesh.sourceTriangles);
     writeValue(out, mesh.bounds);
     writeArray(out, mesh.vertices);
+    writeArray(out, mesh.extra);
     writeArray(out, mesh.clusterVertices);
     writeArray(out, mesh.clusterTriangles);
     writeArray(out, mesh.clusters);
@@ -222,7 +223,7 @@ bool deserializeClusterMesh(std::span<const std::uint8_t> data, ClusterMesh& out
     ClusterMesh m;
     if (!r.value(magic) || magic != kMagic || !r.value(version) || version != kVersion) return false;
     if (!r.value(m.levelCount) || !r.value(m.sourceTriangles) || !r.value(m.bounds)) return false;
-    if (!r.array(m.vertices) || !r.array(m.clusterVertices) || !r.array(m.clusterTriangles) || !r.array(m.clusters) ||
+    if (!r.array(m.vertices) || !r.array(m.extra) || !r.array(m.clusterVertices) || !r.array(m.clusterTriangles) || !r.array(m.clusters) ||
         !r.array(m.groups) || !r.array(m.nodes))
         return false;
     if (r.pos != data.size()) return false;

@@ -1,0 +1,102 @@
+// Wirtualna geometria (ROADMAP 1.7): zasoby klastrowe na GPU - uklad = geometry::ClusterMesh (std430),
+// pula wszystkich zasobow z indeksami juz przesunietymi na globalne (ClusterRenderer::rebuildPool).
+// Wymaga: GL_EXT_buffer_reference(_uvec2).
+
+struct MeshCluster {
+    vec4 bounds;       // sfera do odrzucania (uklad siatki)
+    vec4 lodSphere;    // sfera bledu klastra
+    vec4 parentSphere; // sfera bledu rodzica
+    float lodError;
+    float parentError;
+    uint vertexOffset;   // w ClusterVertexIndices
+    uint triangleOffset; // bajt w ClusterTriangles
+    uint vertexCount;
+    uint triangleCount;
+    uint group;
+    int refined;
+    vec4 cone;           // xyz os, w cos odciecia
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MeshClusters { MeshCluster clusters[]; };
+
+struct ClusterGroup {
+    vec4 sphere;
+    float error;
+    uint clusterOffset;
+    uint clusterCount;
+    int depth;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterGroups { ClusterGroup groups[]; };
+
+struct ClusterNode {
+    vec4 sphere;
+    float error;
+    int group;
+    uint childOffset;
+    uint childCount;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterNodes { ClusterNode nodes[]; };
+
+// Wierzcholek puli: a = (pozycja, uv.x), b = (normalna, uv.y), c = dane dodatkowe (drzewa: TreeVertex::wind).
+struct ClusterVertex {
+    vec4 a;
+    vec4 b;
+    vec4 c;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterVertices { ClusterVertex v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ClusterVertexIndices { uint idx[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ClusterTriangles { uint bytes[]; };
+
+// Zasob: korzenie BVH grup (nodes[rootNode .. rootNode + levelCount)), sfera calej siatki, flagi.
+struct ClusterAsset {
+    vec4 bounds;
+    uint rootNode;
+    uint levelCount;
+    uint flags;  // 1 = odrzucanie stozkiem normalnych (siatki jednostronne)
+    uint pad;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterAssets { ClusterAsset assets[]; };
+
+// Instancja (przestrzen renderowania, co klatke z CPU): pozycja + skala, obrot (kwaternion xyzw),
+// x = zasob, params = dane materialu (drzewa: gatunek, odcien, ziarno).
+struct ClusterInstance {
+    vec4 posScale;
+    vec4 rotation;
+    uvec4 info;
+    vec4 params;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterInstances { ClusterInstance inst[]; };
+
+vec3 clusterRotate(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+vec3 clusterToWorld(ClusterInstance i, vec3 p) { return i.posScale.xyz + clusterRotate(i.rotation, p * i.posScale.w); }
+vec3 clusterToLocal(ClusterInstance i, vec3 p) {
+    return clusterRotate(vec4(-i.rotation.xyz, i.rotation.w), p - i.posScale.xyz) / i.posScale.w;
+}
+
+const float kClusterTerminalError = 3.0e38;
+
+// Jak geometry::clusterProjectedError (uklad siatki, kamera w ukladzie siatki).
+float clusterProjectedError(vec4 sphere, float error, vec3 camera, float proj, float znear) {
+    if (error >= kClusterTerminalError) return kClusterTerminalError;
+    float d = length(sphere.xyz - camera) - sphere.w;
+    return error / max(d, znear) * (proj * 0.5);
+}
+
+uint clusterTriangleByte(ClusterTriangles t, uint offset) { return (t.bytes[offset >> 2] >> ((offset & 3u) * 8u)) & 0xFFu; }
+
+// Wpis listy rysowania: x = instancja, y = klaster.
+const uint kClusterInstanceMask = 0x0FFFFFFFu;
+const uint kClusterListMain = 0u, kClusterListShadow = 1u, kClusterListSecond = 5u, kClusterListOccluded = 6u;
+
+// Stan wyboru (ClusterRenderer): polecenia rysowania, naglowki kolejek (dispatch posredni), listy.
+const uint kClusterStages = 24u;
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterState {
+    uvec4 commands[6];             // VkDrawIndirectCommand: 0 kadr, 1-4 kaskady cieni, 5 kadr po przebiegu 2 Hi-Z
+    uvec4 queues[kClusterStages];  // {grupy X, 1, 1, liczba}: wezly BVH etapu
+    uvec4 occluded;                // {grupy X, 1, 1, liczba}: klastry zasloniete w przebiegu 1
+    uvec4 counters;                // x klastry rysowane, y trojkaty, z zasloniete po przebiegu 2, w odwiedzone wezly
+    uvec4 counters2;               // x instancje w kadrze/cieniach, y klastry w cieniach
+    uvec2 items[];                 // [0,Q) [Q,2Q) kolejki; potem kadr (D), cienie (4 x S), przebieg 2 (D), zasloniete (O)
+};

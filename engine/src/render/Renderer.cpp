@@ -716,6 +716,7 @@ FrameContext* Renderer::beginFrame() {
 void Renderer::beginShadowPass(std::uint32_t cascade) {
     if (!m_inFrame || m_mainDone || m_pass != Pass::None || cascade >= kShadowCascades)
         throw std::logic_error("Renderer::beginShadowPass: zla kolejnosc przebiegow");
+    m_gpuTimer->phase(m_current.cmd, GpuPhase::Prepare); // IBL (SkyProbe) liczy sie do przygotowania
     updateEnvironment();
     VkCommandBuffer cmd = m_current.cmd;
     m_gpuTimer->phase(cmd, GpuPhase::Shadows);
@@ -766,6 +767,7 @@ void Renderer::endShadowPass() {
 void Renderer::beginMainPass() {
     if (!m_inFrame || m_mainDone) return;
     endShadowPass();
+    m_gpuTimer->phase(m_current.cmd, GpuPhase::Prepare);
     updateEnvironment();
     VkCommandBuffer cmd = m_current.cmd;
     m_gpuTimer->phase(cmd, GpuPhase::Opaque);

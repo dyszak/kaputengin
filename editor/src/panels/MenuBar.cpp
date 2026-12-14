@@ -213,6 +213,17 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Occlusion culling: drzewa schowane za wzgórzami i innymi obiektami nie są rysowane\n"
                                   "(piramida głębi, sprawdzanie w dwóch przebiegach – nic nie znika przy odsłanianiu).");
+            if (ImGui::BeginMenu("Szczegółowość geometrii")) {
+                const std::pair<float, const char*> levels[] = {
+                    {0.5f, "Najwyższa (0,5 px)"}, {1.0f, "Wysoka (1 px)"}, {1.5f, "Średnia (1,5 px)"}, {2.0f, "Niska (2 px)"},
+                    {4.0f, "Najniższa (4 px)"}};
+                for (const auto& [px, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.clusterError == px)) custom.clusterError = px;
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Wirtualna geometria (klastry): największy dopuszczalny błąd uproszczenia na ekranie.\n"
+                                  "Większy = mniej trójkątów z daleka, szybciej.");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

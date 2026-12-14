@@ -1,0 +1,199 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#include "common/frame.glsl"
+#include "common/cluster.glsl"
+
+// Wybor klastrow wirtualnej geometrii (ClusterRenderer). Etapy (pc.cfg.x):
+//   0 - instancje: watek na instancje; sfera zasobu w kadrze lub w kaskadach cieni -> korzenie BVH grup
+//       (po jednym na poziom DAG) do kolejki 0.
+//   1 - wezly (pc.cfg.y = numer etapu s, dispatch posredni z naglowka kolejki s): blad rzutowany wezla <= prog ->
+//       poddrzewo pominiete (za szczegolowe); wezel wewnetrzny -> dzieci do kolejki s + 1; lisc (grupa) ->
+//       klastry grupy, ktorych wlasny blad <= prog (ciecie DAG jak geometry::selectClusters). Klaster: kadr,
+//       stozek normalnych, Hi-Z z piramida poprzedniej klatki (pc.cfg.z = 1, prevViewProj) -> lista kadru albo
+//       lista zaslonietych; kaskady cieni -> lista cieni (maska kaskad w wpisie).
+//   2 - przebieg 2 (po zbudowaniu piramidy tej klatki): zasloniete z przebiegu 1 sprawdzane z biezaca piramida,
+//       odsloniete -> lista przebiegu 2.
+// Przejscie BVH w kolejnych dispatchach (jeden na poziom drzewa) zamiast trwalych watkow - bez zalozen
+// o postepie watkow na GPU; liczba grup dispatchu = atomicMax w naglowku kolejki.
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Push {
+    vec4 camera; // xyz: kamera (przestrzen renderowania), w: prog bledu (ulamek wysokosci ekranu)
+    vec4 view;   // x: projection[1][1], y: znear, z: liczba instancji, w: zasieg cieni (0 = bez cieni)
+    uvec4 cfg;   // x: etap, y: numer etapu wezlow, z: Hi-Z poprzedniej klatki (1), w: pojemnosc kolejki
+    uvec4 caps;  // x: lista kadru (i przebiegu 2), y: lista cieni, z: lista zaslonietych
+    uvec2 instances;
+    uvec2 assets;
+    uvec2 nodes;
+    uvec2 groups;
+    uvec2 clusters;
+    uvec2 state;
+} pc;
+
+const uint kCascades = 4u;
+
+bool sphereInFrustum(vec3 c, float r) {
+    mat4 m = frame.viewProj;
+    vec4 r0 = vec4(m[0][0], m[1][0], m[2][0], m[3][0]);
+    vec4 r1 = vec4(m[0][1], m[1][1], m[2][1], m[3][1]);
+    vec4 r3 = vec4(m[0][3], m[1][3], m[2][3], m[3][3]);
+    vec4 planes[5] = vec4[5](r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3);
+    for (int i = 0; i < 5; ++i)
+        if (dot(planes[i].xyz, c) + planes[i].w < -r * length(planes[i].xyz)) return false;
+    return true;
+}
+
+uint cascadeMask(vec3 c, float r) {
+    if (pc.view.w <= 0.0 || length(c - pc.camera.xyz) - r > pc.view.w) return 0u;
+    uint mask = 0u;
+    for (uint k = 0u; k < kCascades; ++k) {
+        mat4 sm = frame.shadowMatrices[k];
+        vec4 s = sm * vec4(c, 1.0);
+        float rr = r * length(vec3(sm[0][0], sm[0][1], sm[0][2]));
+        if (abs(s.x) <= 1.0 + rr && abs(s.y) <= 1.0 + rr) mask |= 1u << k;
+    }
+    return mask;
+}
+
+uint itemBase(uint list) { // 0 kadr, 1-4 kaskady cieni, 5 przebieg 2, 6 zasloniete (jak ClusterRenderer::itemBase)
+    uint q2 = 2u * pc.cfg.w;
+    if (list == 0u) return q2;
+    if (list <= 4u) return q2 + pc.caps.x + (list - 1u) * pc.caps.y;
+    if (list == 5u) return q2 + pc.caps.x + 4u * pc.caps.y;
+    return q2 + 2u * pc.caps.x + 4u * pc.caps.y;
+}
+
+// Dopisanie do listy rysowania (licznik = instanceCount polecenia).
+void appendDraw(uint list, uvec2 item, uint cap, uint triangles) {
+    ClusterState st = ClusterState(pc.state);
+    uint slot = atomicAdd(st.commands[list].y, 1u);
+    if (slot >= cap) {
+        atomicAdd(st.commands[list].y, 0xFFFFFFFFu);
+        return;
+    }
+    st.items[itemBase(list) + slot] = item;
+    if (list == kClusterListMain || list == kClusterListSecond) {
+        atomicAdd(st.counters.x, 1u);
+        atomicAdd(st.counters.y, triangles);
+    } else if (triangles > 0u) {
+        atomicAdd(st.counters2.y, 1u); // klastry w cieniach (liczone raz, przy pierwszej kaskadzie)
+    }
+}
+
+void appendQueue(uint stage, uvec2 item) {
+    if (stage >= kClusterStages) return;
+    ClusterState st = ClusterState(pc.state);
+    uint slot = atomicAdd(st.queues[stage].w, 1u);
+    if (slot >= pc.cfg.w) {
+        atomicAdd(st.queues[stage].w, 0xFFFFFFFFu);
+        return;
+    }
+    atomicMax(st.queues[stage].x, slot / 64u + 1u);
+    st.items[(stage & 1u) * pc.cfg.w + slot] = item;
+}
+
+void appendOccluded(uvec2 item) {
+    ClusterState st = ClusterState(pc.state);
+    uint slot = atomicAdd(st.occluded.w, 1u);
+    if (slot >= pc.caps.z) {
+        atomicAdd(st.occluded.w, 0xFFFFFFFFu);
+        return;
+    }
+    atomicMax(st.occluded.x, slot / 64u + 1u);
+    st.items[itemBase(kClusterListOccluded) + slot] = item;
+}
+
+bool sphereOccluded(vec3 c, float r, mat4 viewProj) { return kaputHiZOccluded(c - vec3(r), c + vec3(r), viewProj); }
+
+void instances() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(pc.view.z)) return;
+    ClusterInstance inst = ClusterInstances(pc.instances).inst[i];
+    ClusterAsset asset = ClusterAssets(pc.assets).assets[inst.info.x];
+    vec3 c = clusterToWorld(inst, asset.bounds.xyz);
+    float r = asset.bounds.w * inst.posScale.w;
+    if (!sphereInFrustum(c, r) && cascadeMask(c, r) == 0u) return;
+    atomicAdd(ClusterState(pc.state).counters2.x, 1u);
+    for (uint l = 0u; l < asset.levelCount; ++l) appendQueue(0u, uvec2(i, asset.rootNode + l));
+}
+
+void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint clusterIndex) {
+    MeshCluster cl = MeshClusters(pc.clusters).clusters[clusterIndex];
+    vec3 c = clusterToWorld(inst, cl.bounds.xyz);
+    float r = cl.bounds.w * inst.posScale.w;
+    uint shadow = cascadeMask(c, r);
+    uint first = 1u;
+    for (uint k = 0u; k < kCascades; ++k) {
+        if ((shadow & (1u << k)) == 0u) continue;
+        appendDraw(kClusterListShadow + k, uvec2(instIndex, clusterIndex), pc.caps.y, first * cl.triangleCount);
+        first = 0u;
+    }
+    if (!sphereInFrustum(c, r)) return;
+    if ((asset.flags & 1u) != 0u && cl.cone.w < 1.0) { // tyl klastra (wszystkie trojkaty odwrocone)
+        vec3 axis = clusterRotate(inst.rotation, cl.cone.xyz);
+        vec3 toCenter = c - pc.camera.xyz;
+        if (dot(toCenter, axis) >= cl.cone.w * length(toCenter) + r) return;
+    }
+    if (pc.cfg.z == 1u && sphereOccluded(c, r, frame.prevViewProj)) {
+        appendOccluded(uvec2(instIndex, clusterIndex));
+        return;
+    }
+    appendDraw(kClusterListMain, uvec2(instIndex, clusterIndex), pc.caps.x, cl.triangleCount);
+}
+
+void nodes() {
+    uint s = pc.cfg.y;
+    ClusterState st = ClusterState(pc.state);
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= min(st.queues[s].w, pc.cfg.w)) return;
+    uvec2 item = st.items[(s & 1u) * pc.cfg.w + idx];
+    atomicAdd(st.counters.w, 1u);
+    ClusterInstance inst = ClusterInstances(pc.instances).inst[item.x];
+    ClusterAsset asset = ClusterAssets(pc.assets).assets[inst.info.x];
+    ClusterNode node = ClusterNodes(pc.nodes).nodes[item.y];
+    vec3 camLocal = clusterToLocal(inst, pc.camera.xyz);
+    float znear = pc.view.y / inst.posScale.w;
+    if (clusterProjectedError(node.sphere, node.error, camLocal, pc.view.x, znear) <= pc.camera.w) return;
+    // Wezel poza kadrem i cieniami - cale poddrzewo (sfera obejmuje geometrie grup).
+    vec3 c = clusterToWorld(inst, node.sphere.xyz);
+    float r = node.sphere.w * inst.posScale.w;
+    if (!sphereInFrustum(c, r) && cascadeMask(c, r) == 0u) return;
+    if (node.group < 0) {
+        for (uint k = 0u; k < node.childCount; ++k) appendQueue(s + 1u, uvec2(item.x, node.childOffset + k));
+        return;
+    }
+    ClusterGroup g = ClusterGroups(pc.groups).groups[uint(node.group)];
+    for (uint k = 0u; k < g.clusterCount; ++k) {
+        uint ci = g.clusterOffset + k;
+        MeshCluster cl = MeshClusters(pc.clusters).clusters[ci];
+        if (cl.refined >= 0 &&
+            clusterProjectedError(cl.lodSphere, cl.lodError, camLocal, pc.view.x, znear) > pc.camera.w)
+            continue;
+        emitCluster(item.x, inst, asset, ci);
+    }
+}
+
+void secondPass() {
+    ClusterState st = ClusterState(pc.state);
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= min(st.occluded.w, pc.caps.z)) return;
+    uvec2 item = st.items[itemBase(kClusterListOccluded) + idx];
+    ClusterInstance inst = ClusterInstances(pc.instances).inst[item.x];
+    MeshCluster cl = MeshClusters(pc.clusters).clusters[item.y];
+    vec3 c = clusterToWorld(inst, cl.bounds.xyz);
+    float r = cl.bounds.w * inst.posScale.w;
+    if (sphereOccluded(c, r, frame.viewProj)) {
+        atomicAdd(st.counters.z, 1u);
+        return;
+    }
+    appendDraw(kClusterListSecond, item, pc.caps.x, cl.triangleCount);
+}
+
+void main() {
+    if (pc.cfg.x == 0u) instances();
+    else if (pc.cfg.x == 1u) nodes();
+    else secondPass();
+}

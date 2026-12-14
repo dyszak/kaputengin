@@ -1,0 +1,118 @@
+#pragma once
+
+#include "kaput/geometry/ClusterMesh.h"
+#include "kaput/render/Renderer.h"
+#include "kaput/world/WorldTypes.h"
+
+#include <array>
+#include <cstdint>
+#include <glm/gtc/quaternion.hpp>
+#include <vector>
+
+namespace kaput {
+
+// Instancja zasobu klastrowego (pozycja swiata w double; na GPU wzgledem floating origin).
+struct ClusterInstance {
+    world::WorldPos position{0.0};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    float scale = 1.0f;
+    std::uint32_t mesh = 0;     // ClusterRenderer::addMesh
+    glm::vec4 params{0.0f};     // material (drzewa: x gatunek, y odcien 0..1, z ziarno lisci)
+};
+
+struct ClusterParams {
+    float errorPixels = 1.0f;   // prog bledu ciecia hierarchii (px przy biezacej wysokosci obrazu)
+    float shadowDistance = 0.0f; // zasieg cieni (m), 0 = bez cieni
+};
+
+struct ClusterRenderStats {
+    std::size_t meshes = 0, instances = 0;
+    // Z GPU (z opoznieniem kilku klatek):
+    std::size_t visibleInstances = 0; // instancje w kadrze lub cieniach
+    std::size_t nodes = 0;            // odwiedzone wezly BVH grup
+    std::size_t clusters = 0;         // klastry rysowane w kadrze (oba przebiegi)
+    std::size_t triangles = 0;        // ich trojkaty
+    std::size_t shadowClusters = 0;   // klastry w cieniach
+    std::size_t occluded = 0;         // klastry zasloniete (Hi-Z, po przebiegu 2)
+};
+
+// Wirtualna geometria (ROADMAP 1.7b): zasoby klastrowe (geometry::ClusterMesh) w jednej puli na GPU, instancje
+// w buforze; cluster_cull.comp co klatke wybiera ciecie hierarchii LOD (blad < errorPixels), odrzuca klastry
+// (kadr, stozek normalnych, Hi-Z w dwoch przebiegach) i rysuje je sprzetowo jednym poleceniem posrednim
+// (cluster.vert: instancja = klaster, bez bufora indeksow). Dane CPU (siatki, instancje) zostaja - po utracie
+// urzadzenia pula powstaje od nowa.
+class ClusterRenderer {
+public:
+    explicit ClusterRenderer(Renderer& renderer);
+    ~ClusterRenderer();
+    ClusterRenderer(const ClusterRenderer&) = delete;
+    ClusterRenderer& operator=(const ClusterRenderer&) = delete;
+
+    // Zasob (siatka z hierarchia); backfaceCulling = siatka jednostronna (odrzucanie stozkiem normalnych).
+    std::uint32_t addMesh(geometry::ClusterMesh mesh, bool backfaceCulling = true);
+    void setInstances(std::vector<ClusterInstance> instances);
+    [[nodiscard]] const std::vector<ClusterInstance>& instances() const { return m_instances; }
+    // Podglad: 0 = material, 1 = kolor klastra, 2 = kolor poziomu hierarchii.
+    void setDebugView(int mode) { m_debugView = mode; }
+    [[nodiscard]] int debugView() const { return m_debugView; }
+
+    // Poza przebiegami (przed cieniami), po setFrameUniforms. proj = projection[1][1], screenHeight = wysokosc
+    // obrazu sceny (px). occlusion: przebieg 1 z piramida Hi-Z poprzedniej klatki - wtedy cullOccluded
+    // (Renderer::setOcclusionPass) i renderOccluded po beginTransparentPass.
+    void prepare(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const world::WorldPos& camera, float proj,
+                 float znear, float screenHeight, const ClusterParams& params, bool occlusion);
+    void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade);
+    void render(VkCommandBuffer cmd);
+    void cullOccluded(VkCommandBuffer cmd);
+    void renderOccluded(VkCommandBuffer cmd);
+    [[nodiscard]] bool active() const { return m_ready; }
+    [[nodiscard]] bool occlusionActive() const { return m_ready && m_occlusion; }
+    [[nodiscard]] const ClusterRenderStats& stats() const { return m_stats; }
+
+    // Pojemnosci list (wpisy): kolejka wezlow, klastry kadru, cieni (na kaskade), zasloniete.
+    static constexpr std::uint32_t kQueueCapacity = 1u << 18;
+    static constexpr std::uint32_t kDrawCapacity = 1u << 18;
+    static constexpr std::uint32_t kShadowCapacity = 1u << 17; // na kaskade
+    static constexpr std::uint32_t kOccludedCapacity = 1u << 17;
+    static constexpr std::uint32_t kStages = 24; // common/cluster.glsl: kClusterStages
+
+private:
+    struct Mesh {
+        geometry::ClusterMesh data;
+        bool backface = true;
+        std::uint32_t height = 1; // wysokosc BVH grup (etapy przejscia)
+    };
+
+    void rebuildPool();
+    void createPipelines();
+    void destroyPipelines();
+    void draw(VkCommandBuffer cmd, std::uint32_t list, float cascade);
+    void copyStats(VkCommandBuffer cmd);
+    std::uint32_t itemBase(std::uint32_t list) const;
+
+    Renderer& m_renderer;
+    VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
+    std::vector<Mesh> m_meshes;
+    std::vector<ClusterInstance> m_instances;
+    bool m_poolDirty = false;
+    std::uint64_t m_poolFrame = 0; // klatka wyslania puli (gotowa od nastepnej)
+    std::uint32_t m_stages = 0;
+    GpuBuffer m_vertices, m_indices, m_triangles, m_clusters, m_groups, m_nodes, m_assets, m_state;
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_instanceBuffers{};
+    std::array<void*, Renderer::kFramesInFlight> m_instanceMapped{};
+    std::array<std::uint32_t, Renderer::kFramesInFlight> m_instanceCapacity{};
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_readback{};
+    std::array<void*, Renderer::kFramesInFlight> m_readbackMapped{};
+    std::array<bool, Renderer::kFramesInFlight> m_readbackValid{};
+
+    VkPipelineLayout m_layout = VK_NULL_HANDLE, m_cullLayout = VK_NULL_HANDLE;
+    VkPipeline m_cull = VK_NULL_HANDLE, m_pipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE;
+
+    std::array<std::uint32_t, 28> m_cullPush{}; // CullPush z prepare (przebieg 2)
+    VkDeviceAddress m_frameInstances = 0;
+    bool m_ready = false, m_occlusion = false, m_shadows = false;
+    int m_debugView = 0;
+    ClusterRenderStats m_stats, m_lastStats;
+};
+
+} // namespace kaput

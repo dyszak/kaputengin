@@ -501,7 +501,11 @@ void clusterMesh() {
     view.camera = glm::vec3(0.0f, 0.0f, 3000.0f);
     CHECK(clusterTriangleCount(cm, selectClusters(cm, view)) < cm.sourceTriangles / 50);
 
-    // Cache binarny: te same dane, uszkodzony = blad.
+    // Cache binarny: te same dane (z danymi dodatkowymi wierzcholka), uszkodzony = blad.
+    ClusterMesh withExtra = cm;
+    withExtra.extra.assign(cm.vertices.size(), glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+    ClusterMesh extraLoaded;
+    CHECK(deserializeClusterMesh(serializeClusterMesh(withExtra), extraLoaded) && extraLoaded.extra == withExtra.extra);
     const std::vector<std::uint8_t> bytes = serializeClusterMesh(cm);
     ClusterMesh loaded;
     CHECK(deserializeClusterMesh(bytes, loaded));
@@ -1575,6 +1579,8 @@ void surfaceEffects() {
     CHECK(sanitized(farTrees).treeDistance == 5000.0f && sanitized(farTrees).treeDetail == 0.25f);
     // Odrzucanie zaslonietych (Hi-Z) tanie - wlaczone we wszystkich presetach i domyslnie.
     CHECK(GraphicsSettings{}.occlusionCulling);
+    CHECK(graphicsPreset(GraphicsQuality::Low).clusterError > graphicsPreset(GraphicsQuality::Epic).clusterError);
+    CHECK(graphicsPreset(GraphicsQuality::Epic).clusterError <= 1.0f);
     for (GraphicsQuality q : {GraphicsQuality::Low, GraphicsQuality::Medium, GraphicsQuality::High, GraphicsQuality::Epic})
         CHECK(graphicsPreset(q).occlusionCulling);
     GraphicsSettings hugeCull;

@@ -78,6 +78,7 @@ add_library(kaput STATIC
     src/render/TreeRenderer.cpp
     src/render/DepthPyramid.cpp
     src/render/GpuTimer.cpp
+    src/render/ClusterRenderer.cpp
     src/camera/FlyCamera.cpp
     src/ui/ImGuiLayer.cpp
 )
@@ -118,6 +119,10 @@ kaput_compile_shaders(kaput
     shaders/env_filter.comp
     shaders/tree_cull.comp
     shaders/hiz.comp
+    shaders/cluster_cull.comp
+    shaders/cluster.vert
+    shaders/cluster.frag
+    shaders/cluster_shadow.frag
     shaders/tree.vert
     shaders/tree.frag
     shaders/tree_shadow.vert

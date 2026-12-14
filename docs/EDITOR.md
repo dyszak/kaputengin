@@ -123,7 +123,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   rzucają cień; od Wysokiej), **Drzewa** (wyłączone / 500 m / 900 m / 1,5 km / 2,5 km – zasięg i odległość
   pełnych siatek), **Odrzucanie małych obiektów** (distance culling: Party mniejsze na ekranie niż próg
   nie są rysowane; wyłączone / minimalne / słabe / średnie / mocne), **Odrzucanie zasłoniętych (Hi-Z)** (occlusion
-  culling: drzewa za wzgórzami i innymi obiektami nie są rysowane) (wtedy jakość = Własna). Zmiana od razu; to
+  culling: drzewa za wzgórzami i innymi obiektami nie są rysowane), **Szczegółowość geometrii** (próg błędu wirtualnej
+  geometrii: 0,5–4 px) (wtedy jakość = Własna). Zmiana od razu; to
   ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew
   w zasięgu i drzew odrzuconych jako zasłonięte oraz czas GPU klatki z podziałem na etapy (cienie, teren, trawa,
   drzewa, niebo, TAA…; `docs/PERFORMANCE.md`).

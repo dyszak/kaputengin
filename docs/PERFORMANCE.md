@@ -63,3 +63,29 @@ Wnioski:
   wymaga taniego dalekiego terenu (1.14) i proxy komórek lasu (1.11).
 - Cel 1.11b: stałe 60 FPS (16,7 ms) na Epickiej z gęstym lasem po horyzont – dziś zapas to ~4–6 ms, który zjada
   głównie niebo.
+
+## 1.7b – klastry na GPU (drzewa testowe)
+
+Te same warunki. Drzewa z `TreeGenerator` (LOD 0, 9 rodzajów, ~770 trójkątów na drzewo) jako zasoby klastrowe,
+rozrzucone losowo wokół kamery (`--trees 0 --cluster-trees N --cluster-radius R`); stary las wyłączony. Ostatnie
+kolumny: wybór klastrów (ms), rysowanie klastrów (ms), klastry w kadrze, trójkąty w kadrze (tys.). Kolumny „Drzewa”
+dotyczą starego lasu (tu 0); cienie obejmują klastry.
+
+| Ujęcie | FPS | CPU ms | p99 ms | GPU ms | Cienie | Trawa | Teren | Niebo | Kopia+Hi-Z+przezr. | Wybór klastrów | Klastry | Klastrów | Trójkątów tys. |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 20 tys. drzew (1,2 km), las z bliska | 85 | 11.79 | 12.53 | 11.76 | 3.24 | 1.27 | 0.97 | 3.40 | 1.18 | 0.18 | 0.89 | 6725 | 474 |
+| to samo, bez Hi-Z | 85 | 11.82 | 12.57 | 11.80 | 3.26 | 1.25 | 0.97 | 3.41 | 1.05 | 0.17 | 1.04 | 16068 | 1015 |
+| 20 tys. drzew, z góry | 76 | 13.12 | 14.06 | 13.09 | 2.74 | 0.00 | 1.52 | 5.44 | 1.17 | 0.17 | 1.71 | 14776 | 910 |
+| 100 tys. drzew (2,5 km), z góry | 64 | 15.58 | 16.42 | 15.55 | 3.72 | 0.00 | 1.52 | 5.33 | 1.38 | 0.23 | 3.02 | 37532 | 2063 |
+| 100 tys. drzew, z góry, próg 2 px | 69 | 14.41 | 16.34 | 14.39 | 3.41 | 0.00 | 1.57 | 5.59 | 1.32 | 0.22 | 1.92 | 27864 | 1418 |
+| 100 tys. drzew, horyzont (okno 1920 × 1009) | 58 | 17.38 | 19.37 | 16.87 | 3.08 | 0.00 | 1.38 | 7.97 | 1.67 | 0.22 | 2.15 | 35230 | 1854 |
+
+Wnioski:
+
+- **Wybór na GPU jest tani i stały**: 0,17–0,23 ms dla 20–100 tys. instancji (przejście BVH, cięcie, kadr,
+  stożki, Hi-Z). Hi-Z w lesie z bliska odrzuca ~58% klastrów (16 → 6,7 tys.).
+- **Hierarchia LOD działa**: przy progu 2 px o 31% mniej trójkątów (2,06 → 1,42 mln) i −1,1 ms rysowania.
+- **Na razie drożej niż impostory** (baseline: drzewa 0,6–1,35 ms + cienie < 1 ms): rasteryzacja sprzętowa drobnych
+  trójkątów i kart z alfą oraz **cienie** (~3–3,7 ms – każda kaskada dostaje klastry z cięciem kamery, a dalekie
+  kaskady widzą dużo drzew). Następne kroki: visibility buffer i raster programowy (1.7c/d), osobny grubszy próg
+  dla cieni / VSM (1.12), prawdziwe liście zamiast kart (1.9), woksele dla daleka (1.10).

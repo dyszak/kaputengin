@@ -19,10 +19,12 @@ enum class GpuPhase : std::uint8_t {
     Prepare,     // wysylanie danych, IBL, inne compute przed przebiegami
     GrassCull,   // wybor zdzbel trawy (compute)
     TreeCull,    // wybor drzew (compute, przebieg 1 Hi-Z)
+    ClusterCull, // wybor klastrow wirtualnej geometrii (compute)
     Shadows,     // kaskady cieni
     Opaque,      // scena nieprzezroczysta (teren i to, czego nie oznaczono osobno)
     Grass,       // trawa
     Trees,       // drzewa
+    Clusters,    // klastry wirtualnej geometrii
     Parts,       // Party
     Sky,         // niebo i chmury
     Occlusion,   // kopia sceny, piramida Hi-Z, przebieg 2 odrzucania, SSAO

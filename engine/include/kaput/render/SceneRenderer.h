@@ -3,6 +3,7 @@
 #include "kaput/camera/FlyCamera.h"
 #include "kaput/core/JobSystem.h"
 #include "kaput/math/LightClusters.h"
+#include "kaput/render/ClusterRenderer.h"
 #include "kaput/render/EnvironmentRenderer.h"
 #include "kaput/render/MeshRenderer.h"
 #include "kaput/render/Renderer.h"
@@ -29,6 +30,7 @@ struct SceneRenderStats {
     std::uint32_t lightsDropped = 0; // wpisy klastrow pominiete przez limit
     TerrainRenderStats terrain;
     TreeRenderStats trees;
+    ClusterRenderStats clusters;
     MeshRenderStats meshes;
     world::StreamingStats streaming;
 };
@@ -59,6 +61,8 @@ public:
     [[nodiscard]] std::optional<double> terrainHeight(double x, double z) const;
     [[nodiscard]] const SceneRenderStats& stats() const { return m_stats; }
     [[nodiscard]] MeshRenderer& meshes() { return *m_meshRenderer; }
+    // Wirtualna geometria (ROADMAP 1.7): zasoby i instancje klastrowe (na razie zawartosc testowa; 1.8 - Party).
+    [[nodiscard]] ClusterRenderer& clusters() { return *m_clusterRenderer; }
     [[nodiscard]] TextureCache& textures() { return *m_textures; }
     // Folder, wzgledem ktorego szukamy tekstur materialow (zwykle folder pliku sceny).
     void setAssetRoot(const std::filesystem::path& root) { m_textures->setAssetRoot(root); }
@@ -76,6 +80,7 @@ private:
     std::unique_ptr<TextureCache> m_textures;
     std::unique_ptr<TerrainRenderer> m_terrainRenderer;
     std::unique_ptr<TreeRenderer> m_treeRenderer;
+    std::unique_ptr<ClusterRenderer> m_clusterRenderer;
     std::unique_ptr<MeshRenderer> m_meshRenderer;
     std::unique_ptr<EnvironmentRenderer> m_environment;
     std::optional<scene::TerrainSettings> m_appliedTerrain;

@@ -15,12 +15,14 @@ SceneRenderer::SceneRenderer(Renderer& renderer, JobSystem& jobs)
     : m_renderer(renderer), m_jobs(jobs), m_textures(std::make_unique<TextureCache>(renderer, jobs)),
       m_terrainRenderer(std::make_unique<TerrainRenderer>(renderer, *m_textures)),
       m_treeRenderer(std::make_unique<TreeRenderer>(renderer)),
+      m_clusterRenderer(std::make_unique<ClusterRenderer>(renderer)),
       m_meshRenderer(std::make_unique<MeshRenderer>(renderer, jobs, *m_textures)),
       m_environment(std::make_unique<EnvironmentRenderer>(renderer)) {}
 
 SceneRenderer::~SceneRenderer() {
     m_streamer.reset(); // najpierw czekamy na zadania w tle
     m_treeRenderer.reset();
+    m_clusterRenderer.reset();
     m_terrainRenderer.reset();
     m_meshRenderer.reset();
     m_environment.reset();
@@ -204,8 +206,18 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_renderer.gpuPhase(GpuPhase::TreeCull);
     m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams,
                             sceneCopy && m_renderer.hizHistoryValid());
-    if (m_treeRenderer->occlusionActive())
-        m_renderer.setOcclusionPass([this](VkCommandBuffer occlusionCmd) { m_treeRenderer->cullOccluded(occlusionCmd); });
+    // Wirtualna geometria: ciecie hierarchii klastrow i odrzucanie na GPU (dwa przebiegi Hi-Z, jak drzewa).
+    m_renderer.gpuPhase(GpuPhase::ClusterCull);
+    const ClusterParams clusterParams{.errorPixels = m_renderer.graphics().clusterError,
+                                      .shadowDistance = shadows ? shadowDistance : 0.0f};
+    m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, camera.projection(aspect)[1][1],
+                               std::max(camera.nearPlane, 0.01f), static_cast<float>(sceneExtent.height), clusterParams,
+                               sceneCopy && m_renderer.hizHistoryValid());
+    if (m_treeRenderer->occlusionActive() || m_clusterRenderer->occlusionActive())
+        m_renderer.setOcclusionPass([this](VkCommandBuffer occlusionCmd) {
+            m_treeRenderer->cullOccluded(occlusionCmd);
+            m_clusterRenderer->cullOccluded(occlusionCmd);
+        });
     if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
@@ -213,6 +225,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
             m_meshRenderer->renderShadow(cmd, c, cascades.casterFrustum[c]);
             if (grassShadows && c < 2) m_terrainRenderer->renderGrassShadow(cmd, c, grassParams);
             m_treeRenderer->renderShadow(cmd, c);
+            m_clusterRenderer->renderShadow(cmd, c);
             m_renderer.endShadowPass();
         }
     }
@@ -225,12 +238,15 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     if (grass) m_terrainRenderer->renderGrass(frame, grassParams);
     m_renderer.gpuPhase(GpuPhase::Trees);
     m_treeRenderer->render(cmd);
+    m_renderer.gpuPhase(GpuPhase::Clusters);
+    m_clusterRenderer->render(cmd);
     m_renderer.gpuPhase(GpuPhase::Parts);
     m_meshRenderer->renderOpaque(cmd);
     m_renderer.gpuPhase(GpuPhase::Sky);
     m_environment->renderSky(cmd, uniforms.invViewProj);
     if (sceneCopy) m_renderer.beginTransparentPass();
     m_treeRenderer->renderOccluded(cmd); // drzewa odsloniete w tej klatce (przebieg 2 Hi-Z)
+    m_clusterRenderer->renderOccluded(cmd);
     if (water && !options.wireframe) {
         const double radius = std::max(2, terrain.viewDistance) * world::kDefaultChunkSize;
         m_environment->renderWater(cmd, camera.position, m_origin.origin(), radius, terrain.waterColor,
@@ -251,6 +267,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
 
     m_stats.terrain = m_terrainRenderer->stats();
     m_stats.trees = m_treeRenderer->stats();
+    m_stats.clusters = m_clusterRenderer->stats();
     m_stats.meshes = m_meshRenderer->stats();
 }
 

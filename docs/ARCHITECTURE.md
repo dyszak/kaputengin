@@ -106,7 +106,21 @@ Renderer::endFrame                    submit + present
   do odrzucania, stożek normalnych, sferę i błąd swój (`lodSphere`) i rodzica (`parentSphere`); rysowany, gdy
   `clusterProjectedError(parent) > próg >= clusterProjectedError(lod)` – cięcie spójne bez dziur. `selectClusters`
   = referencja CPU wyboru na GPU (przejście BVH). Struktury w układzie std430 (bufory GPU 1:1), zapis binarny
-  `saveClusterMesh`/`loadClusterMesh` (cache, wersja formatu). Czyste obliczenia – budowa w wątkach `JobSystem`.
+  `saveClusterMesh`/`loadClusterMesh` (cache, wersja formatu; opcjonalne `extra` – dane wierzchołka, np. wiatr
+  drzew). Czyste obliczenia – budowa w wątkach `JobSystem`.
+- **Rysowanie klastrów** (`render/ClusterRenderer`, `cluster_cull.comp`, `cluster.vert/frag`, `common/cluster.glsl`;
+  `SceneRenderer::clusters()`): zasoby w jednej puli GPU (indeksy przesunięte na globalne przy budowie puli – shader
+  nie zna zasobu klastra), instancje (pozycja względem floating origin, kwaternion, skala, parametry materiału)
+  w buforze per klatka w locie. Wybór w compute przed przebiegami: etap 0 – instancje (sfera w kadrze lub
+  kaskadach) → korzenie BVH grup każdego poziomu; potem **jeden dispatch na poziom drzewa** (kolejki ping-pong,
+  liczba grup `atomicMax` w nagłówku, dispatch pośredni) – bez trwałych wątków, więc bez założeń o postępie wątków
+  na GPU. Węzeł: błąd rzutowany (kamera w układzie siatki) ≤ próg → poddrzewo pominięte; liść-grupa → klastry,
+  których własny błąd ≤ próg (to samo cięcie co `geometry::selectClusters`). Klaster: kadr, stożek normalnych
+  (zasoby jednostronne), Hi-Z z piramidą poprzedniej klatki → lista kadru albo zasłoniętych (drugi przebieg
+  w `Renderer::setOcclusionPass`, razem z drzewami); kaskady cieni → osobna lista na kaskadę. Rysowanie: jedno
+  `vkCmdDrawIndirect` na listę, instancja = klaster, 128 × 3 wierzchołki (nadmiar zdegenerowany), bez bufora
+  indeksów. Próg: `GraphicsSettings::clusterError` (px). Materiał na razie: drzewa (`tree.glsl`) albo matowy;
+  podgląd klastrów / poziomów (`setDebugView`). Pomiary: `PERFORMANCE.md`.
 - **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGenerator`, `world/Vegetation`, shadery `tree*.vert/frag`,
   `tree_cull.comp`, wspólny kod `shaders/common/tree.glsl`):
   - **siatki** (`geometry::generateTree(kind, lod)`, CPU, testowane): 9 rodzajów = 3 gatunki (liściaste, iglaste,
