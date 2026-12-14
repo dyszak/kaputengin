@@ -40,6 +40,9 @@ struct GpuInstance { // ClusterInstance
     glm::vec4 params;
 };
 static_assert(sizeof(GpuInstance) == 64);
+// GpuInstance::info.x (common/cluster.glsl): zasob + flagi; yzw = skala (bity float), posScale.w = najwieksza skala.
+constexpr std::uint32_t kMeshMask = 0x00FFFFFFu, kInstanceSmallCull = 0x40000000u, kInstanceHidden = 0x80000000u;
+constexpr std::size_t kInstanceLimit = 0x0FFFFFFFu;
 
 struct CullPush { // cluster_cull.comp: Push
     glm::vec4 camera;
@@ -281,13 +284,67 @@ std::uint32_t ClusterRenderer::addMesh(geometry::ClusterMesh mesh, bool backface
     m.backface = backfaceCulling;
     m_meshes.push_back(std::move(m));
     m_poolDirty = true;
+    m_fullUpload.fill(true); // indeksy zasobow instancji sa obcinane do liczby zasobow
     return static_cast<std::uint32_t>(m_meshes.size() - 1);
 }
 
-void ClusterRenderer::setInstances(std::vector<ClusterInstance> instances) {
-    m_instances = std::move(instances);
-    // Wpis listy: instancja w 28 bitach (cluster.glsl: kClusterInstanceMask).
-    if (m_instances.size() > 0x0FFFFFFFu) m_instances.resize(0x0FFFFFFFu);
+bool ClusterRenderer::canDraw() const {
+    return m_cull && m_pipeline && m_clusters && !m_poolDirty && m_renderer.frameNumber() > m_poolFrame;
+}
+
+void ClusterRenderer::markDirty(InstanceId id) {
+    for (std::uint32_t f = 0; f < Renderer::kFramesInFlight; ++f) {
+        if (m_fullUpload[f]) continue;
+        m_dirty[f].push_back(id);
+        if (m_dirty[f].size() > m_instances.size() / 4 + 64) { // taniej przepisac calosc
+            m_fullUpload[f] = true;
+            m_dirty[f].clear();
+        }
+    }
+}
+
+ClusterRenderer::InstanceId ClusterRenderer::createInstance(const ClusterInstance& instance) {
+    InstanceId id;
+    if (!m_free.empty()) {
+        id = m_free.back();
+        m_free.pop_back();
+        m_instances[id] = instance;
+        m_alive[id] = 1;
+    } else {
+        // Wpis listy: instancja w 28 bitach (cluster.glsl: kClusterInstanceMask).
+        if (m_instances.size() >= kInstanceLimit) return kNoInstance;
+        id = static_cast<InstanceId>(m_instances.size());
+        m_instances.push_back(instance);
+        m_alive.push_back(1);
+    }
+    ++m_live;
+    markDirty(id);
+    return id;
+}
+
+void ClusterRenderer::updateInstance(InstanceId id, const ClusterInstance& instance) {
+    if (id >= m_instances.size() || !m_alive[id] || m_instances[id] == instance) return;
+    m_instances[id] = instance;
+    markDirty(id);
+}
+
+void ClusterRenderer::destroyInstance(InstanceId id) {
+    if (id >= m_instances.size() || !m_alive[id]) return;
+    m_alive[id] = 0;
+    m_free.push_back(id);
+    --m_live;
+    markDirty(id);
+}
+
+void ClusterRenderer::clearInstances() {
+    m_instances.clear();
+    m_alive.clear();
+    m_free.clear();
+    m_live = 0;
+    for (std::uint32_t f = 0; f < Renderer::kFramesInFlight; ++f) {
+        m_dirty[f].clear();
+        m_fullUpload[f] = true;
+    }
 }
 
 void ClusterRenderer::rebuildPool() {
@@ -365,7 +422,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_occlusion = false;
     m_stats = {};
     m_stats.meshes = m_meshes.size();
-    m_stats.instances = m_instances.size();
+    m_stats.instances = m_live;
     const std::uint32_t fi = m_renderer.frameIndex();
     if (m_readbackValid[fi]) {
         m_renderer.invalidateMappedBuffer(m_readback[fi]);
@@ -409,25 +466,44 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_poolDirty = false;
         m_poolFrame = m_renderer.frameNumber();
     }
-    if (!m_clusters || m_instances.empty() || m_renderer.frameNumber() <= m_poolFrame) return;
+    if (!m_clusters || m_live == 0 || m_renderer.frameNumber() <= m_poolFrame) return;
 
-    // Instancje tej klatki (wzgledem floating origin); bufor per klatka w locie, rosnie w razie potrzeby.
+    // Instancje (wzgledem floating origin); bufor per klatka w locie, rosnie w razie potrzeby. Przepisywane tylko
+    // zmienione sloty - calosc po zmianie origin, powiekszeniu bufora albo wielu zmianach.
     const auto count = static_cast<std::uint32_t>(m_instances.size());
+    bool full = m_fullUpload[fi] || m_uploadOrigin[fi] != floatingOrigin;
     if (m_instanceCapacity[fi] < count) {
         m_renderer.destroyBuffer(m_instanceBuffers[fi]);
         const std::uint32_t capacity = std::max(count + count / 2, 1024u);
         m_instanceBuffers[fi] = m_renderer.createMappedBuffer(sizeof(GpuInstance) * capacity, kAddressed, &m_instanceMapped[fi]);
         m_instanceCapacity[fi] = capacity;
+        full = true;
     }
     auto* gpu = static_cast<GpuInstance*>(m_instanceMapped[fi]);
-    for (std::uint32_t i = 0; i < count; ++i) {
+    const auto lastMesh = static_cast<std::uint32_t>(m_meshes.size() - 1);
+    auto pack = [&](std::uint32_t i) {
         const ClusterInstance& in = m_instances[i];
         const glm::quat q = glm::normalize(in.rotation);
-        gpu[i] = {glm::vec4(glm::vec3(in.position - floatingOrigin), std::max(in.scale, 1e-4f)),
-                  glm::vec4(q.x, q.y, q.z, q.w),
-                  glm::uvec4(std::min<std::uint32_t>(in.mesh, static_cast<std::uint32_t>(m_meshes.size() - 1)), 0u, 0u, 0u),
-                  in.params};
+        const glm::vec3 s = glm::max(in.scale, glm::vec3(1e-4f));
+        std::uint32_t info = std::min(in.mesh, lastMesh) & kMeshMask;
+        if (in.smallObjectCulling) info |= kInstanceSmallCull;
+        if (!m_alive[i]) info |= kInstanceHidden;
+        glm::uvec4 bits(info, 0u, 0u, 0u);
+        std::memcpy(&bits.y, &s, sizeof(s));
+        gpu[i] = {glm::vec4(glm::vec3(in.position - floatingOrigin), std::max(s.x, std::max(s.y, s.z))),
+                  glm::vec4(q.x, q.y, q.z, q.w), bits, glm::vec4(in.params, std::max(in.drawDistance, 0.0f))};
+    };
+    if (full) {
+        for (std::uint32_t i = 0; i < count; ++i) pack(i);
+        m_stats.uploadedInstances = count;
+    } else {
+        for (const InstanceId id : m_dirty[fi])
+            if (id < count) pack(id);
+        m_stats.uploadedInstances = m_dirty[fi].size();
     }
+    m_dirty[fi].clear();
+    m_fullUpload[fi] = false;
+    m_uploadOrigin[fi] = floatingOrigin;
     m_renderer.flushMappedBuffer(m_instanceBuffers[fi]);
     m_frameInstances = m_renderer.bufferAddress(m_instanceBuffers[fi]);
 
@@ -459,7 +535,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_software = m_wantVisibility && params.softwareRaster && m_visPipeline && m_resolvePipeline && m_rasterPipeline &&
                  ext.width > 0 && ext.height > 0;
     push.raster = glm::vec4(std::max(m_softwarePixels, 0.0f) * 2.0f / std::max(screenHeight, 1.0f),
-                            m_software ? 1.0f : 0.0f, 0.0f, 0.0f);
+                            m_software ? 1.0f : 0.0f, std::max(params.minObjectSize, 0.0f), 0.0f);
     splitAddress(m_frameInstances, push.instances);
     splitAddress(m_renderer.bufferAddress(m_assets), push.assets);
     splitAddress(m_renderer.bufferAddress(m_nodes), push.nodes);

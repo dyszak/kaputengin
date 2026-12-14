@@ -4,6 +4,7 @@
 #include "kaput/geometry/Primitives.h"
 #include "kaput/math/DistanceCulling.h"
 #include "kaput/math/Frustum.h"
+#include "kaput/render/ClusterRenderer.h"
 #include "kaput/render/Renderer.h"
 #include "kaput/render/TextureCache.h"
 #include "kaput/scene/Scene.h"
@@ -20,12 +21,14 @@ namespace kaput {
 
 struct MeshRenderStats {
     std::size_t parts = 0;
-    std::size_t drawnParts = 0;
+    std::size_t drawnParts = 0;      // rysowane klasycznie (w kadrze)
+    std::size_t clusterParts = 0;    // rysowane wirtualna geometria (ClusterRenderer; kadr i odleglosc na GPU)
     std::size_t distanceCulled = 0;  // za daleko (drawDistance) albo za male na ekranie (minObjectSize)
     std::size_t materials = 0;       // materialy z gotowym shaderem
     std::size_t compilingMaterials = 0;
     std::size_t blockedMaterials = 0; // wylaczone po utracie GPU (docs/SHADERS.md)
     std::size_t textures = 0;
+    float prepareMs = 0.0f;          // czas CPU prepare (petla po Partach)
 };
 
 // Rysuje "Party" sceny (prymitywy: blok, kula, walec, klin, plaszczyzna) oraz obrys zaznaczonego obiektu.
@@ -42,6 +45,13 @@ public:
 
     MeshRenderer(const MeshRenderer&) = delete;
     MeshRenderer& operator=(const MeshRenderer&) = delete;
+
+    // 1.8: Party z domyslnym wygladem (bez materialu), nieruchome od poprzedniej klatki, ida przez potok klastrow
+    // (prymitywy jako zasoby klastrowe, instancje w slotach aktualizowanych tylko przy zmianie; odrzucanie
+    // z odleglosci, kadr, Hi-Z i cienie na GPU). Ruchome (wektory ruchu), z materialem, w trybie siatki
+    // i gdy klastry nie sa gotowe - klasycznie. clusters musi zyc dluzej niz uzycie (SceneRenderer).
+    void setClusterRenderer(ClusterRenderer* clusters);
+    void setClusterParts(bool enabled) { m_clusterPartsEnabled = enabled; }
 
     // Klatka: prepare (materialy, lista rysowania, parametry - przed przebiegami), potem w przebiegach:
     // renderShadow (dla kazdej kaskady), renderOpaque, [niebo, woda], renderTransparent (+ obrys zaznaczenia).
@@ -98,6 +108,23 @@ private:
         glm::mat4 model;
         glm::vec3 min, max;
     };
+    // Pamiec Partu miedzy klatkami (indeks = numer encji): poprzednia macierz swiata (wektory ruchu, wykrycie
+    // zmian), slot wirtualnej geometrii i stan, z jakim go wyslano.
+    struct PartCache {
+        entt::entity handle = entt::null;
+        std::uint64_t stamp = 0; // klatka ostatniego uzycia
+        glm::dmat4 world{1.0};
+        world::WorldPos position{0.0};
+        glm::dquat rotation{1.0, 0.0, 0.0, 0.0};
+        glm::dvec3 scale{1.0};
+        bool hasWorld = false, root = false;
+        ClusterRenderer::InstanceId id = ClusterRenderer::kNoInstance;
+        geometry::PrimitiveShape shape = geometry::PrimitiveShape::Block;
+        glm::vec3 color{0.0f};
+        float drawDistance = 0.0f;
+        bool selected = false;
+        glm::dvec3 min{0.0}, max{0.0}; // AABB swiata (Party wirtualnej geometrii)
+    };
     struct Moving {
         const GpuMesh* mesh;
         glm::mat4 model, prevModel; // przestrzen renderowania tej klatki
@@ -145,8 +172,12 @@ private:
     std::size_t m_firstTransparent = 0;
     std::vector<Caster> m_casters;
     std::vector<Moving> m_moving;
-    // Polozenie Partow (swiat, double) w poprzedniej i tej klatce - do wektorow ruchu.
-    std::unordered_map<entt::entity, glm::dmat4> m_prevWorld, m_world;
+    ClusterRenderer* m_clusters = nullptr;
+    std::array<std::uint32_t, static_cast<std::size_t>(geometry::PrimitiveShape::Count)> m_clusterMeshes{};
+    bool m_clusterPartsEnabled = true;
+    std::vector<PartCache> m_cache;
+    std::uint64_t m_stamp = 0;
+    world::WorldPos m_origin{0.0};
     bool m_wire = false;
     glm::mat4 m_selectedModel{1.0f};
     const GpuMesh* m_selectedMesh = nullptr;

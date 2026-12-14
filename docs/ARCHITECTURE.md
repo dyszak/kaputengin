@@ -129,6 +129,16 @@ Renderer::endFrame                    submit + present
   z rysowaniem bezpośrednim), `gl_FragDepth` z bufora. Wymaga `vk::Context::int64Atomics()`
   (`shaderBufferInt64Atomics`); `GraphicsSettings::visibilityBuffer`. Cienie i drugi przebieg Hi-Z – rysowanie
   bezpośrednie.
+- **Party w klastrach** (1.8a): `MeshRenderer::setClusterRenderer` dodaje prymitywy jako zasoby klastrowe.
+  W `prepare` Part z domyślnym wyglądem (bez materiału), nieruchomy od poprzedniej klatki i z macierzą bez
+  odbicia/ścinania dostaje slot `ClusterRenderer::createInstance` (pozycja, obrót, skala w osiach, kolor,
+  `drawDistance`, odrzucanie małych); niezmieniony Part (pamięć `PartCache` po indeksie encji: Transform, wygląd)
+  nie dotyka slotu, a `ClusterRenderer` przepisuje na GPU tylko zmienione sloty (całość po przesunięciu floating
+  origin). Ruch, materiał, tryb siatki albo niegotowa pula → slot zwolniony, Part rysowany klasycznie (wektory
+  ruchu, pipeline materiału, obrys zaznaczenia zawsze klasycznie). W `cluster_cull.comp` etap instancji odrzuca
+  ukryte sloty, za dalekie (`params.w`) i za małe (`raster.z`, flaga instancji); skala niejednorodna: błąd LOD
+  × (max/min skali), stożek normalnych tylko przy jednorodnej, normalne `clusterNormalToWorld`.
+  `GraphicsSettings::partClusters`.
 - **Narzędzia wirtualnej geometrii** (1.7e): `ClusterRenderer::setDebugView` – 0 materiał, 1 klastry, 2 poziomy
   hierarchii, 3 raster sprzętowy/programowy, 4 trójkąty, 5 overdraw (liczniki `uint` na piksel zaraz za buforem
   widoczności, zerowane i zwiększane tylko w tym trybie: `cluster_vis.frag` i `cluster_raster.comp`, mapa ciepła

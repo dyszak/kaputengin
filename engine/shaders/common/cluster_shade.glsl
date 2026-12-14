@@ -1,5 +1,6 @@
 // Material klastrow (cluster.frag - rysowanie bezposrednie, cluster_resolve.frag - z bufora widocznosci):
-// drzewa (extra = TreeVertex::wind: kora / karty lisci) albo matowy (extra.w < 0). mode: 1 = kolor klastra,
+// drzewa (extra = TreeVertex::wind: kora / karty lisci) albo matowy (extra.w < 0: Party, kolor = info.xyz z
+// ClusterInstance::params). mode: 1 = kolor klastra,
 // 2 = kolor poziomu hierarchii. Wymaga frame/terrain/tree.glsl.
 
 float clusterSurface(vec4 extra) { return extra.w < 0.0 ? -1.0 : floor(extra.w + 0.001); }
@@ -16,7 +17,7 @@ vec4 clusterShade(vec3 pos, vec3 n, vec2 uv, vec4 extra, vec4 info, float mode) 
     }
     vec3 lit;
     if (surface < 0.0) {
-        lit = toLinear(shade(vec3(0.6), n, pos, 0.8, 0.0));
+        lit = toLinear(shade(info.xyz, n, pos, 0.8, 0.0)); // jak domyslny wyglad Partu (mesh.frag)
     } else if (surface < 0.5) {
         float ao = clamp(fract(extra.w) / 0.9, 0.0, 1.0);
         lit = toLinear(shade(treeAlbedo(info.x, surface, uv, info.y, leaf), n, pos, 0.85, 0.0)) * ao;

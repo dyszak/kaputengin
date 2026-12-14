@@ -17,7 +17,9 @@ SceneRenderer::SceneRenderer(Renderer& renderer, JobSystem& jobs)
       m_treeRenderer(std::make_unique<TreeRenderer>(renderer)),
       m_clusterRenderer(std::make_unique<ClusterRenderer>(renderer)),
       m_meshRenderer(std::make_unique<MeshRenderer>(renderer, jobs, *m_textures)),
-      m_environment(std::make_unique<EnvironmentRenderer>(renderer)) {}
+      m_environment(std::make_unique<EnvironmentRenderer>(renderer)) {
+    m_meshRenderer->setClusterRenderer(m_clusterRenderer.get());
+}
 
 SceneRenderer::~SceneRenderer() {
     m_streamer.reset(); // najpierw czekamy na zadania w tle
@@ -176,6 +178,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const ObjectCulling culling{.camera = glm::vec3(uniforms.cameraPos),
                                 .projScale = camera.projection(aspect)[1][1],
                                 .minScreenSize = m_renderer.graphics().minObjectSize};
+    m_meshRenderer->setClusterParts(m_renderer.graphics().partClusters);
     m_meshRenderer->prepare(scene, frustum, m_origin.origin(), options.selected, options.wireframe, culling);
 
     VkCommandBuffer cmd = frame.cmd;
@@ -212,7 +215,8 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                       .shadowDistance = shadows ? shadowDistance : 0.0f,
                                       .shadowError = m_renderer.graphics().clusterShadowError,
                                       .visibilityBuffer = m_renderer.graphics().visibilityBuffer,
-                                      .softwareRaster = m_renderer.graphics().softwareRaster};
+                                      .softwareRaster = m_renderer.graphics().softwareRaster,
+                                      .minObjectSize = m_renderer.graphics().minObjectSize};
     m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, camera.projection(aspect)[1][1],
                                std::max(camera.nearPlane, 0.01f), static_cast<float>(sceneExtent.height), clusterParams,
                                sceneCopy && m_renderer.hizHistoryValid());

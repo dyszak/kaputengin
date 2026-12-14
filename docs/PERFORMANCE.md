@@ -178,3 +178,21 @@ Końcowo (próg 8 px):
 | Overdraw | 0.73 | 0.09 |
 
 Bez regresji względem 1.7d; liczniki overdraw zerowane i zapisywane tylko w trybie 5.
+
+## 1.8a – Party w klastrach
+
+1600 × 900, Epicka, `openworld --parts N` (losowe prymitywy na terenie), `--part-clusters 0|1`.
+„prepare” = czas CPU `MeshRenderer::prepare` (pętla po Partach).
+
+| Ujęcie | Ścieżka | FPS | Klatka ms | GPU ms | Cienie | Party (klasyczne) | Klastry (wybór + widoczność + cieniowanie) | prepare ms |
+|---|---|---|---|---|---|---|---|---|
+| 20 tys. Partów, z bliska | klasyczna | 91 | 10.99 | 10.96 | 1.94 | 0.53 | – | 1.39 |
+| 20 tys. Partów, z bliska | klastry | 95 | 10.53 | 10.50 | 1.24 | – | 0.32 | 0.64 |
+| 100 tys. Partów, z góry | klasyczna | 47 | 21.16 | 8.61 | 1.86 | 1.09 | – | 9.76 |
+| 100 tys. Partów, z góry | klastry | **138** | **7.27** | 7.22 | 0.88 | – | 0.52 | **2.80** |
+
+- Przed przebudową pamięci Partów (mapy `unordered_map` budowane co klatkę) `prepare` przy 100 tys. trwało
+  ~21 ms w obu ścieżkach – klatka była ograniczona przez CPU.
+- Nieruchome Party nie wysyłają nic na GPU (0 przepisanych instancji na klatkę).
+- Zostaje O(N) na CPU: porównanie Transform każdego Partu (2,8 ms / 66 tys.) – następny krok to śledzenie
+  zmian w scenie (1.8b).

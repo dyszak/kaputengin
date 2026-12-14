@@ -50,7 +50,7 @@ void main() {
     vec3 b = vec3(1.0 - b1 - b2, b1, b2);
 
     vec3 pos = p0 + e1 * b.y + e2 * b.z;
-    vec3 n = normalize(clusterRotate(inst.rotation, v0.b.xyz * b.x + v1.b.xyz * b.y + v2.b.xyz * b.z));
+    vec3 n = normalize(clusterNormalToWorld(inst, v0.b.xyz * b.x + v1.b.xyz * b.y + v2.b.xyz * b.z));
     if (dot(cross(e1, e2), tv) < 0.0) n = -n; // tyl (karty lisci dwustronne) - jak gl_FrontFacing
     vec2 uv = vec2(v0.a.w, v0.b.w) * b.x + vec2(v1.a.w, v1.b.w) * b.y + vec2(v2.a.w, v2.b.w) * b.z;
     vec4 extra = v0.c * b.x + v1.c * b.y + v2.c * b.z;

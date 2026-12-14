@@ -42,6 +42,8 @@ struct GraphicsSettings {
                                         // kaskady); wiecej = mniej trojkatow w cieniach
     bool softwareRaster = true;         // wirtualna geometria: male klastry rasteryzowane compute'em (szybciej dla
                                         // drobnych trojkatow; tylko z buforem widocznosci)
+    bool partClusters = true;           // Party z domyslnym wygladem rysowane wirtualna geometria (odrzucanie na
+                                        // GPU, koszt nie rosnie z liczba Partow); false = kazdy Part osobno
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <limits>
 #include <unordered_set>
 
@@ -59,6 +60,23 @@ std::unordered_set<std::size_t>& blockedSources() {
 }
 
 std::size_t sourceHash(const std::string& source) { return std::hash<std::string>{}(source) | 1u; } // 0 = "brak"
+
+// Macierz swiata Partu -> instancja klastrowa (przesuniecie, obrot, skala w osiach). Bez odbicia lustrzanego
+// i scinania (wtedy false - Part rysowany klasycznie).
+bool decompose(const glm::dmat4& world, ClusterInstance& out) {
+    glm::dvec3 axes[3] = {glm::dvec3(world[0]), glm::dvec3(world[1]), glm::dvec3(world[2])};
+    glm::dvec3 scale(glm::length(axes[0]), glm::length(axes[1]), glm::length(axes[2]));
+    if (scale.x < 1e-6 || scale.y < 1e-6 || scale.z < 1e-6) return false;
+    for (int i = 0; i < 3; ++i) axes[i] /= scale[i];
+    if (glm::dot(glm::cross(axes[0], axes[1]), axes[2]) < 0.999) return false; // odbicie albo scinanie
+    if (std::abs(glm::dot(axes[0], axes[1])) > 1e-3 || std::abs(glm::dot(axes[0], axes[2])) > 1e-3 ||
+        std::abs(glm::dot(axes[1], axes[2])) > 1e-3)
+        return false;
+    out.position = glm::dvec3(world[3]);
+    out.rotation = glm::quat_cast(glm::mat3(glm::dmat3(axes[0], axes[1], axes[2])));
+    out.scale = glm::vec3(scale);
+    return true;
+}
 
 } // namespace
 
@@ -403,8 +421,18 @@ void MeshRenderer::draw(VkCommandBuffer cmd, const GpuMesh& mesh, const glm::mat
     vkCmdDrawIndexed(cmd, mesh.indexCount, 1, 0, 0, 0);
 }
 
+void MeshRenderer::setClusterRenderer(ClusterRenderer* clusters) {
+    m_clusters = clusters;
+    m_cache.clear();
+    if (!clusters) return;
+    for (std::size_t i = 0; i < m_clusterMeshes.size(); ++i)
+        m_clusterMeshes[i] = clusters->addMesh(
+            geometry::buildClusterMesh(geometry::makePrimitive(static_cast<geometry::PrimitiveShape>(i))));
+}
+
 void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const world::WorldPos& floatingOrigin,
                            entt::entity selected, bool wireframe, const ObjectCulling& culling) {
+    const auto prepareStart = std::chrono::steady_clock::now();
     if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA - nowe pipeline'y (takze materialow)
         destroyPipelines();
         createPipelines();
@@ -421,22 +449,99 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
     m_draws.clear();
     m_casters.clear();
     m_moving.clear();
-    m_world.clear();
-    for (auto [handle, part] : scene.registry().view<scene::PartComponent>().each()) {
+    m_origin = floatingOrigin;
+    ++m_stamp;
+    const bool clusterPath = m_clusters && m_clusterPartsEnabled && !m_wire && m_clusters->canDraw();
+    const auto& registry = scene.registry();
+    for (auto [handle, part] : registry.view<scene::PartComponent>().each()) {
         ++m_stats.parts;
-        const glm::dmat4 world = scene.worldMatrix({handle, &scene});
-        m_world.emplace(handle, world);
-        const glm::mat4 model(toRender * world);
+        // Pamiec Partu z poprzednich klatek (indeks encji; inna wersja = nowy obiekt na tym miejscu).
+        const auto index = static_cast<std::size_t>(entt::to_entity(handle));
+        if (index >= m_cache.size()) m_cache.resize(index + 1);
+        PartCache& c = m_cache[index];
+        if (c.handle != handle) {
+            if (c.id != ClusterRenderer::kNoInstance && m_clusters) m_clusters->destroyInstance(c.id);
+            c = PartCache{};
+            c.handle = handle;
+        }
+        const auto& transform = registry.get<scene::TransformComponent>(handle);
+        const bool root = registry.get<scene::HierarchyComponent>(handle).parent == entt::null;
+        // Part bez rodzica z niezmienionym Transform - macierz swiata z pamieci (bez liczenia).
+        const bool sameTransform = c.hasWorld && root && c.root && transform.position == c.position &&
+                                   transform.rotation == c.rotation && transform.scale == c.scale;
+        const glm::dmat4 world = sameTransform ? c.world : scene.worldMatrix({handle, &scene});
+        const bool hadPrev = c.hasWorld;
+        const glm::dmat4 prevWorld = c.world;
+        const bool still = !hadPrev || prevWorld == world;
+        c.world = world;
+        c.hasWorld = true;
+        c.root = root;
+        c.position = transform.position;
+        c.rotation = transform.rotation;
+        c.scale = transform.scale;
+        c.stamp = m_stamp;
+        const GpuMesh& mesh = m_meshes[static_cast<std::size_t>(part.shape)];
 
+        // Wirtualna geometria: domyslny wyglad, nieruchomy od poprzedniej klatki (bez wektorow ruchu). Niezmieniony
+        // Part kosztuje tylko porownanie powyzej i tutaj - odrzucanie (kadr, odleglosc, Hi-Z, cienie) robi GPU.
+        if (clusterPath && !part.material.valid() && still) {
+            const bool isSelected = handle == selected;
+            if (c.id != ClusterRenderer::kNoInstance && sameTransform && c.shape == part.shape && c.color == part.color &&
+                c.drawDistance == part.drawDistance && c.selected == isSelected) {
+                ++m_stats.clusterParts;
+                if (isSelected) {
+                    m_selectedModel = glm::mat4(toRender * world);
+                    m_selectedMesh = &mesh;
+                }
+                continue;
+            }
+            ClusterInstance inst;
+            if (decompose(world, inst)) {
+                inst.mesh = m_clusterMeshes[static_cast<std::size_t>(part.shape)];
+                inst.params = part.color;
+                inst.drawDistance = isSelected ? 0.0f : part.drawDistance;
+                inst.smallObjectCulling = !isSelected;
+                if (c.id == ClusterRenderer::kNoInstance)
+                    c.id = m_clusters->createInstance(inst);
+                else
+                    m_clusters->updateInstance(c.id, inst);
+                if (c.id != ClusterRenderer::kNoInstance) {
+                    c.shape = part.shape;
+                    c.color = part.color;
+                    c.drawDistance = part.drawDistance;
+                    c.selected = isSelected;
+                    // AABB swiata (trawa: nearbyBounds).
+                    c.min = glm::dvec3(std::numeric_limits<double>::max());
+                    c.max = glm::dvec3(std::numeric_limits<double>::lowest());
+                    for (int i = 0; i < 8; ++i) {
+                        const glm::dvec3 corner((i & 1) ? 0.5 : -0.5, (i & 2) ? 0.5 : -0.5, (i & 4) ? 0.5 : -0.5);
+                        const glm::dvec3 q(world * glm::dvec4(corner, 1.0));
+                        c.min = glm::min(c.min, q);
+                        c.max = glm::max(c.max, q);
+                    }
+                    ++m_stats.clusterParts;
+                    if (isSelected) {
+                        m_selectedModel = glm::mat4(toRender * world);
+                        m_selectedMesh = &mesh;
+                    }
+                    continue;
+                }
+            }
+        }
+        if (c.id != ClusterRenderer::kNoInstance) { // wraca na rysowanie klasyczne (ruch, material, siatka)
+            if (m_clusters) m_clusters->destroyInstance(c.id);
+            c.id = ClusterRenderer::kNoInstance;
+        }
+
+        const glm::mat4 model(toRender * world);
         // AABB z 8 naroznikow jednostkowego szescianu.
         glm::vec3 mn(std::numeric_limits<float>::max()), mx(std::numeric_limits<float>::lowest());
         for (int i = 0; i < 8; ++i) {
             const glm::vec3 corner((i & 1) ? 0.5f : -0.5f, (i & 2) ? 0.5f : -0.5f, (i & 4) ? 0.5f : -0.5f);
-            const glm::vec3 p(model * glm::vec4(corner, 1.0f));
-            mn = glm::min(mn, p);
-            mx = glm::max(mx, p);
+            const glm::vec3 q(model * glm::vec4(corner, 1.0f));
+            mn = glm::min(mn, q);
+            mx = glm::max(mx, q);
         }
-        const GpuMesh& mesh = m_meshes[static_cast<std::size_t>(part.shape)];
         GpuMaterial* material = nullptr;
         if (part.material.valid() && !m_wire) {
             const auto it = m_materials.find(part.material.value());
@@ -459,11 +564,8 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
         m_draws.push_back({&mesh, model, glm::vec4(part.color, 1.0f), material, overrides, distance});
         ++m_stats.drawnParts;
         // Ruch od poprzedniej klatki (poprzednie polozenie w biezacej przestrzeni renderowania).
-        if (!(material && material->transparent)) {
-            const auto prev = m_prevWorld.find(handle);
-            if (prev != m_prevWorld.end() && prev->second != world)
-                m_moving.push_back({&mesh, model, glm::mat4(toRender * prev->second)});
-        }
+        if (!(material && material->transparent) && !still)
+            m_moving.push_back({&mesh, model, glm::mat4(toRender * prevWorld)});
 
         if (handle == selected) {
             m_selectedModel = model;
@@ -505,7 +607,14 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
     });
     m_firstTransparent = static_cast<std::size_t>(
         std::find_if(m_draws.begin(), m_draws.end(), transparent) - m_draws.begin());
-    m_prevWorld.swap(m_world);
+    m_stats.prepareMs =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - prepareStart).count();
+    // Party usuniete ze sceny: zwolnienie slotow i pamieci.
+    for (PartCache& c : m_cache) {
+        if (c.handle == entt::null || c.stamp == m_stamp) continue;
+        if (c.id != ClusterRenderer::kNoInstance && m_clusters) m_clusters->destroyInstance(c.id);
+        c = PartCache{};
+    }
 }
 
 void MeshRenderer::drawRange(VkCommandBuffer cmd, std::size_t begin, std::size_t end) {
@@ -541,17 +650,24 @@ void MeshRenderer::renderTransparent(VkCommandBuffer cmd) {
 
 void MeshRenderer::nearbyBounds(const glm::vec3& point, float radius, std::size_t max,
                                 std::vector<glm::vec4>& out) const {
-    std::vector<std::pair<float, const Caster*>> near;
+    std::vector<std::pair<float, std::pair<glm::vec3, glm::vec3>>> near;
     for (const Caster& c : m_casters) {
         const float d = glm::length(glm::clamp(point, c.min, c.max) - point);
-        if (d <= radius) near.emplace_back(d, &c);
+        if (d <= radius) near.push_back({d, {c.min, c.max}});
+    }
+    // Party wirtualnej geometrii (AABB swiata z pamieci Partow).
+    for (const PartCache& c : m_cache) {
+        if (c.id == ClusterRenderer::kNoInstance || c.stamp != m_stamp) continue;
+        const glm::vec3 mn(c.min - m_origin), mx(c.max - m_origin);
+        const float d = glm::length(glm::clamp(point, mn, mx) - point);
+        if (d <= radius) near.push_back({d, {mn, mx}});
     }
     const std::size_t count = std::min(max, near.size());
     std::partial_sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(count), near.end(),
                       [](const auto& a, const auto& b) { return a.first < b.first; });
     for (std::size_t i = 0; i < count; ++i) {
-        out.emplace_back(near[i].second->min, 0.0f);
-        out.emplace_back(near[i].second->max, 0.0f);
+        out.emplace_back(near[i].second.first, 0.0f);
+        out.emplace_back(near[i].second.second, 0.0f);
     }
 }
 

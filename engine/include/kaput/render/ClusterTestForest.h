@@ -33,8 +33,10 @@ private:
     void buildMeshes(SceneRenderer& scene);
 
     bool m_meshes = false;
+    std::uint32_t m_firstMesh = 0; // ClusterRenderer::addMesh pierwszego gatunku (wczesniej sa np. prymitywy Partow)
     std::uint32_t m_plantings = 0;
     std::vector<ClusterInstance> m_pending, m_placed;
+    std::vector<ClusterRenderer::InstanceId> m_ids; // sloty postawionych drzew
 };
 
 } // namespace kaput

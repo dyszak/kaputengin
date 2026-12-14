@@ -125,7 +125,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   nie są rysowane; wyłączone / minimalne / słabe / średnie / mocne), **Odrzucanie zasłoniętych (Hi-Z)** (occlusion
   culling: drzewa za wzgórzami i innymi obiektami nie są rysowane), **Szczegółowość geometrii** (próg błędu wirtualnej
   geometrii: 0,5–4 px), **Szczegółowość geometrii w cieniach** (próg błędu wirtualnej geometrii w mapach cieni: 1–4 teksele kaskady),
-  **Bufor widoczności** (wirtualna geometria cieniowana raz na piksel), **Raster programowy** (drobne klastry
+  **Bufor widoczności** (wirtualna geometria cieniowana raz na piksel), **Party jako wirtualna geometria**
+  (nieruchome Party bez materiału w potoku klastrów), **Raster programowy** (drobne klastry
   rasteryzowane w compute) (wtedy jakość = Własna). Zmiana od razu; to
   ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew
   w zasięgu i drzew odrzuconych jako zasłonięte oraz czas GPU klatki z podziałem na etapy (cienie, teren, trawa,
@@ -137,7 +138,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   - **Las testowy**: posadź 1 000 / 20 000 drzew wokół kamery, usuń (pełne siatki drzew jako wirtualna geometria;
     nie zapisuje się w scenie – do sprawdzania wydajności i podglądów, dopóki Party nie są klastrami).
   - W statystykach widoku (gdy są klastry): instancje w kadrze, klastry i trójkąty po odrzuceniu (w tym z rastra
-    programowego), w cieniach, zasłonięte (Hi-Z) i tryb (bufor widoczności / rysowanie bezpośrednie).
+    programowego), w cieniach, zasłonięte (Hi-Z) i tryb (bufor widoczności / rysowanie bezpośrednie). Linia
+    „Party” pokazuje, ile Partów idzie wirtualną geometrią, a ile klasycznie.
   - Z linii poleceń: `kaputstudio.exe --cluster-forest 2000 --cluster-debug 5`.
 
 ## Materiały (własne shadery)

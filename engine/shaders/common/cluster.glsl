@@ -70,9 +70,19 @@ vec3 clusterRotate(vec4 q, vec3 v) {
     vec3 t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
 }
-vec3 clusterToWorld(ClusterInstance i, vec3 p) { return i.posScale.xyz + clusterRotate(i.rotation, p * i.posScale.w); }
+// info.x: zasob (24 bity) + flagi; info.yzw: skala w osiach (bity float); posScale.w: najwieksza skala.
+const uint kClusterMeshMask = 0x00FFFFFFu, kClusterInstanceSmallCull = 0x40000000u, kClusterInstanceHidden = 0x80000000u;
+uint clusterMesh(ClusterInstance i) { return i.info.x & kClusterMeshMask; }
+vec3 clusterScale(ClusterInstance i) { return uintBitsToFloat(i.info.yzw); }
+// Niejednorodna skala: blad w ukladzie siatki razy (max / min skali) ogranicza blad na ekranie z gory.
+float clusterAnisotropy(ClusterInstance i) {
+    vec3 s = clusterScale(i);
+    return i.posScale.w / min(s.x, min(s.y, s.z));
+}
+vec3 clusterToWorld(ClusterInstance i, vec3 p) { return i.posScale.xyz + clusterRotate(i.rotation, p * clusterScale(i)); }
+vec3 clusterNormalToWorld(ClusterInstance i, vec3 n) { return clusterRotate(i.rotation, n / clusterScale(i)); }
 vec3 clusterToLocal(ClusterInstance i, vec3 p) {
-    return clusterRotate(vec4(-i.rotation.xyz, i.rotation.w), p - i.posScale.xyz) / i.posScale.w;
+    return clusterRotate(vec4(-i.rotation.xyz, i.rotation.w), p - i.posScale.xyz) / clusterScale(i);
 }
 
 const float kClusterTerminalError = 3.0e38;

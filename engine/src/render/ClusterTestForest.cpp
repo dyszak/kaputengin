@@ -29,7 +29,8 @@ void ClusterTestForest::buildMeshes(SceneRenderer& scene) {
         cm.extra = std::move(wind);
         triangles += cm.sourceTriangles;
         clusterCount += cm.clusters.size();
-        clusters.addMesh(std::move(cm), false); // karty lisci dwustronne
+        const std::uint32_t id = clusters.addMesh(std::move(cm), false); // karty lisci dwustronne
+        if (kind == 0) m_firstMesh = id;
     }
     m_meshes = true;
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -51,10 +52,11 @@ void ClusterTestForest::plant(SceneRenderer& scene, const world::WorldPos& cente
             z = u(rng);
         } while (x * x + z * z > 1.0);
         inst.position = {center.x + x * radius, 0.0, center.z + z * radius};
-        inst.mesh = static_cast<std::uint32_t>(i % geometry::kTreeKinds);
+        const auto kind = static_cast<std::uint32_t>(i % geometry::kTreeKinds);
+        inst.mesh = m_firstMesh + kind;
         inst.rotation = glm::angleAxis(u01(rng) * 6.2831853f, glm::vec3(0.0f, 1.0f, 0.0f));
-        inst.scale = 0.8f + 0.4f * u01(rng);
-        inst.params = glm::vec4(static_cast<float>(inst.mesh / geometry::kTreeVariants), u01(rng), u01(rng) * 13.0f, 0.0f);
+        inst.scale = glm::vec3(0.8f + 0.4f * u01(rng));
+        inst.params = glm::vec3(static_cast<float>(kind / geometry::kTreeVariants), u01(rng), u01(rng) * 13.0f);
         m_pending.push_back(inst);
     }
 }
@@ -62,32 +64,32 @@ void ClusterTestForest::plant(SceneRenderer& scene, const world::WorldPos& cente
 void ClusterTestForest::clear(SceneRenderer& scene) {
     m_pending.clear();
     m_placed.clear();
-    scene.clusters().setInstances({});
+    for (const ClusterRenderer::InstanceId id : m_ids) scene.clusters().destroyInstance(id);
+    m_ids.clear();
 }
 
 void ClusterTestForest::update(SceneRenderer& scene) {
     if (m_pending.empty()) return;
     buildMeshes(scene);
     std::vector<ClusterInstance> waiting;
-    bool added = false;
     for (ClusterInstance& inst : m_pending) {
         if (auto h = scene.terrainHeight(inst.position.x, inst.position.z)) {
             if (*h < 1.5) continue; // morze na poziomie 0 i plaze
             inst.position.y = *h - 0.2;
             m_placed.push_back(inst);
-            added = true;
+            m_ids.push_back(scene.clusters().createInstance(inst));
         } else {
             waiting.push_back(inst);
         }
     }
     m_pending.swap(waiting);
-    if (added) scene.clusters().setInstances(m_placed);
 }
 
 void ClusterTestForest::onRendererRecreated() {
     m_meshes = false;
     m_pending.insert(m_pending.end(), m_placed.begin(), m_placed.end());
     m_placed.clear();
+    m_ids.clear(); // nowy ClusterRenderer nie ma slotow
 }
 
 } // namespace kaput

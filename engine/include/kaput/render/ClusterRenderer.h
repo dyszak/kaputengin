@@ -15,9 +15,13 @@ namespace kaput {
 struct ClusterInstance {
     world::WorldPos position{0.0};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
-    float scale = 1.0f;
+    glm::vec3 scale{1.0f};      // w osiach zasobu (Party: rozmiar; niejednorodna - bledy LOD mnozone przez anizotropie)
     std::uint32_t mesh = 0;     // ClusterRenderer::addMesh
-    glm::vec4 params{0.0f};     // material (drzewa: x gatunek, y odcien 0..1, z ziarno lisci)
+    glm::vec3 params{0.0f};     // material (drzewa: x gatunek, y odcien 0..1, z ziarno lisci; matowy: kolor rgb)
+    float drawDistance = 0.0f;  // odleglosc rysowania (m; ani kadr, ani cienie), 0 = bez limitu
+    bool smallObjectCulling = false; // odrzucanie malych na ekranie (ClusterParams::minObjectSize)
+
+    friend bool operator==(const ClusterInstance&, const ClusterInstance&) = default;
 };
 
 struct ClusterParams {
@@ -26,11 +30,14 @@ struct ClusterParams {
     float shadowError = 1.0f;    // prog bledu ciecia cieni (teksele mapy cieni kaskady; nigdy drobniej niz kamera)
     bool visibilityBuffer = true; // 1.7c: bufor widocznosci + cieniowanie raz na piksel (wymaga atomikow 64-bit)
     bool softwareRaster = true;   // 1.7d: male klastry rasteryzowane compute'em (tylko z buforem widocznosci)
+    float minObjectSize = 0.0f;   // 1.8: odrzucanie malych instancji (ClusterInstance::smallObjectCulling), ulamek
+                                  // wysokosci ekranu jak GraphicsSettings::minObjectSize; 0 = wylaczone
 };
 
 struct ClusterRenderStats {
     std::size_t meshes = 0, instances = 0;
     // Z GPU (z opoznieniem kilku klatek):
+    std::size_t uploadedInstances = 0; // instancje wyslane na GPU w tej klatce (tylko zmienione)
     std::size_t visibleInstances = 0; // instancje w kadrze lub cieniach
     std::size_t nodes = 0;            // odwiedzone wezly BVH grup
     std::size_t clusters = 0;         // klastry rysowane w kadrze (oba przebiegi)
@@ -59,8 +66,15 @@ public:
 
     // Zasob (siatka z hierarchia); backfaceCulling = siatka jednostronna (odrzucanie stozkiem normalnych).
     std::uint32_t addMesh(geometry::ClusterMesh mesh, bool backfaceCulling = true);
-    void setInstances(std::vector<ClusterInstance> instances);
-    [[nodiscard]] const std::vector<ClusterInstance>& instances() const { return m_instances; }
+    // Instancje w slotach (1.8): bufor GPU dostaje tylko zmienione sloty (calosc po przesunieciu floating origin
+    // albo przy wielu zmianach). Usuniety slot jest ukryty i wraca do puli.
+    using InstanceId = std::uint32_t;
+    static constexpr InstanceId kNoInstance = 0xFFFFFFFFu;
+    InstanceId createInstance(const ClusterInstance& instance);
+    void updateInstance(InstanceId id, const ClusterInstance& instance);
+    void destroyInstance(InstanceId id);
+    void clearInstances();
+    [[nodiscard]] std::size_t instanceCount() const { return m_live; }
     // Podglad: 0 = material, 1 = kolor klastra, 2 = kolor poziomu hierarchii, 3 = raster (programowy czerwony,
     // sprzetowy niebieski), 4 = trojkaty, 5 = overdraw (fragmenty na piksel; tylko z buforem widocznosci).
     void setDebugView(int mode) { m_debugView = mode; }
@@ -82,6 +96,8 @@ public:
     void cullOccluded(VkCommandBuffer cmd);
     void renderOccluded(VkCommandBuffer cmd);
     [[nodiscard]] bool active() const { return m_ready; }
+    // Czy instancje beda narysowane w tej klatce (pipeline'y i pula zasobow na GPU) - przed prepare.
+    [[nodiscard]] bool canDraw() const;
     [[nodiscard]] bool occlusionActive() const { return m_ready && m_occlusion; }
     [[nodiscard]] const ClusterRenderStats& stats() const { return m_stats; }
 
@@ -110,7 +126,15 @@ private:
     Renderer& m_renderer;
     VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
     std::vector<Mesh> m_meshes;
-    std::vector<ClusterInstance> m_instances;
+    void markDirty(InstanceId id);
+
+    std::vector<ClusterInstance> m_instances; // sloty (takze wolne)
+    std::vector<std::uint8_t> m_alive;
+    std::vector<InstanceId> m_free;
+    std::size_t m_live = 0;
+    std::array<std::vector<InstanceId>, Renderer::kFramesInFlight> m_dirty{}; // zmienione sloty na bufor klatki
+    std::array<bool, Renderer::kFramesInFlight> m_fullUpload{};
+    std::array<world::WorldPos, Renderer::kFramesInFlight> m_uploadOrigin{};
     bool m_poolDirty = false;
     std::uint64_t m_poolFrame = 0; // klatka wyslania puli (gotowa od nastepnej)
     std::uint32_t m_stages = 0;

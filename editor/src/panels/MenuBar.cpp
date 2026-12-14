@@ -281,6 +281,11 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria: najpierw zapis, który trójkąt jest widoczny w pikselu, potem\n"
                                   "jedno cieniowanie na piksel (gęste liście nie są cieniowane wiele razy).");
+            ImGui::MenuItem("Party jako wirtualna geometria", nullptr, &custom.partClusters);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Nieruchome Party bez własnego materiału rysowane potokiem klastrów: odrzucanie (kadr,\n"
+                                  "odległość, zasłonięte, cienie) na GPU, koszt prawie nie rośnie z liczbą Partów.\n"
+                                  "Ruchome i z materiałem – zawsze klasycznie.");
             ImGui::MenuItem("Raster programowy", nullptr, &custom.softwareRaster);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria: drobne, odległe klastry rasteryzowane w compute (karta graficzna\n"

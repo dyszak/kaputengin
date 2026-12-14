@@ -164,6 +164,18 @@
      klastrowe; instancje Partów w buforze GPU aktualizowanym tylko przy zmianach (ruchome – osobna lista z
      wektorami ruchu); `MeshRenderer` rysuje przez ten sam potok; distance culling (`drawDistance`,
      `minObjectSize`) przechodzi na GPU.
+     - [x] 1.8a **Party** – prymitywy jako zasoby klastrowe (`MeshRenderer::setClusterRenderer`), instancje
+       w slotach `ClusterRenderer` (bufor GPU dostaje tylko zmienione sloty), skala niejednorodna (błąd LOD × anizotropia,
+       bez stożka normalnych), kolor Partu w `clusterShade`, distance culling na GPU (`drawDistance`,
+       `minObjectSize` – sfera zamiast AABB). Nieruchome Party bez materiału idą klastrami; ruchome (wektory
+       ruchu), z materiałem, w trybie siatki – klasycznie. Pamięć Partów między klatkami (indeks encji) zamiast
+       map budowanych co klatkę. `GraphicsSettings::partClusters`, openworld `--parts/--part-clusters`.
+       Wynik: 100 tys. Partów 47 → 138 FPS (CPU `prepare` 9,8 → 2,8 ms, GPU 8,6 → 7,2 ms), 20 tys. – cienie
+       1,94 → 1,24 ms.
+     - [ ] 1.8b **Reszta** – materiały użytkownika z bufora widoczności (przebieg materiału na kafel/piksel
+       zamiast pipeline'u na Part), ruchome Party w klastrach z wektorami ruchu (poprzednia transformacja
+       instancji), śledzenie zmian w scenie zamiast porównania każdego Partu co klatkę (2,8 ms / 66 tys.),
+       modele glTF (po pkt 3).
    - [ ] 1.9 **Drzewa geometryczne** – nowy generator: tysiące prawdziwych liści/igieł z trójkątów (bez kart
      z alfą), korony z wielu brył, gałęzie do najmniejszych, więcej gatunków (dąb, brzoza, sosna, świerk, buk,
      krzewy, młode drzewa, martwe pnie) i odmian; wszystko jako zasoby klastrowe (1.7), cienie z tej samej hierarchii.

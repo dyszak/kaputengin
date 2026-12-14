@@ -34,7 +34,7 @@ void main() {
     ClusterVertex v = ClusterVertices(pc.vertices).v[vi];
     vec3 pos = clusterToWorld(inst, v.a.xyz);
     vPos = pos;
-    vNormal = clusterRotate(inst.rotation, v.b.xyz);
+    vNormal = clusterNormalToWorld(inst, v.b.xyz);
     vUv = vec2(v.a.w, v.b.w);
     vExtra = v.c;
     vInfo = clusterInfo(inst, item.y, cl, v.c, pc.params.z, ClusterGroups(pc.groups));

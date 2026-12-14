@@ -26,6 +26,7 @@
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
 //            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
 //            --cluster-sw 0|1 --cluster-sw-px <px>  (raster programowy malych klastrow, prog: promien na ekranie)
+//            --parts <n> --part-clusters 0|1  (test wielu Partow wokol startu; Party jako wirtualna geometria)
 //            --bench <s> [--bench-out plik] [--label tekst]  (pomiar wydajnosci: stala kamera bez wejscia,
 //                bez VSync; czeka na wczytanie terenu, 3 s rozgrzewki, potem <s> sekund pomiaru; wynik do logu
 //                i jako wiersz tabeli Markdown dopisany do pliku; potem wyjscie - docs/PERFORMANCE.md)
@@ -72,6 +73,7 @@ public:
         m_clusterDebug = debugView;
         m_clusterSoftwarePixels = softwarePixels;
     }
+    void setPartCount(int count) { m_partCount = std::max(count, 0); } // --parts: test wielu Partow
     // Tryb pomiaru (--bench): sekundy pomiaru, plik wynikow (pusty = tylko log), etykieta wiersza.
     void setBenchmark(double seconds, std::string out, std::string label) {
         m_benchSeconds = seconds;
@@ -96,6 +98,19 @@ public:
         block.get<scene::PartComponent>().color = {0.2f, 0.45f, 0.9f};
         m_block = block.handle();
         if (m_clusterTreeCount > 0) createClusterTrees();
+        // Test wielu Partow (--parts): "miasteczko" z prymitywow wokol startu, stawiane, gdy teren sie wczyta.
+        std::mt19937 rng(77);
+        std::uniform_real_distribution<double> u(-1.0, 1.0);
+        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+        const double partRadius = std::sqrt(static_cast<double>(m_partCount)) * 6.0;
+        for (int i = 0; i < m_partCount; ++i) {
+            double x, z;
+            do {
+                x = u(rng);
+                z = u(rng);
+            } while (x * x + z * z > 1.0);
+            m_partsPending.push_back({m_start.x + x * partRadius, m_start.z + z * partRadius, u01(rng), u01(rng), u01(rng)});
+        }
         resetCamera();
         log::info("Controls: RMB/Tab look, WASD+QE move, Shift fast, wheel speed, F1 wireframe, "
                   "F2 teleport +100km, F3 reset, Esc quit");
@@ -133,6 +148,7 @@ public:
         }
 
         m_clusterForest.update(*m_sceneRenderer);
+        if (!m_partsPending.empty()) placeParts();
         m_time += dt;
         scene::Entity block{m_block, &m_scene};
         block.transform().position.x = -30.0 + 45.0 * std::sin(m_time * 0.8);
@@ -151,7 +167,8 @@ public:
         ImGui::Text("Predkosc: %.0f m/s", m_camera.speed);
         ImGui::Text("Chunki: %zu/%zu (rysowane %zu)", s.streaming.residentChunks, s.streaming.desiredChunks,
                     s.terrain.drawnChunks);
-        ImGui::Text("Party: %zu/%zu (odrzucone z odleglosci: %zu)", s.meshes.drawnParts, s.meshes.parts,
+        ImGui::Text("Party: %zu (klastry: %zu, klasycznie w kadrze: %zu, odrzucone z odleglosci: %zu)", s.meshes.parts,
+                    s.meshes.clusterParts, s.meshes.drawnParts,
                     s.meshes.distanceCulled);
         if (s.terrain.grassTiles > 0)
             ImGui::Text("Trawa: %zu kafelkow, do %zu tys. zdzbel", s.terrain.grassTiles, s.terrain.grassBlades / 1000);
@@ -191,6 +208,26 @@ public:
 
 private:
     enum class Bench { Loading, Warmup, Measure };
+
+    void placeParts() {
+        std::vector<PendingPart> waiting;
+        for (const PendingPart& p : m_partsPending) {
+            const auto h = m_sceneRenderer->terrainHeight(p.x, p.z);
+            if (!h) {
+                waiting.push_back(p);
+                continue;
+            }
+            if (*h < 1.5) continue;
+            const auto shape = static_cast<geometry::PrimitiveShape>(static_cast<int>(p.a * 4.0f)); // blok..klin
+            auto part = m_scene.createPart("Test", shape);
+            const glm::dvec3 size(1.0 + p.b * 5.0, 1.0 + p.c * 9.0, 1.0 + p.a * 5.0);
+            part.transform().position = {p.x, *h + size.y * 0.5 - 0.2, p.z};
+            part.transform().scale = size;
+            part.transform().rotation = glm::angleAxis(p.b * 6.2831853, glm::dvec3(0.0, 1.0, 0.0));
+            part.get<scene::PartComponent>().color = {0.3f + 0.6f * p.a, 0.3f + 0.5f * p.c, 0.35f + 0.4f * p.b};
+        }
+        m_partsPending.swap(waiting);
+    }
 
     // Las testowy klastrow (ClusterTestForest) wokol punktu startu.
     void createClusterTrees() {
@@ -248,13 +285,14 @@ private:
         const glm::ivec2 ext = engine.window().framebufferSize();
         char line[1024];
         std::snprintf(line, sizeof line,
-                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu |",
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f |",
                       m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
                       avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows), gpu(GpuPhase::Trees),
                       gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
                       s.trees.trees / 1000, s.trees.present / 1000, s.trees.visible / 1000, gpu(GpuPhase::ClusterCull),
                       gpu(GpuPhase::Clusters), s.clusters.clusters, s.clusters.triangles / 1000, gpu(GpuPhase::ClusterRaster),
-                      s.clusters.shadowTriangles / 1000, s.clusters.softwareClusters);
+                      s.clusters.shadowTriangles / 1000, s.clusters.softwareClusters, gpu(GpuPhase::Parts),
+                      s.meshes.clusterParts, s.meshes.drawnParts, s.clusters.uploadedInstances, s.meshes.prepareMs);
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
         for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
             log::info("  {:<24} {:.2f} ms", gpuPhaseName(static_cast<GpuPhase>(i)), m_gpuSum.ms[i] / n);
@@ -289,6 +327,12 @@ private:
     int m_clusterDebug = 0;
     float m_clusterSoftwarePixels = -1.0f; // < 0 = domyslny prog ClusterRenderer
     ClusterTestForest m_clusterForest;
+    struct PendingPart {
+        double x, z;
+        float a, b, c; // losowe 0..1: ksztalt, rozmiar, kolor
+    };
+    int m_partCount = 0;
+    std::vector<PendingPart> m_partsPending;
     // Tryb pomiaru (--bench).
     double m_benchSeconds = 0.0;
     std::string m_benchOut, m_benchLabel;
@@ -325,6 +369,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--cluster-error")) config.graphics.clusterError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--cluster-shadow-error")) config.graphics.clusterShadowError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--cluster-sw")) config.graphics.softwareRaster = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--part-clusters")) config.graphics.partClusters = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--cluster-vis")) config.graphics.visibilityBuffer = std::atoi(argv[i + 1]) != 0;
         Engine engine(config);
         OpenWorldSample app;
@@ -357,6 +402,8 @@ int main(int argc, char** argv) {
                 else if (!std::strcmp(argv[i], "--cluster-debug")) clusterDebug = std::atoi(argv[i + 1]);
                 else if (!std::strcmp(argv[i], "--cluster-sw-px")) clusterSoftwarePixels = static_cast<float>(std::atof(argv[i + 1]));
             app.setClusterTrees(clusterTrees, clusterRadius, clusterDebug, clusterSoftwarePixels);
+            for (int i = 1; i + 1 < argc; ++i)
+                if (!std::strcmp(argv[i], "--parts")) app.setPartCount(std::atoi(argv[i + 1]));
         }
         return engine.run(app);
     } catch (const std::exception& e) {
