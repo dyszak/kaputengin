@@ -31,6 +31,7 @@ struct MeshRenderStats {
     float prepareMs = 0.0f;          // czas CPU prepare
     std::size_t updatedParts = 0;    // Party przeliczone w tej klatce (dziennik zmian sceny, 1.8c)
     std::size_t movingClusterParts = 0; // ruchome w klastrach (wektory ruchu z bufora widocznosci)
+    std::size_t clusterParamBlocks = 0; // Party w klastrach z wlasnymi wartosciami parametrow (1.8d)
     std::size_t untrackedChanges = 0; // zmiany wykryte dopiero sprawdzaniem kroczacym (zapis z pominieciem
                                       // Scene::touch - blad w kodzie piszacym; powinno byc 0)
 };
@@ -141,6 +142,8 @@ private:
         ClusterRenderer::InstanceId id = ClusterRenderer::kNoInstance;
         world::WorldPos instPosition{0.0}; // transformacja wyslana w instancji (poprzednia dla wektorow ruchu)
         glm::quat instRotation{1.0f, 0.0f, 0.0f, 0.0f};
+        glm::vec3 instScale{1.0f};
+        std::uint32_t paramSlot = kNoSlot; // blok parametrow Partu w klastrach (m_paramOwners)
         std::uint32_t classicSlot = kNoSlot; // indeks w m_classic
         std::uint32_t boundsSlot = kNoSlot;  // indeks w m_clusterBounds (Party w klastrach)
     };
@@ -181,6 +184,8 @@ private:
     void releasePart(PartCache& c);
     void setClassic(PartCache& c, bool classic);
     void setBounds(PartCache& c, const glm::dmat4& world, bool inClusters);
+    void setParamSlot(PartCache& c, bool used);
+    void writePartParams(const scene::Scene& scene, std::uint32_t frameIndex);
     std::uint64_t clusterModeKey(bool clusterPath) const;
 
     Renderer& m_renderer;
@@ -215,6 +220,17 @@ private:
     std::vector<ClusterBounds> m_clusterBounds;
     std::vector<entt::entity> m_revisit;     // ruchome w klastrach w poprzedniej klatce (zdjecie flagi ruchu)
     std::vector<entt::entity> m_stack;       // processTree
+    // 1.8d: bloki parametrow Partow w klastrach z wlasnymi wartosciami (ClusterRenderer::kParamBlockSize B),
+    // w buforze na klatke w locie; przepisywane tylko zmienione (przeliczony Part) albo wszystkie po zmianie
+    // wartosci materialow / powiekszeniu bufora.
+    std::vector<entt::entity> m_paramOwners; // slot -> Part (null = wolny)
+    std::vector<std::uint32_t> m_paramFree;
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_partParams{};
+    std::array<void*, Renderer::kFramesInFlight> m_partParamsMapped{};
+    VkDeviceAddress m_partParamsAddress = 0;
+    std::array<std::vector<std::uint32_t>, Renderer::kFramesInFlight> m_paramDirty{};
+    std::array<bool, Renderer::kFramesInFlight> m_paramFull{};
+    std::uint64_t m_materialParamsHash = 0;
     const scene::Scene* m_trackedScene = nullptr;
     std::uint64_t m_modeKey = ~0ull;         // stan decydujacy o klastrach/klasyce - zmiana = pelne przeliczenie
     entt::entity m_lastSelected = entt::null;

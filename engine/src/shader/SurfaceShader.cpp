@@ -251,16 +251,28 @@ std::string commonHeader(const SurfaceInfo& info, bool cluster = false) {
     } else {
         out += "\nlayout(push_constant) uniform Push {\n    mat4 model;\n    vec4 color;\n} pc;\n";
     }
-    if (!info.params.empty()) {
-        out += "layout(set = 1, binding = 0, std140) uniform MaterialParams {\n";
+    auto members = [&](const char* indent) {
+        std::string m;
         for (const ParamInfo& p : info.params) {
             if (p.type == ParamType::Texture) continue;
-            const char* glslType = p.type == ParamType::Color ? "vec3" : paramTypeName(p.type);
-            out += "    ";
-            out += glslType;
-            out += " " + p.name + ";\n";
+            m += indent;
+            m += p.type == ParamType::Color ? "vec3" : paramTypeName(p.type);
+            m += " " + p.name + ";\n";
         }
+        return m;
+    };
+    if (!info.params.empty() && !cluster) {
+        out += "layout(set = 1, binding = 0, std140) uniform MaterialParams {\n";
+        out += members("    ");
         out += "};\n";
+    } else if (info.uniformSize > 0) {
+        // Wariant klastrowy (1.8d): parametry jako zmienne globalne, w main() z bloku instancji (wartosci tylko
+        // dla Partu) albo z bloku materialu - ten sam uklad std140 (struktura).
+        out += "struct KaputParams {\n" + members("    ") + "};\n";
+        out += "layout(set = 1, binding = 0, std140) uniform MaterialParams { KaputParams kaputMaterialParams; };\n";
+        out += "layout(buffer_reference, std140, buffer_reference_align = 16) readonly buffer KaputParamBlock "
+               "{ KaputParams p; };\n";
+        out += members("");
     }
     for (const ParamInfo& p : info.params)
         if (p.type == ParamType::Texture)
@@ -596,8 +608,17 @@ std::string generateClusterSurfaceShader(std::string_view source, const SurfaceI
     // Jak main() wariantu siatki, ale wejscia z piksela bufora widocznosci; tylko piksele tego materialu.
     out += "void main() {\n"
            "    ClusterPixel px;\n"
-           "    if (!clusterResolvePixel(px) || clusterMaterial(px.inst) != pc.material.x) discard;\n"
-           "    time = frame.time.x;\n"
+           "    if (!clusterResolvePixel(px) || clusterMaterial(px.inst) != pc.material.x) discard;\n";
+    if (info.uniformSize > 0) {
+        out += "    {\n"
+               "        uint block = clusterParamBlock(ClusterInstanceExtras(pc.groups).inst[px.entry.x & kClusterInstanceMask]);\n"
+               "        KaputParams kp = block == 0u ? kaputMaterialParams\n"
+               "            : KaputParamBlock(clusterAddressOffset(pc.paramBlocks, (block - 1u) * kClusterParamBlockSize)).p;\n";
+        for (const ParamInfo& p : info.params)
+            if (p.type != ParamType::Texture) out += "        " + p.name + " = kp." + p.name + ";\n";
+        out += "    }\n";
+    }
+    out += "    time = frame.time.x;\n"
            "    deltaTime = frame.time.y;\n"
            "    Surface s;\n"
            "    s.albedo = px.inst.params.xyz;\n"

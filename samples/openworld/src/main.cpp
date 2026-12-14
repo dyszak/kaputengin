@@ -37,6 +37,7 @@
 #include <kaput/core/Log.h>
 #include <kaput/render/ClusterTestForest.h>
 #include <kaput/scene/SceneSerializer.h>
+#include <kaput/shader/SurfaceShader.h>
 #include <kaput/render/SceneRenderer.h>
 #include <kaput/scene/Scene.h>
 
@@ -119,9 +120,16 @@ public:
                 std::string materialName;
                 scene::MaterialComponent component;
                 if (!scene::SceneSerializer::materialFromKmat(text, materialName, component)) continue;
+                std::string first; // pierwszy parametr koloru (wartosci per Part)
+                for (const shader::ParamInfo& p : shader::parseSurfaceShader(component.source).params)
+                    if (p.type == shader::ParamType::Color) {
+                        first = p.name;
+                        break;
+                    }
                 scene::Entity material = m_scene.createMaterial(materialName, component.source);
                 material.get<scene::MaterialComponent>() = std::move(component);
                 m_partMaterialIds.push_back(material.id());
+                m_partFirstParam.push_back(first);
             }
         for (int i = 0; i < m_partCount; ++i) {
             double x, z;
@@ -255,9 +263,14 @@ private:
             part.transform().scale = size;
             part.transform().rotation = glm::angleAxis(p.b * 6.2831853, glm::dvec3(0.0, 1.0, 0.0));
             part.get<scene::PartComponent>().color = {0.3f + 0.6f * p.a, 0.3f + 0.5f * p.c, 0.35f + 0.4f * p.b};
-            if (!m_partMaterialIds.empty() && p.c < 0.5f)
-                part.get<scene::PartComponent>().material =
-                    m_partMaterialIds[static_cast<std::size_t>(p.c * 8.0f) % m_partMaterialIds.size()];
+            if (!m_partMaterialIds.empty() && p.c < 0.5f) {
+                const std::size_t mi = static_cast<std::size_t>(p.c * 8.0f) % m_partMaterialIds.size();
+                auto& pc = part.get<scene::PartComponent>();
+                pc.material = m_partMaterialIds[mi];
+                // co drugi z wlasna wartoscia pierwszego parametru (Party z wartosciami per Part, 1.8d)
+                if (p.b < 0.5f && !m_partFirstParam[mi].empty())
+                    pc.materialParams[m_partFirstParam[mi]] = glm::vec4(p.a, 1.0f - p.a, p.b * 2.0f, 1.0f);
+            }
             if (static_cast<int>(m_moving.size()) < m_movingCount)
                 m_moving.push_back({part.handle(), part.transform().position, p.a * 6.2831853});
         }
@@ -377,6 +390,7 @@ private:
     };
     std::vector<MovingPart> m_moving;
     std::vector<UUID> m_partMaterialIds;
+    std::vector<std::string> m_partFirstParam;
     std::vector<PendingPart> m_partsPending;
     // Tryb pomiaru (--bench).
     double m_benchSeconds = 0.0;

@@ -27,6 +27,10 @@ struct ClusterInstance {
     bool moving = false;
     world::WorldPos prevPosition{0.0};
     glm::quat prevRotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 prevScale{1.0f};
+    // 1.8d: blok parametrow materialu tylko dla tej instancji (drawMaterialPass: paramBlocks + (n - 1) * 256 B),
+    // 0 = parametry materialu (set 1).
+    std::uint32_t paramBlock = 0;
 
     friend bool operator==(const ClusterInstance&, const ClusterInstance&) = default;
 };
@@ -106,8 +110,11 @@ public:
     // layout: push constants zgodne z ResolvePush (96 B, wierzcholki + fragment). Nieaktywne bez bufora
     // widocznosci i przy podgladzie (wtedy wszystko cieniuje render()).
     [[nodiscard]] bool materialPassActive() const;
-    void drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material);
-    static constexpr std::uint32_t kResolvePushSize = 96;
+    // paramBlocks: bufor blokow parametrow instancji (ClusterInstance::paramBlock), kParamBlockSize B na blok.
+    void drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material,
+                          VkDeviceAddress paramBlocks = 0);
+    static constexpr std::uint32_t kResolvePushSize = 112;
+    static constexpr std::uint32_t kParamBlockSize = 256; // common/cluster.glsl: kClusterParamBlockSize
     // 1.8c: wektory ruchu ruchomych instancji (ClusterInstance::moving) w przebiegu ruchu (Renderer::setVelocityPass),
     // po kaflach z buforem widocznosci. velocityCapable: bufor widocznosci zadany (przed prepare) - bez niego ruchome
     // obiekty rysuj klasycznie.
@@ -141,7 +148,7 @@ private:
     void destroyPipelines();
     void draw(VkCommandBuffer cmd, std::uint32_t list, float cascade, VkPipeline pipeline);
     void resolve(VkCommandBuffer cmd);
-    void drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material);
+    void drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material, VkDeviceAddress paramBlocks = 0);
     void copyStats(VkCommandBuffer cmd);
     std::uint32_t itemBase(std::uint32_t list) const;
 
@@ -180,7 +187,7 @@ private:
     VkPipeline m_velocityPipeline = VK_NULL_HANDLE;
 
     std::array<std::uint32_t, 32> m_cullPush{}; // CullPush z prepare (przebieg 2)
-    VkDeviceAddress m_frameInstances = 0, m_framePrevInstances = 0;
+    VkDeviceAddress m_frameInstances = 0, m_frameExtras = 0;
     bool m_ready = false, m_occlusion = false, m_shadows = false;
     bool m_wantVisibility = false, m_visibility = false; // prepare: zadany; rasterize: aktywny w tej klatce
     bool m_software = false; // prepare: male klastry na liscie rastra programowego

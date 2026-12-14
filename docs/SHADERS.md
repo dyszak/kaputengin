@@ -220,11 +220,12 @@ Partu z własnymi wartościami – osobny blok, wybierany dynamicznym offsetem).
   nieprzezroczyste pogrupowane wg materiału, potem przezroczyste od najdalszych.
 - Edytor sprawdza kod osobno (`std::async`) tylko po to, żeby pokazać błędy w liniach; renderer kompiluje sam.
 - **Wirtualna geometria** (1.8b): materiał bez `vertex()` kompiluje się też w wariancie klastrowym
-  (`generateClusterSurfaceShader`, `CompiledSurface::clusterFragment`). Party z nim (nieruchome, materiał
-  nieprzezroczysty, bez wartości per Part) są rysowane klastrami: fragment czyta piksel z bufora widoczności i
+  (`generateClusterSurfaceShader`, `CompiledSurface::clusterFragment`). Party z nim (materiał
+  nieprzezroczysty) są rysowane klastrami: fragment czyta piksel z bufora widoczności i
   odtwarza wejścia `Surface` z trójkąta (`position`, `normal`, `uv`, `localPos`, `localNormal`, `size`, `tiledUv`),
   makro `KAPUT_CLUSTER` = 1. Kod użytkownika jest ten sam; błąd w wariancie klastrowym (błąd szablonu) daje tylko
-  ostrzeżenie i rysowanie klasyczne.
+  ostrzeżenie i rysowanie klasyczne. Wartości parametrów per Part (1.8d) też działają w klastrach – parametry są
+  tam zmiennymi globalnymi wczytanymi na początku `main()` (blok Partu albo materiału); blok materiału do 256 B.
 
 ## Ograniczenia
 

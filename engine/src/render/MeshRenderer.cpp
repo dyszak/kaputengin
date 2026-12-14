@@ -205,6 +205,7 @@ MeshRenderer::~MeshRenderer() {
         m_renderer.destroyBuffer(m.indices);
     }
     for (GpuBuffer& b : m_params) m_renderer.destroyBuffer(b);
+    for (GpuBuffer& b : m_partParams) m_renderer.destroyBuffer(b);
     destroyPipelines();
     VkDevice dev = m_renderer.device();
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
@@ -466,6 +467,10 @@ void MeshRenderer::setClusterRenderer(ClusterRenderer* clusters) {
     m_clusterBounds.clear();
     m_revisit.clear();
     m_clusterPartCount = 0;
+    m_paramOwners.clear();
+    m_paramFree.clear();
+    for (auto& list : m_paramDirty) list.clear();
+    m_paramFull.fill(true);
     m_modeKey = ~0ull; // pelne przeliczenie w nastepnym prepare
     if (!clusters) return;
     for (std::size_t i = 0; i < m_clusterMeshes.size(); ++i)
@@ -493,7 +498,10 @@ std::uint64_t MeshRenderer::clusterModeKey(bool clusterPath) const {
     std::uint64_t key = (clusterPath ? 1u : 0u) | (m_clusterMaterialsEnabled ? 2u : 0u) | (m_wire ? 4u : 0u) |
                         (m_clusters && m_clusters->velocityCapable() ? 8u : 0u);
     for (const auto& [id, m] : m_materials) {
-        const std::uint64_t state = clusterReady(m) ? (m.clusterSlot << 1 | (m.info.uniformSize > 0 ? 1u : 0u)) + 1 : 0;
+        const std::uint64_t state =
+            clusterReady(m) ? (std::uint64_t{m.clusterSlot} << 2 | (m.info.uniformSize > 0 ? 1u : 0u) |
+                               (m.info.uniformSize <= ClusterRenderer::kParamBlockSize ? 2u : 0u)) + 1
+                            : 0;
         key += (id * 0x9E3779B97F4A7C15ull) ^ (state * 0xC2B2AE3D27D4EB4Full);
     }
     return key;
@@ -542,6 +550,76 @@ void MeshRenderer::setBounds(PartCache& c, const glm::dmat4& world, bool inClust
     }
 }
 
+void MeshRenderer::setParamSlot(PartCache& c, bool used) {
+    if (used == (c.paramSlot != kNoSlot)) return;
+    if (used) {
+        if (!m_paramFree.empty()) {
+            c.paramSlot = m_paramFree.back();
+            m_paramFree.pop_back();
+            m_paramOwners[c.paramSlot] = c.handle;
+        } else {
+            c.paramSlot = static_cast<std::uint32_t>(m_paramOwners.size());
+            m_paramOwners.push_back(c.handle);
+        }
+        return;
+    }
+    m_paramOwners[c.paramSlot] = entt::null;
+    m_paramFree.push_back(c.paramSlot);
+    c.paramSlot = kNoSlot;
+}
+
+void MeshRenderer::writePartParams(const scene::Scene& scene, std::uint32_t frameIndex) {
+    m_partParamsAddress = 0;
+    m_stats.clusterParamBlocks = m_paramOwners.size() - m_paramFree.size();
+    if (m_stats.clusterParamBlocks == 0) return;
+    // Wartosci materialow (wspolne dla blokow) zmienione -> wszystkie bloki od nowa.
+    std::uint64_t hash = 0;
+    for (const auto& [id, m] : m_materials) {
+        if (!m.component || !m.clusterSlot) continue;
+        const std::vector<std::byte> data = shader::packParams(m.info, m.component->params);
+        const std::string_view view(reinterpret_cast<const char*>(data.data()), data.size());
+        hash += (id * 0x9E3779B97F4A7C15ull) ^ std::hash<std::string_view>{}(view);
+    }
+    if (hash != m_materialParamsHash) {
+        m_materialParamsHash = hash;
+        m_paramFull.fill(true);
+    }
+    const VkDeviceSize needed = VkDeviceSize(m_paramOwners.size()) * ClusterRenderer::kParamBlockSize;
+    GpuBuffer& buffer = m_partParams[frameIndex];
+    bool full = m_paramFull[frameIndex];
+    if (!buffer || buffer.size < needed) {
+        m_renderer.destroyBuffer(buffer);
+        buffer = m_renderer.createMappedBuffer(std::max<VkDeviceSize>(needed + needed / 2, 4096),
+                                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                               &m_partParamsMapped[frameIndex]);
+        full = true;
+    }
+    auto* bytes = static_cast<std::byte*>(m_partParamsMapped[frameIndex]);
+    const auto& registry = scene.registry();
+    std::vector<std::uint32_t>& dirty = m_paramDirty[frameIndex];
+    if (full) {
+        dirty.resize(m_paramOwners.size());
+        for (std::uint32_t i = 0; i < dirty.size(); ++i) dirty[i] = i;
+    }
+    for (const std::uint32_t slot : dirty) {
+        if (slot >= m_paramOwners.size()) continue;
+        const entt::entity handle = m_paramOwners[slot];
+        if (handle == entt::null || !registry.valid(handle)) continue;
+        const auto* part = registry.try_get<scene::PartComponent>(handle);
+        if (!part) continue;
+        const auto it = m_materials.find(part->material.value());
+        if (it == m_materials.end() || !it->second.component) continue;
+        const std::vector<std::byte> data =
+            shader::packParams(it->second.info, it->second.component->params, &part->materialParams);
+        std::memcpy(bytes + std::size_t{slot} * ClusterRenderer::kParamBlockSize, data.data(),
+                    std::min<std::size_t>(data.size(), ClusterRenderer::kParamBlockSize));
+    }
+    dirty.clear();
+    m_paramFull[frameIndex] = false;
+    m_renderer.flushMappedBuffer(buffer);
+    m_partParamsAddress = m_renderer.bufferAddress(buffer);
+}
+
 void MeshRenderer::releasePart(PartCache& c) {
     if (c.id != ClusterRenderer::kNoInstance) {
         if (m_clusters) m_clusters->destroyInstance(c.id);
@@ -549,6 +627,7 @@ void MeshRenderer::releasePart(PartCache& c) {
     }
     setClassic(c, false);
     setBounds(c, c.world, false);
+    setParamSlot(c, false);
     c = PartCache{};
 }
 
@@ -601,16 +680,20 @@ void MeshRenderer::processPart(scene::Scene& scene, entt::entity handle, const P
 
     // Wirtualna geometria: odrzucanie (kadr, odleglosc, Hi-Z, cienie) robi GPU. Ruchome tylko z wektorami ruchu
     // z bufora widocznosci; z materialem (1.8b): gotowy wariant klastrowy, bez wartosci parametrow per Part.
+    // Wlasne wartosci parametrow (1.8d): blok parametrow instancji, gdy blok materialu sie miesci.
     std::uint32_t clusterMaterial = 0;
+    bool ownParams = false;
     bool eligible = ctx.clusterPath && (!moved || ctx.velocity);
     if (eligible && part->material.valid()) {
         eligible = false;
         if (m_clusterMaterialsEnabled) {
             const auto it = m_materials.find(part->material.value());
+            const std::uint32_t size = it != m_materials.end() ? it->second.info.uniformSize : 0;
             if (it != m_materials.end() && clusterReady(it->second) &&
-                (part->materialParams.empty() || it->second.info.uniformSize == 0)) {
+                (part->materialParams.empty() || size <= ClusterRenderer::kParamBlockSize)) {
                 eligible = true;
                 clusterMaterial = it->second.clusterSlot;
+                ownParams = !part->materialParams.empty() && size > 0;
             }
         }
     }
@@ -631,10 +714,15 @@ void MeshRenderer::processPart(scene::Scene& scene, entt::entity handle, const P
             inst.drawDistance = isSelected ? 0.0f : part->drawDistance;
             inst.smallObjectCulling = !isSelected;
             inst.material = clusterMaterial;
+            setParamSlot(c, ownParams);
+            inst.paramBlock = ownParams ? c.paramSlot + 1 : 0;
+            if (ownParams) // wartosci mogly sie zmienic - blok do przepisania w obu buforach klatek
+                for (auto& list : m_paramDirty) list.push_back(c.paramSlot);
             if (moved && c.id != ClusterRenderer::kNoInstance) { // poprzednia = wyslana w poprzedniej klatce
                 inst.moving = true;
                 inst.prevPosition = c.instPosition;
                 inst.prevRotation = c.instRotation;
+                inst.prevScale = c.instScale;
             }
             if (c.id == ClusterRenderer::kNoInstance) {
                 c.id = m_clusters->createInstance(inst);
@@ -645,6 +733,7 @@ void MeshRenderer::processPart(scene::Scene& scene, entt::entity handle, const P
             if (c.id != ClusterRenderer::kNoInstance) {
                 c.instPosition = inst.position;
                 c.instRotation = inst.rotation;
+                c.instScale = inst.scale;
                 setClassic(c, false);
                 setBounds(c, world, true);
                 if (inst.moving) { // w nastepnej klatce zdjecie flagi ruchu (poprzednia = biezaca)
@@ -660,6 +749,7 @@ void MeshRenderer::processPart(scene::Scene& scene, entt::entity handle, const P
         c.id = ClusterRenderer::kNoInstance;
         --m_clusterPartCount;
     }
+    setParamSlot(c, false);
     setBounds(c, world, false);
     setClassic(c, true);
 }
@@ -788,6 +878,7 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
         m_selectedModel = glm::mat4(toRender * c->world);
         m_selectedMesh = &m_meshes[static_cast<std::size_t>(c->shape)];
     }
+    writePartParams(scene, frameIndex);
     m_stats.parts = registry.view<scene::PartComponent>().size();
     m_stats.clusterParts = m_clusterPartCount;
     m_stats.movingClusterParts = m_movingClusterParts;
@@ -865,7 +956,7 @@ void MeshRenderer::renderOpaque(VkCommandBuffer cmd) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m.clusterPipeline);
             const VkDescriptorSet materialSet = m.sets[frameIndex];
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 1, 1, &materialSet, 1, &m.offset);
-            m_clusters->drawMaterialPass(cmd, m_layout, m.clusterSlot);
+            m_clusters->drawMaterialPass(cmd, m_layout, m.clusterSlot, m_partParamsAddress);
         }
     }
     drawRange(cmd, 0, m_firstTransparent);

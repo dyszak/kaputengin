@@ -232,3 +232,19 @@ zapis przez `transform()` co klatkę). „przeliczone” = Party z dziennika zmi
   transformacja z pamięci, AABB z osi – ~85 ns na Part. Przy wielu zmianach `ClusterRenderer` przepisuje cały
   bufor instancji.
 - Wektory ruchu klastrów: jeden przebieg po kaflach z ruchomymi instancjami (bit maski) – w fazie „Ruch, TAA”.
+
+## 1.8d – wartości parametrów per Part w klastrach
+
+Jak 1.8c, ale `--part-materials 1` daje części Partów z materiałem własny kolor (pierwszy parametr koloru).
+
+| Ujęcie | Ścieżka | FPS | Klatka ms | GPU ms | Cienie | Party | Klastrami / klasycznie | prepare ms |
+|---|---|---|---|---|---|---|---|---|
+| 20 tys., z bliska | klasyczna | 86 | 11.56 | 11.51 | 2.00 | 0.51 | 0 / 5770 | 2.74 |
+| 20 tys., z bliska | klastry | 93 | 10.73 | 10.70 | 1.30 | 0.05 | 17425 / 0 | 0.03 |
+| 100 tys., z góry | klasyczna | 56 | 17.85 | 8.25 | 2.13 | 0.39 | 0 / 8476 | 8.91 |
+| 100 tys., z góry | klastry | **151** | **6.60** | 6.57 | 1.02 | 0.15 | 71986 / 0 | **0.04** |
+| 20 tys., 2 tys. ruchomych | klastry | 91 | 10.95 | 10.93 | 1.30 | 0.05 | 17425 / 0 | 0.57 |
+
+- Pierwsza wersja pakowała wszystkie bloki parametrów co klatkę – `prepare` 0,91 ms przy ~4 tys. bloków;
+  teraz tylko bloki przeliczonych Partów.
+- Ruchome z wartościami per Part przepakowują blok co klatkę (0,22 → 0,57 ms przy 2 tys. ruchomych).

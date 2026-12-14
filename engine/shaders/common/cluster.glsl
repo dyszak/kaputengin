@@ -83,12 +83,16 @@ const uint kClusterVelocityPass = 64u;
 uint clusterMaterialBit(uint material) { return 1u << (material % 31u); }
 uint clusterPassBit(uint pass) { return pass == kClusterVelocityPass ? 0x80000000u : clusterMaterialBit(pass); }
 
-// Poprzednia transformacja instancji (ta sama przestrzen renderowania co biezaca; skala jak biezaca).
-struct ClusterPrevInstance {
-    vec4 position; // xyz
-    vec4 rotation;
+// Dodatkowe dane instancji (bufor za instancjami): poprzednia transformacja (ta sama przestrzen renderowania co
+// biezaca; wektory ruchu) i blok parametrow materialu tylko dla tej instancji (1.8d).
+struct ClusterInstanceExtra {
+    vec4 prevPosition; // xyz; w: blok parametrow (bity uint; 0 = parametry materialu, n = blok n - 1)
+    vec4 prevRotation;
+    vec4 prevScale;    // xyz
 };
-layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterPrevInstances { ClusterPrevInstance inst[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterInstanceExtras { ClusterInstanceExtra inst[]; };
+const uint kClusterParamBlockSize = 256u; // bajty na blok parametrow (MeshRenderer)
+uint clusterParamBlock(ClusterInstanceExtra e) { return floatBitsToUint(e.prevPosition.w); }
 vec3 clusterScale(ClusterInstance i) { return uintBitsToFloat(i.info.yzw); }
 // Niejednorodna skala: blad w ukladzie siatki razy (max / min skali) ogranicza blad na ekranie z gory.
 float clusterAnisotropy(ClusterInstance i) {

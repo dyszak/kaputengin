@@ -184,8 +184,12 @@
        Party (z poddrzewami), klasyczne trzyma na osobnej liście, a sprawdzanie kroczące wyłapuje pominięte zapisy.
        Wynik: 100 tys. nieruchomych Partów – `prepare` 2,2 → 0,03 ms; 17 tys. ruchomych – 1,5 ms CPU, 95 FPS
        (klasycznie 87). openworld `--moving-parts`.
-     - [ ] 1.8d **Reszta** – wartości parametrów materiału per Part w klastrach (blok parametrów na instancję),
-       zmiana skali w wektorach ruchu, modele glTF (po pkt 3).
+     - [x] 1.8d **Wartości per Part w klastrach** – blok parametrów na instancję (256 B, bufor klatki w
+       `MeshRenderer`, przepisywane tylko zmienione), numer bloku w dodatkowych danych instancji, wariant
+       klastrowy ładuje parametry w `main()` z bloku albo z bloku materiału (ta sama struktura std140); poprzednia
+       skala w wektorach ruchu. Wynik: 100 tys. Partów (część z wartościami per Part) – wszystkie klastrami,
+       151 FPS wobec 56 klasycznie, `prepare` 0,04 ms.
+     - [ ] 1.8e **Modele glTF** (po pkt 3).
    - [ ] 1.9 **Drzewa geometryczne** – nowy generator: tysiące prawdziwych liści/igieł z trójkątów (bez kart
      z alfą), korony z wielu brył, gałęzie do najmniejszych, więcej gatunków (dąb, brzoza, sosna, świerk, buk,
      krzewy, młode drzewa, martwe pnie) i odmian; wszystko jako zasoby klastrowe (1.7), cienie z tej samej hierarchii.

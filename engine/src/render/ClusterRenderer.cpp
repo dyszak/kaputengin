@@ -42,11 +42,12 @@ struct GpuInstance { // ClusterInstance
     glm::vec4 params;
 };
 static_assert(sizeof(GpuInstance) == 64);
-struct GpuPrevInstance { // ClusterPrevInstance (za instancjami w tym samym buforze)
-    glm::vec4 position;
-    glm::vec4 rotation;
+struct GpuInstanceExtra { // ClusterInstanceExtra (za instancjami w tym samym buforze)
+    glm::vec4 prevPosition; // w: blok parametrow (bity uint)
+    glm::vec4 prevRotation;
+    glm::vec4 prevScale;
 };
-static_assert(sizeof(GpuPrevInstance) == 32);
+static_assert(sizeof(GpuInstanceExtra) == 48);
 // GpuInstance::info.x (common/cluster.glsl): zasob + flagi; yzw = skala (bity float), posScale.w = najwieksza skala.
 constexpr std::uint32_t kMeshMask = 0x007FFFFFu, kInstanceMoving = 0x00800000u, kInstanceSmallCull = 0x40000000u,
                         kInstanceHidden = 0x80000000u;
@@ -79,6 +80,7 @@ struct ResolvePush { // common/cluster_resolve.glsl: Push
     std::uint32_t tiles[2], vis[2], state[2], instances[2], clusters[2], vertices[2], indices[2], triangles[2], groups[2];
     std::uint32_t material[2]; // x: przebieg materialu (0 = wbudowane cieniowanie); std430: vec4 params od 80 B
     glm::vec4 params;
+    std::uint32_t paramBlocks[2], pad[2];
 };
 static_assert(sizeof(ResolvePush) == ClusterRenderer::kResolvePushSize && offsetof(ResolvePush, params) == 80);
 constexpr std::uint32_t kTileSize = 16; // common/cluster.glsl: kClusterTileSize
@@ -504,13 +506,13 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_renderer.destroyBuffer(m_instanceBuffers[fi]);
         const std::uint32_t capacity = std::max(count + count / 2, 1024u);
         // Instancje, za nimi poprzednie transformacje (wektory ruchu, ClusterPrevInstances).
-        m_instanceBuffers[fi] = m_renderer.createMappedBuffer((sizeof(GpuInstance) + sizeof(GpuPrevInstance)) * capacity,
+        m_instanceBuffers[fi] = m_renderer.createMappedBuffer((sizeof(GpuInstance) + sizeof(GpuInstanceExtra)) * capacity,
                                                               kAddressed, &m_instanceMapped[fi]);
         m_instanceCapacity[fi] = capacity;
         full = true;
     }
     auto* gpu = static_cast<GpuInstance*>(m_instanceMapped[fi]);
-    auto* gpuPrev = reinterpret_cast<GpuPrevInstance*>(gpu + m_instanceCapacity[fi]);
+    auto* gpuExtra = reinterpret_cast<GpuInstanceExtra*>(gpu + m_instanceCapacity[fi]);
     const auto lastMesh = static_cast<std::uint32_t>(m_meshes.size() - 1);
     auto pack = [&](std::uint32_t i) {
         const ClusterInstance& in = m_instances[i];
@@ -525,8 +527,11 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         gpu[i] = {glm::vec4(glm::vec3(in.position - floatingOrigin), std::max(s.x, std::max(s.y, s.z))),
                   glm::vec4(q.x, q.y, q.z, q.w), bits, glm::vec4(in.params, std::max(in.drawDistance, 0.0f))};
         const glm::quat pq = in.moving ? glm::normalize(in.prevRotation) : q;
-        gpuPrev[i] = {glm::vec4(in.moving ? glm::vec3(in.prevPosition - floatingOrigin) : glm::vec3(gpu[i].posScale), 0.0f),
-                      glm::vec4(pq.x, pq.y, pq.z, pq.w)};
+        float block = 0.0f;
+        std::memcpy(&block, &in.paramBlock, sizeof(block));
+        gpuExtra[i] = {glm::vec4(in.moving ? glm::vec3(in.prevPosition - floatingOrigin) : glm::vec3(gpu[i].posScale), block),
+                       glm::vec4(pq.x, pq.y, pq.z, pq.w),
+                       glm::vec4(in.moving ? glm::max(in.prevScale, glm::vec3(1e-4f)) : s, 0.0f)};
     };
     if (full) {
         for (std::uint32_t i = 0; i < count; ++i) pack(i);
@@ -541,7 +546,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_uploadOrigin[fi] = floatingOrigin;
     m_renderer.flushMappedBuffer(m_instanceBuffers[fi]);
     m_frameInstances = m_renderer.bufferAddress(m_instanceBuffers[fi]);
-    m_framePrevInstances = m_frameInstances + sizeof(GpuInstance) * m_instanceCapacity[fi];
+    m_frameExtras = m_frameInstances + sizeof(GpuInstance) * m_instanceCapacity[fi];
 
     // Poprzednia klatka mogla jeszcze czytac listy i polecenia.
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
@@ -764,9 +769,10 @@ void ClusterRenderer::resolve(VkCommandBuffer cmd) {
 
 bool ClusterRenderer::materialPassActive() const { return m_ready && m_visibility && m_debugView == 0; }
 
-void ClusterRenderer::drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material) {
+void ClusterRenderer::drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material,
+                                       VkDeviceAddress paramBlocks) {
     if (!materialPassActive() || material == 0 || material > kMaxMaterial) return;
-    drawResolve(cmd, layout, material);
+    drawResolve(cmd, layout, material, paramBlocks);
 }
 
 bool ClusterRenderer::velocityCapable() const { return m_wantVisibility && m_visPipeline && m_velocityPipeline; }
@@ -779,7 +785,8 @@ void ClusterRenderer::renderVelocity(VkCommandBuffer cmd) {
     drawResolve(cmd, m_resolveLayout, kVelocityPass);
 }
 
-void ClusterRenderer::drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material) {
+void ClusterRenderer::drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material,
+                                  VkDeviceAddress paramBlocks) {
     ResolvePush push{};
     push.material[0] = material;
     splitAddress(m_renderer.bufferAddress(m_tiles), push.tiles);
@@ -790,8 +797,9 @@ void ClusterRenderer::drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, 
     splitAddress(m_renderer.bufferAddress(m_vertices), push.vertices);
     splitAddress(m_renderer.bufferAddress(m_indices), push.indices);
     splitAddress(m_renderer.bufferAddress(m_triangles), push.triangles);
-    // Przebieg wektorow ruchu nie czyta grup - w ich miejscu poprzednie transformacje instancji.
-    splitAddress(material == kVelocityPass ? m_framePrevInstances : m_renderer.bufferAddress(m_groups), push.groups);
+    // Przebiegi materialow i wektorow ruchu nie czytaja grup - w ich miejscu dodatkowe dane instancji.
+    splitAddress(material == 0 ? m_renderer.bufferAddress(m_groups) : m_frameExtras, push.groups);
+    splitAddress(paramBlocks, push.paramBlocks);
     push.params = glm::vec4(static_cast<float>(itemBase(0)), static_cast<float>(m_visExtent.width),
                             static_cast<float>(m_debugView), static_cast<float>(kDrawCapacity / 2));
     vkCmdPushConstants(cmd, layout, kDrawStages, 0, sizeof(push), &push);

@@ -140,7 +140,7 @@ Renderer::endFrame                    submit + present
   × (max/min skali), stożek normalnych tylko przy jednorodnej, normalne `clusterNormalToWorld`.
 - **Materiały użytkownika w klastrach** (1.8b): materiał z gotowym wariantem klastrowym (`CompiledSurface::
   clusterFragment` – bez `vertex()`), nieprzezroczysty, dostaje numer przebiegu 1..63 (`GpuMaterial::clusterSlot`,
-  bity 24–29 `info.x` instancji, `clusterMaterial`); Party z nim (bez wartości per Part) idą klastrami.
+  bity 24–29 `info.x` instancji, `clusterMaterial`); Party z nim idą klastrami (wartości per Part – od 1.8d, niżej).
   `cluster_classify` zapisuje maskę materiałów kafla (`clusterTileMasks`, za listą kafli), domyślne cieniowanie
   (`cluster_resolve.frag`) pomija piksele z materiałem, a `MeshRenderer::renderOpaque` dla każdego materiału wiąże
   jego pipeline (`cluster_resolve.vert` + wygenerowany fragment, układ `m_layout` z push constants 96 B =
@@ -166,6 +166,13 @@ Renderer::endFrame                    submit + present
   listę AABB (`nearbyBounds`). Sprawdzanie kroczące porównuje co klatkę ~1/64 pamięci Partów ze sceną; zapis
   z pominięciem dziennika (np. `registry().get<PartComponent>(h)` bez `touch`) liczy się w
   `MeshRenderStats::untrackedChanges` i jest naprawiany z opóźnieniem.
+- **Wartości parametrów per Part w klastrach** (1.8d): dodatkowe dane instancji (`ClusterInstanceExtra`, 48 B
+  za instancjami: poprzednia pozycja/obrót/skala, w `prevPosition.w` numer bloku parametrów). Part z własnymi
+  wartościami dostaje slot bloku (`MeshRenderer::setParamSlot`, `ClusterRenderer::kParamBlockSize` = 256 B –
+  większe bloki materiału: klasycznie); bloki są w buforze na klatkę w locie, przepisywane tylko dla
+  przeliczonych Partów, wszystkie po zmianie wartości materiałów. W wariancie klastrowym shadera parametry są
+  zmiennymi globalnymi ładowanymi w `main()` z `KaputParamBlock` (adres `ResolvePush::paramBlocks`, push 112 B)
+  albo z UBO materiału (`KaputParams`, ten sam układ std140).
   `GraphicsSettings::partClusters`.
 - **Narzędzia wirtualnej geometrii** (1.7e): `ClusterRenderer::setDebugView` – 0 materiał, 1 klastry, 2 poziomy
   hierarchii, 3 raster sprzętowy/programowy, 4 trójkąty, 5 overdraw (liczniki `uint` na piksel zaraz za buforem

@@ -1067,6 +1067,9 @@ void surfaceShader() {
     if (!ok.clusterErrors.empty())
         std::printf("    cluster %d: %s\n", ok.clusterErrors[0].line, ok.clusterErrors[0].message.c_str());
     CHECK(ok.clusterErrors.empty() && !ok.clusterFragment.empty() && ok.clusterFragment[0] == 0x07230203u);
+    // 1.8d: parametry wariantu klastrowego z bloku instancji (wartosci per Part) albo materialu
+    const std::string clusterSrc = generateClusterSurfaceShader(src, info);
+    CHECK(clusterSrc.find("KaputParamBlock") != std::string::npos && clusterSrc.find("Speed = kp.Speed;") != std::string::npos);
 
     std::map<std::string, glm::vec4> values{{"Speed", glm::vec4(7.0f)}};
     const std::vector<std::byte> packed = packParams(info, values);
