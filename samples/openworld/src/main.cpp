@@ -26,7 +26,8 @@
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
 //            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
 //            --cluster-sw 0|1 --cluster-sw-px <px>  (raster programowy malych klastrow, prog: promien na ekranie)
-//            --parts <n> --part-clusters 0|1  (test wielu Partow wokol startu; Party jako wirtualna geometria)
+//            --parts <n> --part-clusters 0|1 --part-materials 0|1  (test wielu Partow wokol startu; Party jako
+//            wirtualna geometria; polowa Partow z materialami z biblioteki)
 //            --bench <s> [--bench-out plik] [--label tekst]  (pomiar wydajnosci: stala kamera bez wejscia,
 //                bez VSync; czeka na wczytanie terenu, 3 s rozgrzewki, potem <s> sekund pomiaru; wynik do logu
 //                i jako wiersz tabeli Markdown dopisany do pliku; potem wyjscie - docs/PERFORMANCE.md)
@@ -35,6 +36,7 @@
 #include <kaput/camera/FlyCamera.h>
 #include <kaput/core/Log.h>
 #include <kaput/render/ClusterTestForest.h>
+#include <kaput/scene/SceneSerializer.h>
 #include <kaput/render/SceneRenderer.h>
 #include <kaput/scene/Scene.h>
 
@@ -45,6 +47,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <imgui.h>
 #include <memory>
 #include <string>
@@ -73,7 +77,10 @@ public:
         m_clusterDebug = debugView;
         m_clusterSoftwarePixels = softwarePixels;
     }
-    void setPartCount(int count) { m_partCount = std::max(count, 0); } // --parts: test wielu Partow
+    void setPartCount(int count, bool materials) { // --parts, --part-materials: test wielu Partow
+        m_partCount = std::max(count, 0);
+        m_partMaterials = materials;
+    }
     // Tryb pomiaru (--bench): sekundy pomiaru, plik wynikow (pusty = tylko log), etykieta wiersza.
     void setBenchmark(double seconds, std::string out, std::string label) {
         m_benchSeconds = seconds;
@@ -103,6 +110,18 @@ public:
         std::uniform_real_distribution<double> u(-1.0, 1.0);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         const double partRadius = std::sqrt(static_cast<double>(m_partCount)) * 6.0;
+        // --part-materials: co drugi Part z materialem z biblioteki (assets/materials, katalog roboczy = repozytorium).
+        if (m_partMaterials && m_partCount > 0)
+            for (const char* name : {"Lawa", "Metal", "Deski", "Cegla"}) {
+                std::ifstream in(std::string("assets/materials/") + name + ".kmat", std::ios::binary);
+                const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                std::string materialName;
+                scene::MaterialComponent component;
+                if (!scene::SceneSerializer::materialFromKmat(text, materialName, component)) continue;
+                scene::Entity material = m_scene.createMaterial(materialName, component.source);
+                material.get<scene::MaterialComponent>() = std::move(component);
+                m_partMaterialIds.push_back(material.id());
+            }
         for (int i = 0; i < m_partCount; ++i) {
             double x, z;
             do {
@@ -225,6 +244,9 @@ private:
             part.transform().scale = size;
             part.transform().rotation = glm::angleAxis(p.b * 6.2831853, glm::dvec3(0.0, 1.0, 0.0));
             part.get<scene::PartComponent>().color = {0.3f + 0.6f * p.a, 0.3f + 0.5f * p.c, 0.35f + 0.4f * p.b};
+            if (!m_partMaterialIds.empty() && p.c < 0.5f)
+                part.get<scene::PartComponent>().material =
+                    m_partMaterialIds[static_cast<std::size_t>(p.c * 8.0f) % m_partMaterialIds.size()];
         }
         m_partsPending.swap(waiting);
     }
@@ -332,6 +354,8 @@ private:
         float a, b, c; // losowe 0..1: ksztalt, rozmiar, kolor
     };
     int m_partCount = 0;
+    bool m_partMaterials = false;
+    std::vector<UUID> m_partMaterialIds;
     std::vector<PendingPart> m_partsPending;
     // Tryb pomiaru (--bench).
     double m_benchSeconds = 0.0;
@@ -402,8 +426,12 @@ int main(int argc, char** argv) {
                 else if (!std::strcmp(argv[i], "--cluster-debug")) clusterDebug = std::atoi(argv[i + 1]);
                 else if (!std::strcmp(argv[i], "--cluster-sw-px")) clusterSoftwarePixels = static_cast<float>(std::atof(argv[i + 1]));
             app.setClusterTrees(clusterTrees, clusterRadius, clusterDebug, clusterSoftwarePixels);
+            int parts = 0;
+            bool partMaterials = false;
             for (int i = 1; i + 1 < argc; ++i)
-                if (!std::strcmp(argv[i], "--parts")) app.setPartCount(std::atoi(argv[i + 1]));
+                if (!std::strcmp(argv[i], "--parts")) parts = std::atoi(argv[i + 1]);
+                else if (!std::strcmp(argv[i], "--part-materials")) partMaterials = std::atoi(argv[i + 1]) != 0;
+            app.setPartCount(parts, partMaterials);
         }
         return engine.run(app);
     } catch (const std::exception& e) {

@@ -194,7 +194,8 @@ void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint 
         vec3 toCenter = c - pc.camera.xyz;
         if (dot(toCenter, axis) >= cl.cone.w * length(toCenter) + r) return;
     }
-    if (pc.cfg.z == 1u && sphereOccluded(c, r, frame.prevViewProj)) {
+    // Instancje z materialem uzytkownika bez odrzucania Hi-Z: przebieg 2 rysuje bezposrednio (wbudowany material).
+    if (pc.cfg.z == 1u && clusterMaterial(inst) == 0u && sphereOccluded(c, r, frame.prevViewProj)) {
         appendOccluded(uvec2(instIndex, clusterIndex));
         return;
     }

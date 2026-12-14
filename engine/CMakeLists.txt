@@ -43,6 +43,10 @@ target_link_libraries(kaput_core PUBLIC glm::glm Threads::Threads EnTT::EnTT nlo
     PRIVATE kaput_lua Jolt glslang glslang-default-resource-limits kaput_stb meshoptimizer kaput_clusterlod)
 # shaders/common/frame.glsl wbudowany w program - ten sam plik dostaja shadery uzytkownika
 kaput_embed_text(kaput_core shaders/common/frame.glsl kFrameGlsl)
+# Wariant klastrowy materialow (1.8b): odtworzenie piksela z bufora widocznosci jak cluster_resolve.frag
+kaput_embed_text(kaput_core shaders/common/cluster.glsl kClusterGlsl)
+kaput_embed_text(kaput_core shaders/common/cluster_resolve.glsl kClusterResolveGlsl)
+kaput_embed_text(kaput_core shaders/common/cluster_pixel.glsl kClusterPixelGlsl)
 # Vulkan: glebia w zakresie [0, 1] (uzywamy reverse-Z); gtx/* (decompose, quaternion).
 target_compile_definitions(kaput_core PUBLIC GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_ENABLE_EXPERIMENTAL)
 kaput_configure_target(kaput_core)

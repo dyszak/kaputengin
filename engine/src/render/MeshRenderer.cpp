@@ -13,6 +13,7 @@
 #include <limits>
 #include <unordered_set>
 
+#include "shaders/cluster_resolve.vert.h"
 #include "shaders/mesh.frag.h"
 #include "shaders/mesh.vert.h"
 #include "shaders/shadow_mesh.vert.h"
@@ -115,7 +116,11 @@ MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs, TextureCache& te
     KAPUT_VK_CHECK(vkCreateDescriptorPool(dev, &poolInfo, nullptr, &m_materialPool));
 
     const std::array<VkDescriptorSetLayout, 2> setLayouts{renderer.frameSetLayout(), m_materialSetLayout};
-    const VkPushConstantRange pushRange{kPushStages, 0, std::max(sizeof(MeshPush), sizeof(VelocityPush))};
+    // Ten sam uklad dla przebiegow materialow w klastrach (push constants ClusterRenderer: ResolvePush).
+    const VkPushConstantRange pushRange{
+        kPushStages, 0,
+        static_cast<std::uint32_t>(std::max({sizeof(MeshPush), sizeof(VelocityPush),
+                                             std::size_t{ClusterRenderer::kResolvePushSize}}))};
     const VkPipelineLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = static_cast<std::uint32_t>(setLayouts.size()),
@@ -211,11 +216,14 @@ MeshRenderer::~MeshRenderer() {
 
 void MeshRenderer::releaseMaterial(GpuMaterial& m) {
     VkDevice dev = m_renderer.device();
-    if (m.pipeline) {
-        VkPipeline p = m.pipeline;
+    for (VkPipeline* pipeline : {&m.pipeline, &m.clusterPipeline}) {
+        if (!*pipeline) continue;
+        VkPipeline p = *pipeline;
         m_renderer.deferDestroy([dev, p] { vkDestroyPipeline(dev, p, nullptr); });
-        m.pipeline = VK_NULL_HANDLE;
+        *pipeline = VK_NULL_HANDLE;
     }
+    if (m.clusterSlot) m_clusterSlots[m.clusterSlot] = false;
+    m.clusterSlot = 0;
     for (VkDescriptorSet& set : m.sets) {
         if (!set) continue;
         VkDescriptorSet s = set;
@@ -256,12 +264,39 @@ void MeshRenderer::buildPipeline(GpuMaterial& m) {
     desc.alphaBlend = m.transparent;
     desc.depthWrite = !m.transparent;
     VkPipeline pipeline = vk::createGraphicsPipeline(m_renderer.device(), desc);
+    VkDevice dev = m_renderer.device();
     if (m.pipeline) {
-        VkDevice dev = m_renderer.device();
         VkPipeline old = m.pipeline;
         m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
     }
     m.pipeline = pipeline;
+
+    // Przebieg materialu z bufora widocznosci: kafle (cluster_resolve.vert) + wariant klastrowy fragmentu,
+    // glebia z bufora (gl_FragDepth) - stan jak ClusterRenderer::m_resolvePipeline.
+    if (m.clusterPipeline) {
+        VkPipeline old = m.clusterPipeline;
+        m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
+        m.clusterPipeline = VK_NULL_HANDLE;
+    }
+    if (m.clusterSpirv.empty() || m.transparent || !m_clusters || !m_renderer.context().int64Atomics()) return;
+    if (!m.clusterSlot) {
+        for (std::uint32_t i = 1; i < m_clusterSlots.size(); ++i)
+            if (!m_clusterSlots[i]) {
+                m_clusterSlots[i] = true;
+                m.clusterSlot = i;
+                break;
+            }
+        if (!m.clusterSlot) return; // ponad 63 materialy w klastrach - reszta klasycznie
+    }
+    vk::GraphicsPipelineDesc cluster;
+    cluster.vertexSpirv = kSpv_cluster_resolve_vert;
+    cluster.fragmentSpirv = m.clusterSpirv;
+    cluster.layout = m_layout;
+    cluster.colorFormat = m_renderer.sceneColorFormat();
+    cluster.depthFormat = m_renderer.depthFormat();
+    cluster.samples = m_renderer.sampleCount();
+    cluster.cullMode = VK_CULL_MODE_NONE;
+    m.clusterPipeline = vk::createGraphicsPipeline(dev, cluster);
 }
 
 void MeshRenderer::updateMaterials(scene::Scene& scene) {
@@ -289,6 +324,9 @@ void MeshRenderer::updateMaterials(scene::Scene& scene) {
                 m.info = std::move(job->result.info);
                 m.vertexSpirv = std::move(job->result.vertex);
                 m.fragmentSpirv = std::move(job->result.fragment);
+                m.clusterSpirv = std::move(job->result.clusterFragment);
+                for (const shader::CompileMessage& msg : job->result.clusterErrors) // blad szablonu, nie uzytkownika
+                    log::warn("[Shader] {}: wariant klastrowy: {} (Party rysowane klasycznie)", m.name, msg.message);
                 m.transparent = material.transparent;
                 m.doubleSided = material.doubleSided;
                 if (ensureSets(m)) {
@@ -484,10 +522,27 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
 
         // Wirtualna geometria: domyslny wyglad, nieruchomy od poprzedniej klatki (bez wektorow ruchu). Niezmieniony
         // Part kosztuje tylko porownanie powyzej i tutaj - odrzucanie (kadr, odleglosc, Hi-Z, cienie) robi GPU.
-        if (clusterPath && !part.material.valid() && still) {
+        // Z materialem (1.8b): gotowy wariant klastrowy, nieprzezroczysty, bez wartosci parametrow per Part.
+        std::uint32_t clusterMaterial = 0;
+        bool clusterEligible = clusterPath && still;
+        if (clusterEligible && part.material.valid()) {
+            clusterEligible = false;
+            if (m_clusterMaterialsEnabled) {
+                const auto it = m_materials.find(part.material.value());
+                if (it != m_materials.end()) {
+                    const GpuMaterial& gm = it->second;
+                    if (gm.pipeline && gm.clusterPipeline && gm.clusterSlot && gm.sets[frameIndex] && !gm.transparent &&
+                        (part.materialParams.empty() || gm.info.uniformSize == 0)) {
+                        clusterEligible = true;
+                        clusterMaterial = gm.clusterSlot;
+                    }
+                }
+            }
+        }
+        if (clusterEligible) {
             const bool isSelected = handle == selected;
             if (c.id != ClusterRenderer::kNoInstance && sameTransform && c.shape == part.shape && c.color == part.color &&
-                c.drawDistance == part.drawDistance && c.selected == isSelected) {
+                c.drawDistance == part.drawDistance && c.selected == isSelected && c.material == clusterMaterial) {
                 ++m_stats.clusterParts;
                 if (isSelected) {
                     m_selectedModel = glm::mat4(toRender * world);
@@ -501,6 +556,7 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
                 inst.params = part.color;
                 inst.drawDistance = isSelected ? 0.0f : part.drawDistance;
                 inst.smallObjectCulling = !isSelected;
+                inst.material = clusterMaterial;
                 if (c.id == ClusterRenderer::kNoInstance)
                     c.id = m_clusters->createInstance(inst);
                 else
@@ -509,6 +565,7 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
                     c.shape = part.shape;
                     c.color = part.color;
                     c.drawDistance = part.drawDistance;
+                    c.material = clusterMaterial;
                     c.selected = isSelected;
                     // AABB swiata (trawa: nearbyBounds).
                     c.min = glm::dvec3(std::numeric_limits<double>::max());
@@ -637,7 +694,26 @@ void MeshRenderer::drawRange(VkCommandBuffer cmd, std::size_t begin, std::size_t
     }
 }
 
-void MeshRenderer::renderOpaque(VkCommandBuffer cmd) { drawRange(cmd, 0, m_firstTransparent); }
+void MeshRenderer::renderOpaque(VkCommandBuffer cmd) {
+    // Materialy uzytkownika w klastrach: przebieg na material po kaflach z jego pikselami (bufor widocznosci).
+    if (m_clusters && m_clusters->materialPassActive()) {
+        const std::uint32_t frameIndex = m_renderer.frameIndex();
+        const VkDescriptorSet set = m_renderer.frameSet();
+        bool bound = false;
+        for (auto& [id, m] : m_materials) {
+            if (!m.clusterPipeline || !m.clusterSlot || !m.component || !m.sets[frameIndex]) continue;
+            if (!bound) {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
+                bound = true;
+            }
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m.clusterPipeline);
+            const VkDescriptorSet materialSet = m.sets[frameIndex];
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 1, 1, &materialSet, 1, &m.offset);
+            m_clusters->drawMaterialPass(cmd, m_layout, m.clusterSlot);
+        }
+    }
+    drawRange(cmd, 0, m_firstTransparent);
+}
 
 void MeshRenderer::renderTransparent(VkCommandBuffer cmd) {
     drawRange(cmd, m_firstTransparent, m_draws.size());

@@ -1,5 +1,9 @@
 #include "kaput/shader/SurfaceShader.h"
 
+#include "embedded/cluster.glsl.h"
+#include "embedded/cluster_pixel.glsl.h"
+#include "embedded/cluster_resolve.glsl.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -232,10 +236,21 @@ vec3 normalMap(sampler2D tex, vec2 uv, vec3 normal, vec3 position, float strengt
 }
 )GLSL";
 
-std::string commonHeader(const SurfaceInfo& info) {
-    std::string out = "#version 450\n#define KAPUT_LOOP_BUDGET " + std::to_string(kLoopBudget) + "\n";
+std::string commonHeader(const SurfaceInfo& info, bool cluster = false) {
+    std::string out = "#version 450\n";
+    if (cluster)
+        out += "#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n";
+    out += "#define KAPUT_LOOP_BUDGET " + std::to_string(kLoopBudget) + "\n";
     out += frameGlsl();
-    out += "\nlayout(push_constant) uniform Push {\n    mat4 model;\n    vec4 color;\n} pc;\n";
+    if (cluster) { // push constants cieniowania z bufora widocznosci (ClusterRenderer: ResolvePush)
+        out += "\n";
+        out += kClusterGlsl;
+        out += "\n";
+        out += kClusterResolveGlsl;
+        out += "\n";
+    } else {
+        out += "\nlayout(push_constant) uniform Push {\n    mat4 model;\n    vec4 color;\n} pc;\n";
+    }
     if (!info.params.empty()) {
         out += "layout(set = 1, binding = 0, std140) uniform MaterialParams {\n";
         for (const ParamInfo& p : info.params) {
@@ -568,6 +583,53 @@ std::string generateSurfaceShader(std::string_view source, const SurfaceInfo& in
     return out;
 }
 
+std::string generateClusterSurfaceShader(std::string_view source, const SurfaceInfo& info) {
+    std::string out = commonHeader(info, true);
+    out += "layout(location = 0) out vec4 outColor;\n"
+           "#define KAPUT_FRAGMENT 1\n"
+           "#define KAPUT_CLUSTER 1\n";
+    out += kFragmentLibrary;
+    out += kClusterPixelGlsl;
+    out += "#line 1\n";
+    out += userCode(source, info, Stage::Fragment);
+    out += "\n#line " + std::to_string(kTemplateLine) + "\n";
+    // Jak main() wariantu siatki, ale wejscia z piksela bufora widocznosci; tylko piksele tego materialu.
+    out += "void main() {\n"
+           "    ClusterPixel px;\n"
+           "    if (!clusterResolvePixel(px) || clusterMaterial(px.inst) != pc.material.x) discard;\n"
+           "    time = frame.time.x;\n"
+           "    deltaTime = frame.time.y;\n"
+           "    Surface s;\n"
+           "    s.albedo = px.inst.params.xyz;\n"
+           "    s.alpha = 1.0;\n"
+           "    s.emissive = vec3(0.0);\n"
+           "    s.normal = px.normal;\n"
+           "    s.position = px.pos;\n"
+           "    s.worldPos = px.pos + frame.origin.xyz;\n"
+           "    s.localPos = px.local;\n"
+           "    s.viewDir = normalize(frame.cameraPos.xyz - px.pos);\n"
+           "    s.uv = px.uv;\n"
+           "    s.size = clusterScale(px.inst);\n"
+           "    s.localNormal = px.localNormal;\n"
+           "    s.roughness = 0.8;\n"
+           "    s.metallic = 0.0;\n"
+           "    {\n"
+           "        vec3 p = px.local * s.size;\n"
+           "        vec3 n = abs(s.localNormal);\n"
+           "        s.tiledUv = (n.x > n.y && n.x > n.z) ? p.zy : (n.y > n.z ? p.xz : p.xy);\n"
+           "    }\n";
+    if (info.hasSurface) out += "    surface(s);\n";
+    if (info.hasFragment) {
+        out += "    vec4 result = fragment(s);\n"
+               "    outColor = kaputOutput(result.rgb, 1.0);\n";
+    } else {
+        out += "    vec3 c = shade(s.albedo, s.normal, px.pos, s.roughness, s.metallic) + s.emissive;\n"
+               "    outColor = kaputOutput(applyFog(c, px.pos), 1.0);\n";
+    }
+    out += "    gl_FragDepth = px.depth;\n}\n";
+    return out;
+}
+
 CompiledSurface compileSurfaceShader(std::string_view source) {
     CompiledSurface result;
     result.info = parseSurfaceShader(source);
@@ -589,6 +651,15 @@ CompiledSurface compileSurfaceShader(std::string_view source) {
     collect(compileGlsl(Stage::Fragment, generateSurfaceShader(source, result.info, Stage::Fragment)), result.fragment);
     if (result.errors.empty())
         collect(compileGlsl(Stage::Vertex, generateSurfaceShader(source, result.info, Stage::Vertex)), result.vertex);
+    // Wariant klastrowy (bez deformacji wierzcholkow - rasteryzacja klastrow nie wykonuje vertex()). Blad tutaj
+    // nie blokuje materialu: Party z nim zostaja rysowane klasycznie.
+    if (result.errors.empty() && !result.info.hasVertex) {
+        CompileResult cluster = compileGlsl(Stage::Fragment, generateClusterSurfaceShader(source, result.info));
+        if (cluster.errors.empty())
+            result.clusterFragment = std::move(cluster.spirv);
+        else
+            result.clusterErrors = std::move(cluster.errors);
+    }
     return result;
 }
 

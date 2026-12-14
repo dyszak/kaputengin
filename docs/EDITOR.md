@@ -126,7 +126,7 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   culling: drzewa za wzgórzami i innymi obiektami nie są rysowane), **Szczegółowość geometrii** (próg błędu wirtualnej
   geometrii: 0,5–4 px), **Szczegółowość geometrii w cieniach** (próg błędu wirtualnej geometrii w mapach cieni: 1–4 teksele kaskady),
   **Bufor widoczności** (wirtualna geometria cieniowana raz na piksel), **Party jako wirtualna geometria**
-  (nieruchome Party bez materiału w potoku klastrów), **Raster programowy** (drobne klastry
+  (nieruchome Party w potoku klastrów – także z materiałem bez `vertex()`, gdy włączony bufor widoczności), **Raster programowy** (drobne klastry
   rasteryzowane w compute) (wtedy jakość = Własna). Zmiana od razu; to
   ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew
   w zasięgu i drzew odrzuconych jako zasłonięte oraz czas GPU klatki z podziałem na etapy (cienie, teren, trawa,

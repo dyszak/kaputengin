@@ -13,20 +13,33 @@ layout(push_constant) uniform Push {
     uvec2 vis;
     uvec2 tiles;
     uvec2 size;
+    uvec2 state;
+    uvec2 instances;
+    uint listBase; // pierwszy wpis listy kadru
+    uint pad;
 } pc;
 
-shared uint anyCluster;
+// Maska materialow kafla (1.8b: przebiegi materialow uzytkownika rysuja tylko swoje kafle); 0 = brak klastrow.
+shared uint tileMask;
 
 void main() {
-    if (gl_LocalInvocationIndex == 0u) anyCluster = 0u;
+    if (gl_LocalInvocationIndex == 0u) tileMask = 0u;
     barrier();
     uvec2 p = gl_GlobalInvocationID.xy;
-    if (p.x < pc.size.x && p.y < pc.size.y && ClusterVisRead(pc.vis).px[p.y * pc.size.x + p.x].x != 0u)
-        anyCluster = 1u;
+    if (p.x < pc.size.x && p.y < pc.size.y) {
+        uint v = ClusterVisRead(pc.vis).px[p.y * pc.size.x + p.x].x;
+        if (v != 0u) {
+            uint item = (v >> kClusterVisTriangleBits) - 1u;
+            uvec2 entry = ClusterState(pc.state).items[pc.listBase + item];
+            ClusterInstance inst = ClusterInstances(pc.instances).inst[entry.x & kClusterInstanceMask];
+            atomicOr(tileMask, clusterMaterialBit(clusterMaterial(inst)));
+        }
+    }
     barrier();
-    if (gl_LocalInvocationIndex == 0u && anyCluster != 0u) {
+    if (gl_LocalInvocationIndex == 0u && tileMask != 0u) {
         ClusterTiles t = ClusterTiles(pc.tiles);
         uint slot = atomicAdd(t.command.y, 1u);
         t.tiles[slot] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 16);
+        clusterTileMasks(pc.tiles, pc.size).mask[slot] = tileMask;
     }
 }

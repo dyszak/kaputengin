@@ -73,6 +73,9 @@ vec3 clusterRotate(vec4 q, vec3 v) {
 // info.x: zasob (24 bity) + flagi; info.yzw: skala w osiach (bity float); posScale.w: najwieksza skala.
 const uint kClusterMeshMask = 0x00FFFFFFu, kClusterInstanceSmallCull = 0x40000000u, kClusterInstanceHidden = 0x80000000u;
 uint clusterMesh(ClusterInstance i) { return i.info.x & kClusterMeshMask; }
+// Bity 24..29: przebieg materialu uzytkownika (1..63, MeshRenderer), 0 = wbudowany (clusterShade).
+uint clusterMaterial(ClusterInstance i) { return (i.info.x >> 24) & 63u; }
+uint clusterMaterialBit(uint material) { return 1u << (material & 31u); }
 vec3 clusterScale(ClusterInstance i) { return uintBitsToFloat(i.info.yzw); }
 // Niejednorodna skala: blad w ukladzie siatki razy (max / min skali) ogranicza blad na ekranie z gory.
 float clusterAnisotropy(ClusterInstance i) {
@@ -162,5 +165,11 @@ uint clusterOverdrawDebug(uint count) {
 const uint kClusterTileSize = 16u;
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterTiles {
     uvec4 command; // VkDrawIndirectCommand {6, liczba kafli, 0, 0}
-    uint tiles[];  // x | y << 16
+    uint tiles[];  // x | y << 16; za nimi (clusterTileMasks) maski materialow kafli
 };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ClusterTileMasks { uint mask[]; };
+// Maski materialow (clusterMaterialBit) wpisow listy kafli: zaraz za tiles[capacity], capacity = kafle ekranu.
+ClusterTileMasks clusterTileMasks(uvec2 tiles, uvec2 size) {
+    uvec2 count = (size + kClusterTileSize - 1u) / kClusterTileSize;
+    return ClusterTileMasks(clusterAddressOffset(tiles, 16u + count.x * count.y * 4u));
+}

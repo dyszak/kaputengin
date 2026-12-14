@@ -172,10 +172,14 @@
        map budowanych co klatkę. `GraphicsSettings::partClusters`, openworld `--parts/--part-clusters`.
        Wynik: 100 tys. Partów 47 → 138 FPS (CPU `prepare` 9,8 → 2,8 ms, GPU 8,6 → 7,2 ms), 20 tys. – cienie
        1,94 → 1,24 ms.
-     - [ ] 1.8b **Reszta** – materiały użytkownika z bufora widoczności (przebieg materiału na kafel/piksel
-       zamiast pipeline'u na Part), ruchome Party w klastrach z wektorami ruchu (poprzednia transformacja
-       instancji), śledzenie zmian w scenie zamiast porównania każdego Partu co klatkę (2,8 ms / 66 tys.),
-       modele glTF (po pkt 3).
+     - [x] 1.8b **Materiały użytkownika z bufora widoczności** – numer przebiegu materiału w instancji (bity
+       24–29), maski materiałów kafli w `cluster_classify`, wariant klastrowy shadera (`generateClusterSurfaceShader`:
+       wejścia `Surface` odtworzone z trójkąta klastra, wspólne `common/cluster_pixel.glsl`), przebieg na materiał
+       tylko po jego kaflach (`ClusterRenderer::drawMaterialPass`). Klasycznie zostają: `vertex()`, przezroczyste,
+       wartości parametrów per Part, ponad 63 materiały. Wynik: 100 tys. Partów (połowa z materiałami) 61 → 158 FPS.
+     - [ ] 1.8c **Reszta** – ruchome Party w klastrach z wektorami ruchu (poprzednia transformacja instancji),
+       śledzenie zmian w scenie zamiast porównania każdego Partu co klatkę (2,2 ms / 72 tys.), wartości
+       parametrów per Part w klastrach (blok parametrów na instancję), modele glTF (po pkt 3).
    - [ ] 1.9 **Drzewa geometryczne** – nowy generator: tysiące prawdziwych liści/igieł z trójkątów (bez kart
      z alfą), korony z wielu brył, gałęzie do najmniejszych, więcej gatunków (dąb, brzoza, sosna, świerk, buk,
      krzewy, młode drzewa, martwe pnie) i odmian; wszystko jako zasoby klastrowe (1.7), cienie z tej samej hierarchii.

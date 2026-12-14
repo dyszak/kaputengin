@@ -219,6 +219,12 @@ Zasady zgodności: pola w `FrameUniforms` / `frame.glsl` tylko **dopisujemy na k
 Partu z własnymi wartościami – osobny blok, wybierany dynamicznym offsetem). Rysowanie: najpierw
   nieprzezroczyste pogrupowane wg materiału, potem przezroczyste od najdalszych.
 - Edytor sprawdza kod osobno (`std::async`) tylko po to, żeby pokazać błędy w liniach; renderer kompiluje sam.
+- **Wirtualna geometria** (1.8b): materiał bez `vertex()` kompiluje się też w wariancie klastrowym
+  (`generateClusterSurfaceShader`, `CompiledSurface::clusterFragment`). Party z nim (nieruchome, materiał
+  nieprzezroczysty, bez wartości per Part) są rysowane klastrami: fragment czyta piksel z bufora widoczności i
+  odtwarza wejścia `Surface` z trójkąta (`position`, `normal`, `uv`, `localPos`, `localNormal`, `size`, `tiledUv`),
+  makro `KAPUT_CLUSTER` = 1. Kod użytkownika jest ten sam; błąd w wariancie klastrowym (błąd szablonu) daje tylko
+  ostrzeżenie i rysowanie klasyczne.
 
 ## Ograniczenia
 
@@ -229,6 +235,8 @@ Partu z własnymi wartościami – osobny blok, wybierany dynamicznym offsetem).
   tekstury w przestrzeni gamma (swapchain UNORM).
 - `vertex()` zmienia tylko wygląd – kolizje (Jolt) i cień liczą się z niezdeformowanego kształtu.
 - Materiały przezroczyste nie rzucają cienia (ale go dostają).
+- W klastrach `dFdx`/`dFdy` (np. `normalMap`, `bumpNormal`) na krawędziach trójkątów mogą liczyć się z sąsiedniego
+  trójkąta albo innego materiału – możliwe pojedyncze jaśniejsze piksele na krawędziach brył.
 
 ## Czego pilnujemy (żeby nie zamknąć sobie drogi)
 

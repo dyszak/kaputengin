@@ -43,6 +43,7 @@ static_assert(sizeof(GpuInstance) == 64);
 // GpuInstance::info.x (common/cluster.glsl): zasob + flagi; yzw = skala (bity float), posScale.w = najwieksza skala.
 constexpr std::uint32_t kMeshMask = 0x00FFFFFFu, kInstanceSmallCull = 0x40000000u, kInstanceHidden = 0x80000000u;
 constexpr std::size_t kInstanceLimit = 0x0FFFFFFFu;
+constexpr std::uint32_t kMaxMaterial = 63; // bity 24..29 (clusterMaterial)
 
 struct CullPush { // cluster_cull.comp: Push
     glm::vec4 camera;
@@ -61,14 +62,16 @@ static_assert(sizeof(DrawPush) == 80 && offsetof(DrawPush, params) == 64);
 struct ClassifyPush { // cluster_classify.comp: Push
     std::uint32_t vis[2], tiles[2];
     glm::uvec2 size;
+    std::uint32_t state[2], instances[2];
+    std::uint32_t listBase, pad;
 };
-static_assert(sizeof(ClassifyPush) == 24);
+static_assert(sizeof(ClassifyPush) == 48);
 struct ResolvePush { // common/cluster_resolve.glsl: Push
     std::uint32_t tiles[2], vis[2], state[2], instances[2], clusters[2], vertices[2], indices[2], triangles[2], groups[2];
-    std::uint32_t pad[2]; // std430: vec4 params od 80 B
+    std::uint32_t material[2]; // x: przebieg materialu (0 = wbudowane cieniowanie); std430: vec4 params od 80 B
     glm::vec4 params;
 };
-static_assert(sizeof(ResolvePush) == 96 && offsetof(ResolvePush, params) == 80);
+static_assert(sizeof(ResolvePush) == ClusterRenderer::kResolvePushSize && offsetof(ResolvePush, params) == 80);
 constexpr std::uint32_t kTileSize = 16; // common/cluster.glsl: kClusterTileSize
 constexpr int kDebugOverdraw = 5;       // common/cluster.glsl: kClusterDebugOverdraw
 
@@ -485,7 +488,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         const ClusterInstance& in = m_instances[i];
         const glm::quat q = glm::normalize(in.rotation);
         const glm::vec3 s = glm::max(in.scale, glm::vec3(1e-4f));
-        std::uint32_t info = std::min(in.mesh, lastMesh) & kMeshMask;
+        std::uint32_t info = (std::min(in.mesh, lastMesh) & kMeshMask) | (std::min(in.material, kMaxMaterial) << 24);
         if (in.smallObjectCulling) info |= kInstanceSmallCull;
         if (!m_alive[i]) info |= kInstanceHidden;
         glm::uvec4 bits(info, 0u, 0u, 0u);
@@ -638,7 +641,8 @@ void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
         // Bufor widocznosci + liczniki overdraw (podglad 5) zaraz za nim.
         m_vis = m_renderer.createDeviceBuffer(VkDeviceSize(ext.width) * ext.height * (sizeof(std::uint64_t) + sizeof(std::uint32_t)),
                                               kAddressed | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-        m_tiles = m_renderer.createDeviceBuffer(sizeof(glm::uvec4) + VkDeviceSize(tilesX) * tilesY * sizeof(std::uint32_t),
+        // Polecenie + lista kafli + maski materialow kafli (common/cluster.glsl: clusterTileMasks).
+        m_tiles = m_renderer.createDeviceBuffer(sizeof(glm::uvec4) + 2 * VkDeviceSize(tilesX) * tilesY * sizeof(std::uint32_t),
                                                 kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
         m_visExtent = ext;
@@ -697,6 +701,9 @@ void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
     splitAddress(m_renderer.bufferAddress(m_vis), classify.vis);
     splitAddress(m_renderer.bufferAddress(m_tiles), classify.tiles);
     classify.size = glm::uvec2(ext.width, ext.height);
+    splitAddress(m_renderer.bufferAddress(m_state), classify.state);
+    splitAddress(m_frameInstances, classify.instances);
+    classify.listBase = itemBase(0);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_classify);
     vkCmdPushConstants(cmd, m_classifyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(classify), &classify);
     vkCmdDispatch(cmd, tilesX, tilesY, 1);
@@ -719,7 +726,19 @@ void ClusterRenderer::resolve(VkCommandBuffer cmd) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_resolvePipeline);
     const VkDescriptorSet frameSet = m_renderer.frameSet();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_resolveLayout, 0, 1, &frameSet, 0, nullptr);
+    drawResolve(cmd, m_resolveLayout, 0);
+}
+
+bool ClusterRenderer::materialPassActive() const { return m_ready && m_visibility && m_debugView == 0; }
+
+void ClusterRenderer::drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material) {
+    if (!materialPassActive() || material == 0 || material > kMaxMaterial) return;
+    drawResolve(cmd, layout, material);
+}
+
+void ClusterRenderer::drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material) {
     ResolvePush push{};
+    push.material[0] = material;
     splitAddress(m_renderer.bufferAddress(m_tiles), push.tiles);
     splitAddress(m_renderer.bufferAddress(m_vis), push.vis);
     splitAddress(m_renderer.bufferAddress(m_state), push.state);
@@ -731,7 +750,7 @@ void ClusterRenderer::resolve(VkCommandBuffer cmd) {
     splitAddress(m_renderer.bufferAddress(m_groups), push.groups);
     push.params = glm::vec4(static_cast<float>(itemBase(0)), static_cast<float>(m_visExtent.width),
                             static_cast<float>(m_debugView), static_cast<float>(kDrawCapacity / 2));
-    vkCmdPushConstants(cmd, m_resolveLayout, kDrawStages, 0, sizeof(push), &push);
+    vkCmdPushConstants(cmd, layout, kDrawStages, 0, sizeof(push), &push);
     vkCmdDrawIndirect(cmd, m_tiles.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
 }
 

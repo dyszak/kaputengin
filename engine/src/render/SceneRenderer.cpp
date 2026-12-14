@@ -179,6 +179,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                 .projScale = camera.projection(aspect)[1][1],
                                 .minScreenSize = m_renderer.graphics().minObjectSize};
     m_meshRenderer->setClusterParts(m_renderer.graphics().partClusters);
+    m_meshRenderer->setClusterMaterials(m_renderer.graphics().visibilityBuffer && m_renderer.context().int64Atomics());
     m_meshRenderer->prepare(scene, frustum, m_origin.origin(), options.selected, options.wireframe, culling);
 
     VkCommandBuffer cmd = frame.cmd;

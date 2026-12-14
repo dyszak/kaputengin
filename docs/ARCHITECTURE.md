@@ -138,6 +138,17 @@ Renderer::endFrame                    submit + present
   ruchu, pipeline materiału, obrys zaznaczenia zawsze klasycznie). W `cluster_cull.comp` etap instancji odrzuca
   ukryte sloty, za dalekie (`params.w`) i za małe (`raster.z`, flaga instancji); skala niejednorodna: błąd LOD
   × (max/min skali), stożek normalnych tylko przy jednorodnej, normalne `clusterNormalToWorld`.
+- **Materiały użytkownika w klastrach** (1.8b): materiał z gotowym wariantem klastrowym (`CompiledSurface::
+  clusterFragment` – bez `vertex()`), nieprzezroczysty, dostaje numer przebiegu 1..63 (`GpuMaterial::clusterSlot`,
+  bity 24–29 `info.x` instancji, `clusterMaterial`); Party z nim (bez wartości per Part) idą klastrami.
+  `cluster_classify` zapisuje maskę materiałów kafla (`clusterTileMasks`, za listą kafli), domyślne cieniowanie
+  (`cluster_resolve.frag`) pomija piksele z materiałem, a `MeshRenderer::renderOpaque` dla każdego materiału wiąże
+  jego pipeline (`cluster_resolve.vert` + wygenerowany fragment, układ `m_layout` z push constants 96 B =
+  `ResolvePush`) i set 1, potem `ClusterRenderer::drawMaterialPass` – kafle bez bitu materiału zapadają się
+  w wierzchołkach. Fragment odtwarza piksel jak domyślne cieniowanie (`common/cluster_pixel.glsl`, osadzone
+  w silniku przez `kaput_embed_text` razem z `cluster.glsl`/`cluster_resolve.glsl` – bez `#include`). Instancje
+  z materiałem nie trafiają do 2. przebiegu Hi-Z (rysuje on bezpośrednio wbudowanym materiałem). Przy podglądach
+  (`setDebugView` ≠ 0) i bez bufora widoczności wszystko cieniuje `render()`.
   `GraphicsSettings::partClusters`.
 - **Narzędzia wirtualnej geometrii** (1.7e): `ClusterRenderer::setDebugView` – 0 materiał, 1 klastry, 2 poziomy
   hierarchii, 3 raster sprzętowy/programowy, 4 trójkąty, 5 overdraw (liczniki `uint` na piksel zaraz za buforem

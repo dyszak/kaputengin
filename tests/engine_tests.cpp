@@ -1025,6 +1025,10 @@ void surfaceShader() {
     const CompiledSurface ok = compileSurfaceShader(src);
     if (!ok.errors.empty()) std::printf("    %d: %s\n", ok.errors[0].line, ok.errors[0].message.c_str());
     CHECK(ok.ok() && ok.vertex.size() > 10 && ok.fragment[0] == 0x07230203u); // magic SPIR-V
+    // wariant klastrowy (1.8b): piksele bufora widocznosci
+    if (!ok.clusterErrors.empty())
+        std::printf("    cluster %d: %s\n", ok.clusterErrors[0].line, ok.clusterErrors[0].message.c_str());
+    CHECK(ok.clusterErrors.empty() && !ok.clusterFragment.empty() && ok.clusterFragment[0] == 0x07230203u);
 
     std::map<std::string, glm::vec4> values{{"Speed", glm::vec4(7.0f)}};
     const std::vector<std::byte> packed = packParams(info, values);
@@ -1046,7 +1050,7 @@ void surfaceShader() {
         "void vertex(inout Vertex v) { v.position.y += sin(time + v.position.x) * 0.1; }\n"
         "void surface(inout Surface s) { if (s.localPos.x > 0.4) discard; }\n");
     if (!wave.errors.empty()) std::printf("    %d: %s\n", wave.errors[0].line, wave.errors[0].message.c_str());
-    CHECK(wave.ok() && wave.info.hasVertex);
+    CHECK(wave.ok() && wave.info.hasVertex && wave.clusterFragment.empty()); // vertex() - tylko klasycznie
     // domyslny szablon materialu sie kompiluje
     CHECK(compileSurfaceShader(defaultMaterialSource()).ok());
 }
@@ -1239,6 +1243,10 @@ void shaderFeatures() {
         if (!compiled.ok())
             for (const auto& e : compiled.errors) std::printf("    %s:%d: %s\n", name.c_str(), e.line, e.message.c_str());
         CHECK(compiled.ok());
+        // wariant klastrowy (1.8b) - kazdy material bez vertex()
+        for (const auto& e : compiled.clusterErrors)
+            std::printf("    %s (klastry):%d: %s\n", name.c_str(), e.line, e.message.c_str());
+        CHECK(compiled.clusterErrors.empty() && compiled.clusterFragment.empty() == compiled.info.hasVertex);
         // tekstury z kodu istnieja w repozytorium
         for (const ParamInfo& p : compiled.info.params)
             if (p.type == ParamType::Texture && !p.defaultTexture.empty())

@@ -56,12 +56,17 @@ struct SurfaceInfo {
 
 [[nodiscard]] SurfaceInfo parseSurfaceShader(std::string_view source);
 [[nodiscard]] std::string generateSurfaceShader(std::string_view source, const SurfaceInfo& info, Stage stage);
+// Wariant klastrowy (1.8b): fragment cieniujacy piksele bufora widocznosci z tym materialem (wejscia Surface
+// odtworzone z trojkata klastra; push constants = ClusterRenderer ResolvePush, set 1 jak wyzej).
+[[nodiscard]] std::string generateClusterSurfaceShader(std::string_view source, const SurfaceInfo& info);
 
 struct CompiledSurface {
     SurfaceInfo info;
     std::vector<std::uint32_t> vertex;
     std::vector<std::uint32_t> fragment;
+    std::vector<std::uint32_t> clusterFragment; // wariant klastrowy; pusty: material z vertex() albo blad ponizej
     std::vector<CompileMessage> errors;
+    std::vector<CompileMessage> clusterErrors;  // bledy wariantu klastrowego (blad szablonu - Party klasycznie)
     [[nodiscard]] bool ok() const { return errors.empty() && !vertex.empty() && !fragment.empty(); }
 };
 

@@ -195,4 +195,20 @@ Bez regresji względem 1.7d; liczniki overdraw zerowane i zapisywane tylko w try
   ~21 ms w obu ścieżkach – klatka była ograniczona przez CPU.
 - Nieruchome Party nie wysyłają nic na GPU (0 przepisanych instancji na klatkę).
 - Zostaje O(N) na CPU: porównanie Transform każdego Partu (2,8 ms / 66 tys.) – następny krok to śledzenie
-  zmian w scenie (1.8b).
+  zmian w scenie (1.8c).
+
+## 1.8b – materiały użytkownika z bufora widoczności
+
+1600 × 900, Epicka, `openworld --parts N --part-materials 1` (połowa Partów z materiałami Lawa/Metal/Deski/Cegla),
+`--part-clusters 0|1`. „Party” = faza klasycznych Partów, w niej przebiegi materiałów w klastrach.
+
+| Ujęcie | Ścieżka | FPS | Klatka ms | GPU ms | Cienie | Party | Klastry (rysowanie) | Party klastrami / klasycznie | prepare ms |
+|---|---|---|---|---|---|---|---|---|---|
+| 20 tys. Partów, z bliska | klasyczna | 90 | 11.10 | 11.05 | 1.93 | 0.49 | – | 0 / 5770 | 2.60 |
+| 20 tys. Partów, z bliska | klastry | 94 | 10.62 | 10.59 | 1.27 | 0.05 | 0.09 | 17424 / 1 | 0.97 |
+| 100 tys. Partów, z góry | klasyczna | 61 | 16.42 | 8.08 | 2.13 | 0.37 | – | 0 / 8487 | 10.17 |
+| 100 tys. Partów, z góry | klastry | **158** | **6.34** | 6.31 | 0.99 | 0.16 | 0.12 | 71985 / 0 | **2.20** |
+
+- Przebiegi materiałów kosztują ułamek ms: każdy rysuje tylko kafle z bitem swojego materiału (maska z
+  `cluster_classify`), a piksel cieniuje się raz.
+- Wcześniej (1.8a) Party z materiałem zawsze szły klasycznie – pipeline na materiał, rysowanie na Part.

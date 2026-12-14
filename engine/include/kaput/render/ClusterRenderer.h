@@ -20,6 +20,8 @@ struct ClusterInstance {
     glm::vec3 params{0.0f};     // material (drzewa: x gatunek, y odcien 0..1, z ziarno lisci; matowy: kolor rgb)
     float drawDistance = 0.0f;  // odleglosc rysowania (m; ani kadr, ani cienie), 0 = bez limitu
     bool smallObjectCulling = false; // odrzucanie malych na ekranie (ClusterParams::minObjectSize)
+    std::uint32_t material = 0;  // 1..63: przebieg materialu uzytkownika (drawMaterialPass; bez odrzucania Hi-Z
+                                 // w 1. przebiegu - drugi rysuje bezposrednio wbudowanym materialem), 0 = wbudowany
 
     friend bool operator==(const ClusterInstance&, const ClusterInstance&) = default;
 };
@@ -93,6 +95,14 @@ public:
     void rasterize(VkCommandBuffer cmd);
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade);
     void render(VkCommandBuffer cmd);
+    // 1.8b: materialy uzytkownika z bufora widocznosci. W przebiegu glownym po render(): dla kazdego numeru
+    // materialu (ClusterInstance::material) pipeline materialu (wierzcholki cluster_resolve.vert, fragment
+    // z kaput/shader - wariant klastrowy), set 1 materialu, potem drawMaterialPass - kafle z jego pikselami.
+    // layout: push constants zgodne z ResolvePush (96 B, wierzcholki + fragment). Nieaktywne bez bufora
+    // widocznosci i przy podgladzie (wtedy wszystko cieniuje render()).
+    [[nodiscard]] bool materialPassActive() const;
+    void drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material);
+    static constexpr std::uint32_t kResolvePushSize = 96;
     void cullOccluded(VkCommandBuffer cmd);
     void renderOccluded(VkCommandBuffer cmd);
     [[nodiscard]] bool active() const { return m_ready; }
@@ -120,6 +130,7 @@ private:
     void destroyPipelines();
     void draw(VkCommandBuffer cmd, std::uint32_t list, float cascade, VkPipeline pipeline);
     void resolve(VkCommandBuffer cmd);
+    void drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material);
     void copyStats(VkCommandBuffer cmd);
     std::uint32_t itemBase(std::uint32_t list) const;
 

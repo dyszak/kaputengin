@@ -52,6 +52,9 @@ public:
     // i gdy klastry nie sa gotowe - klasycznie. clusters musi zyc dluzej niz uzycie (SceneRenderer).
     void setClusterRenderer(ClusterRenderer* clusters);
     void setClusterParts(bool enabled) { m_clusterPartsEnabled = enabled; }
+    // 1.8b: Party z materialem uzytkownika (bez vertex(), nieprzezroczyste, bez wartosci per Part) tez klastrami -
+    // przebiegi materialow z bufora widocznosci (renderOpaque). Tylko z aktywnym buforem widocznosci.
+    void setClusterMaterials(bool enabled) { m_clusterMaterialsEnabled = enabled; }
 
     // Klatka: prepare (materialy, lista rysowania, parametry - przed przebiegami), potem w przebiegach:
     // renderShadow (dla kazdej kaskady), renderOpaque, [niebo, woda], renderTransparent (+ obrys zaznaczenia).
@@ -95,7 +98,10 @@ private:
         std::shared_ptr<CompileJob> job;
         shader::SurfaceInfo info;
         std::vector<std::uint32_t> vertexSpirv, fragmentSpirv;
+        std::vector<std::uint32_t> clusterSpirv; // wariant klastrowy (pusty: vertex() albo blad)
         VkPipeline pipeline = VK_NULL_HANDLE;
+        VkPipeline clusterPipeline = VK_NULL_HANDLE; // przebieg materialu z bufora widocznosci
+        std::uint32_t clusterSlot = 0;               // ClusterInstance::material (1..63), 0 = brak
         double pipelineTime = -1e9; // kiedy zbudowano pipeline z nowego kodu (podejrzany przy TDR)
         bool transparent = false, doubleSided = false; // stan, z jakim zbudowano pipeline
         std::array<VkDescriptorSet, Renderer::kFramesInFlight> sets{};
@@ -122,6 +128,7 @@ private:
         geometry::PrimitiveShape shape = geometry::PrimitiveShape::Block;
         glm::vec3 color{0.0f};
         float drawDistance = 0.0f;
+        std::uint32_t material = 0; // numer przebiegu materialu w klastrach
         bool selected = false;
         glm::dvec3 min{0.0}, max{0.0}; // AABB swiata (Party wirtualnej geometrii)
     };
@@ -175,6 +182,8 @@ private:
     ClusterRenderer* m_clusters = nullptr;
     std::array<std::uint32_t, static_cast<std::size_t>(geometry::PrimitiveShape::Count)> m_clusterMeshes{};
     bool m_clusterPartsEnabled = true;
+    bool m_clusterMaterialsEnabled = true;
+    std::array<bool, 64> m_clusterSlots{}; // zajete numery przebiegow materialow (0 zarezerwowany)
     std::vector<PartCache> m_cache;
     std::uint64_t m_stamp = 0;
     world::WorldPos m_origin{0.0};
