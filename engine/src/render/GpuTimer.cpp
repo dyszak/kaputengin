@@ -10,6 +10,7 @@ const char* gpuPhaseName(GpuPhase phase) {
     case GpuPhase::GrassCull: return "Trawa - wybór";
     case GpuPhase::TreeCull: return "Drzewa - wybór";
     case GpuPhase::ClusterCull: return "Klastry - wybór";
+    case GpuPhase::ClusterRaster: return "Klastry - widoczność";
     case GpuPhase::Shadows: return "Cienie";
     case GpuPhase::Opaque: return "Teren";
     case GpuPhase::Grass: return "Trawa";

@@ -42,6 +42,8 @@ public:
     [[nodiscard]] bool multiDrawIndirect() const { return m_multiDrawIndirect; }
     // Obslugiwane liczby probek MSAA (kolor i glebia), maska VkSampleCountFlags.
     [[nodiscard]] VkSampleCountFlags msaaCounts() const { return m_msaaCounts; }
+    // shaderInt64 + shaderBufferInt64Atomics: atomicMax na 64 bitach w buforach (bufor widocznosci klastrow).
+    [[nodiscard]] bool int64Atomics() const { return m_int64Atomics; }
     [[nodiscard]] bool validationEnabled() const { return m_validation; }
 
 private:
@@ -65,6 +67,7 @@ private:
     VkDeviceSize m_uniformAlignment = 256;
     bool m_depthClampSupported = false;
     bool m_multiDrawIndirect = false;
+    bool m_int64Atomics = false;
     VkSampleCountFlags m_msaaCounts = VK_SAMPLE_COUNT_1_BIT;
     bool m_validation = false;
 };

@@ -9,8 +9,12 @@
 
 #include "shaders/cluster.frag.h"
 #include "shaders/cluster.vert.h"
+#include "shaders/cluster_classify.comp.h"
 #include "shaders/cluster_cull.comp.h"
+#include "shaders/cluster_resolve.frag.h"
+#include "shaders/cluster_resolve.vert.h"
 #include "shaders/cluster_shadow.frag.h"
+#include "shaders/cluster_vis.frag.h"
 
 namespace kaput {
 
@@ -44,12 +48,23 @@ struct CullPush { // cluster_cull.comp: Push
     std::uint32_t instances[2], assets[2], nodes[2], groups[2], clusters[2], state[2];
 };
 static_assert(sizeof(CullPush) == 112);
-struct DrawPush { // cluster.vert / cluster.frag: Push
-    std::uint32_t state[2], instances[2], clusters[2], vertices[2], indices[2], triangles[2], groups[2];
-    std::uint32_t pad[2]; // std430: vec4 params od 64 B
+struct DrawPush { // common/cluster_draw.glsl: Push
+    std::uint32_t state[2], instances[2], clusters[2], vertices[2], indices[2], triangles[2], groups[2], vis[2];
     glm::vec4 params;
 };
 static_assert(sizeof(DrawPush) == 80 && offsetof(DrawPush, params) == 64);
+struct ClassifyPush { // cluster_classify.comp: Push
+    std::uint32_t vis[2], tiles[2];
+    glm::uvec2 size;
+};
+static_assert(sizeof(ClassifyPush) == 24);
+struct ResolvePush { // common/cluster_resolve.glsl: Push
+    std::uint32_t tiles[2], vis[2], state[2], instances[2], clusters[2], vertices[2], indices[2], triangles[2], groups[2];
+    std::uint32_t pad[2]; // std430: vec4 params od 80 B
+    glm::vec4 params;
+};
+static_assert(sizeof(ResolvePush) == 96 && offsetof(ResolvePush, params) == 80);
+constexpr std::uint32_t kTileSize = 16; // common/cluster.glsl: kClusterTileSize
 
 struct StateHeader { // common/cluster.glsl: ClusterState (bez list)
     glm::uvec4 commands[6];
@@ -124,6 +139,30 @@ ClusterRenderer::ClusterRenderer(Renderer& renderer) : m_renderer(renderer) {
     };
     KAPUT_VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cullInfo, nullptr, &m_cull));
     vkDestroyShaderModule(dev, cs, nullptr);
+
+    const VkPushConstantRange classifyRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ClassifyPush)};
+    const VkPipelineLayoutCreateInfo classifyLayoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                                        .pushConstantRangeCount = 1,
+                                                        .pPushConstantRanges = &classifyRange};
+    KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &classifyLayoutInfo, nullptr, &m_classifyLayout));
+    const VkShaderModule classifyModule = vk::createShaderModule(dev, kSpv_cluster_classify_comp);
+    const VkComputePipelineCreateInfo classifyInfo{
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                  .module = classifyModule,
+                  .pName = "main"},
+        .layout = m_classifyLayout,
+    };
+    KAPUT_VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &classifyInfo, nullptr, &m_classify));
+    vkDestroyShaderModule(dev, classifyModule, nullptr);
+    const VkPushConstantRange resolveRange{kDrawStages, 0, sizeof(ResolvePush)};
+    const VkPipelineLayoutCreateInfo resolveLayoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                                       .setLayoutCount = 1,
+                                                       .pSetLayouts = &frameLayout,
+                                                       .pushConstantRangeCount = 1,
+                                                       .pPushConstantRanges = &resolveRange};
+    KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &resolveLayoutInfo, nullptr, &m_resolveLayout));
     createPipelines();
 
     const VkDeviceSize items = 2ull * kQueueCapacity + 2ull * kDrawCapacity + 4ull * kShadowCapacity + kOccludedCapacity;
@@ -131,7 +170,7 @@ ClusterRenderer::ClusterRenderer(Renderer& renderer) : m_renderer(renderer) {
                                           kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                                               VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     for (std::uint32_t i = 0; i < Renderer::kFramesInFlight; ++i)
-        m_readback[i] = renderer.createReadbackBuffer(sizeof(StateHeader), &m_readbackMapped[i]);
+        m_readback[i] = renderer.createReadbackBuffer(sizeof(StateHeader) + sizeof(glm::uvec4), &m_readbackMapped[i]);
 }
 
 ClusterRenderer::~ClusterRenderer() {
@@ -139,9 +178,13 @@ ClusterRenderer::~ClusterRenderer() {
     destroyPipelines();
     VkDevice dev = m_renderer.device();
     vkDestroyPipeline(dev, m_cull, nullptr);
+    vkDestroyPipeline(dev, m_classify, nullptr);
     vkDestroyPipelineLayout(dev, m_cullLayout, nullptr);
+    vkDestroyPipelineLayout(dev, m_classifyLayout, nullptr);
+    vkDestroyPipelineLayout(dev, m_resolveLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
-    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_triangles, &m_clusters, &m_groups, &m_nodes, &m_assets, &m_state})
+    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_triangles, &m_clusters, &m_groups, &m_nodes, &m_assets, &m_state,
+                         &m_vis, &m_tiles})
         m_renderer.destroyBuffer(*b);
     for (GpuBuffer& b : m_instanceBuffers) m_renderer.destroyBuffer(b);
     for (GpuBuffer& b : m_readback) m_renderer.destroyBuffer(b);
@@ -170,11 +213,33 @@ void ClusterRenderer::createPipelines() {
     shadow.depthBiasSlope = -2.0f;
     shadow.depthClamp = m_renderer.context().depthClampSupported();
     m_shadowPipeline = vk::createGraphicsPipeline(dev, shadow);
+
+    if (m_renderer.context().int64Atomics()) {
+        // Bufor widocznosci: bez zalacznikow (zapis atomowy do bufora), bez MSAA.
+        vk::GraphicsPipelineDesc vis;
+        vis.vertexSpirv = kSpv_cluster_vert;
+        vis.fragmentSpirv = kSpv_cluster_vis_frag;
+        vis.layout = m_layout;
+        vis.cullMode = VK_CULL_MODE_NONE;
+        vis.depthTest = false;
+        vis.depthWrite = false;
+        m_visPipeline = vk::createGraphicsPipeline(dev, vis);
+
+        vk::GraphicsPipelineDesc resolve;
+        resolve.vertexSpirv = kSpv_cluster_resolve_vert;
+        resolve.fragmentSpirv = kSpv_cluster_resolve_frag;
+        resolve.layout = m_resolveLayout;
+        resolve.colorFormat = m_renderer.sceneColorFormat();
+        resolve.depthFormat = m_renderer.depthFormat();
+        resolve.samples = m_samples;
+        resolve.cullMode = VK_CULL_MODE_NONE;
+        m_resolvePipeline = vk::createGraphicsPipeline(dev, resolve);
+    }
 }
 
 void ClusterRenderer::destroyPipelines() {
     VkDevice dev = m_renderer.device();
-    for (VkPipeline* p : {&m_pipeline, &m_shadowPipeline}) {
+    for (VkPipeline* p : {&m_pipeline, &m_shadowPipeline, &m_visPipeline, &m_resolvePipeline}) {
         if (!*p) continue;
         VkPipeline old = *p;
         m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
@@ -287,12 +352,23 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_lastStats.shadowClusters = h.counters2.y;
         m_readbackValid[fi] = false;
     }
+    if (m_tilesReadback[fi]) {
+        glm::uvec4 tiles;
+        std::memcpy(&tiles, static_cast<const char*>(m_readbackMapped[fi]) + sizeof(StateHeader), sizeof(tiles));
+        m_lastStats.tiles = tiles.y;
+        m_tilesReadback[fi] = false;
+    } else {
+        m_lastStats.tiles = 0;
+    }
     m_stats.visibleInstances = m_lastStats.visibleInstances;
     m_stats.nodes = m_lastStats.nodes;
     m_stats.clusters = m_lastStats.clusters;
     m_stats.triangles = m_lastStats.triangles;
     m_stats.shadowClusters = m_lastStats.shadowClusters;
     m_stats.occluded = m_lastStats.occluded;
+    m_stats.tiles = m_lastStats.tiles;
+    m_visibility = false;
+    m_wantVisibility = params.visibilityBuffer && m_renderer.context().int64Atomics();
     if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA
         destroyPipelines();
         createPipelines();
@@ -406,8 +482,8 @@ void ClusterRenderer::cullOccluded(VkCommandBuffer cmd) {
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 }
 
-void ClusterRenderer::draw(VkCommandBuffer cmd, std::uint32_t list, float cascade) {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cascade >= 0.0f ? m_shadowPipeline : m_pipeline);
+void ClusterRenderer::draw(VkCommandBuffer cmd, std::uint32_t list, float cascade, VkPipeline pipeline) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     const VkDescriptorSet frameSet = m_renderer.frameSet();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &frameSet, 0, nullptr);
     DrawPush push{};
@@ -418,24 +494,111 @@ void ClusterRenderer::draw(VkCommandBuffer cmd, std::uint32_t list, float cascad
     splitAddress(m_renderer.bufferAddress(m_indices), push.indices);
     splitAddress(m_renderer.bufferAddress(m_triangles), push.triangles);
     splitAddress(m_renderer.bufferAddress(m_groups), push.groups);
-    push.params = glm::vec4(static_cast<float>(itemBase(list)), cascade, static_cast<float>(m_debugView), 0.0f);
+    if (m_vis) splitAddress(m_renderer.bufferAddress(m_vis), push.vis);
+    push.params = glm::vec4(static_cast<float>(itemBase(list)), cascade, static_cast<float>(m_debugView),
+                            static_cast<float>(m_visExtent.width));
     vkCmdPushConstants(cmd, m_layout, kDrawStages, 0, sizeof(push), &push);
     vkCmdDrawIndirect(cmd, m_state.buffer, sizeof(glm::uvec4) * list, 1, sizeof(VkDrawIndirectCommand));
 }
 
 void ClusterRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade) {
     if (!m_ready || !m_shadows || !m_shadowPipeline || cascade >= 4) return;
-    draw(cmd, 1 + cascade, static_cast<float>(cascade));
+    draw(cmd, 1 + cascade, static_cast<float>(cascade), m_shadowPipeline);
+}
+
+void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
+    if (!m_ready || !m_wantVisibility || !m_visPipeline || !m_resolvePipeline) return;
+    const VkExtent2D ext = m_renderer.sceneExtent();
+    if (ext.width == 0 || ext.height == 0) return;
+    const std::uint32_t tilesX = (ext.width + kTileSize - 1) / kTileSize, tilesY = (ext.height + kTileSize - 1) / kTileSize;
+    if (!m_vis || ext.width != m_visExtent.width || ext.height != m_visExtent.height) {
+        m_renderer.destroyBuffer(m_vis);
+        m_renderer.destroyBuffer(m_tiles);
+        m_vis = m_renderer.createDeviceBuffer(VkDeviceSize(ext.width) * ext.height * sizeof(std::uint64_t),
+                                              kAddressed | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        m_tiles = m_renderer.createDeviceBuffer(sizeof(glm::uvec4) + VkDeviceSize(tilesX) * tilesY * sizeof(std::uint32_t),
+                                                kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                                    VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        m_visExtent = ext;
+    }
+
+    // Poprzednia klatka mogla jeszcze cieniowac z bufora i kafli.
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                           VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                  0, VK_PIPELINE_STAGE_2_COPY_BIT, 0);
+    vkCmdFillBuffer(cmd, m_vis.buffer, 0, VK_WHOLE_SIZE, 0);
+    const glm::uvec4 command(6u, 0u, 0u, 0u);
+    vkCmdUpdateBuffer(cmd, m_tiles.buffer, 0, sizeof(command), &command);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kStorageRW);
+
+    // Rasteryzacja do bufora widocznosci: przebieg bez zalacznikow, viewport jak scena (Y w gore).
+    const VkRenderingInfo rendering{.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                                    .renderArea = {{0, 0}, ext},
+                                    .layerCount = 1};
+    vkCmdBeginRendering(cmd, &rendering);
+    const VkViewport viewport{0.0f, static_cast<float>(ext.height), static_cast<float>(ext.width),
+                              -static_cast<float>(ext.height), 0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, ext};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    draw(cmd, 0, -1.0f, m_visPipeline);
+    vkCmdEndRendering(cmd);
+
+    // Kafle z klastrami -> polecenie posrednie cieniowania.
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kStorageRW);
+    ClassifyPush classify{};
+    splitAddress(m_renderer.bufferAddress(m_vis), classify.vis);
+    splitAddress(m_renderer.bufferAddress(m_tiles), classify.tiles);
+    classify.size = glm::uvec2(ext.width, ext.height);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_classify);
+    vkCmdPushConstants(cmd, m_classifyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(classify), &classify);
+    vkCmdDispatch(cmd, tilesX, tilesY, 1);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                      VK_ACCESS_2_TRANSFER_READ_BIT);
+    const std::uint32_t fi = m_renderer.frameIndex();
+    const VkBufferCopy region{0, sizeof(StateHeader), sizeof(glm::uvec4)};
+    vkCmdCopyBuffer(cmd, m_tiles.buffer, m_readback[fi].buffer, 1, &region);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+                  VK_ACCESS_2_HOST_READ_BIT);
+    m_tilesReadback[fi] = true;
+    m_visibility = true;
+    m_stats.visibilityBuffer = true;
+}
+
+void ClusterRenderer::resolve(VkCommandBuffer cmd) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_resolvePipeline);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_resolveLayout, 0, 1, &frameSet, 0, nullptr);
+    ResolvePush push{};
+    splitAddress(m_renderer.bufferAddress(m_tiles), push.tiles);
+    splitAddress(m_renderer.bufferAddress(m_vis), push.vis);
+    splitAddress(m_renderer.bufferAddress(m_state), push.state);
+    splitAddress(m_frameInstances, push.instances);
+    splitAddress(m_renderer.bufferAddress(m_clusters), push.clusters);
+    splitAddress(m_renderer.bufferAddress(m_vertices), push.vertices);
+    splitAddress(m_renderer.bufferAddress(m_indices), push.indices);
+    splitAddress(m_renderer.bufferAddress(m_triangles), push.triangles);
+    splitAddress(m_renderer.bufferAddress(m_groups), push.groups);
+    push.params = glm::vec4(static_cast<float>(itemBase(0)), static_cast<float>(m_visExtent.width),
+                            static_cast<float>(m_debugView), 0.0f);
+    vkCmdPushConstants(cmd, m_resolveLayout, kDrawStages, 0, sizeof(push), &push);
+    vkCmdDrawIndirect(cmd, m_tiles.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
 }
 
 void ClusterRenderer::render(VkCommandBuffer cmd) {
-    if (!m_ready || !m_pipeline) return;
-    draw(cmd, 0, -1.0f);
+    if (!m_ready) return;
+    if (m_visibility) resolve(cmd);
+    else if (m_pipeline) draw(cmd, 0, -1.0f, m_pipeline);
 }
 
 void ClusterRenderer::renderOccluded(VkCommandBuffer cmd) {
     if (!m_ready || !m_occlusion || !m_pipeline) return;
-    draw(cmd, 5, -1.0f);
+    draw(cmd, 5, -1.0f, m_pipeline); // odsloniete w tej klatce: niewiele - rysowane bezposrednio
 }
 
 } // namespace kaput

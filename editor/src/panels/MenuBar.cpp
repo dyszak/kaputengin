@@ -224,6 +224,10 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria (klastry): największy dopuszczalny błąd uproszczenia na ekranie.\n"
                                   "Większy = mniej trójkątów z daleka, szybciej.");
+            ImGui::MenuItem("Bufor widoczności", nullptr, &custom.visibilityBuffer);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Wirtualna geometria: najpierw zapis, który trójkąt jest widoczny w pikselu, potem\n"
+                                  "jedno cieniowanie na piksel (gęste liście nie są cieniowane wiele razy).");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

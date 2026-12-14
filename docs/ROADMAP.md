@@ -122,10 +122,19 @@
        Wąskie gardła do kolejnych kroków: drobne trójkąty i karty z alfą w rasteryzacji sprzętowej (1.7c/d),
        cienie z cięciem kamery dla każdej kaskady (osobny, grubszy próg dla cieni albo VSM 1.12), stały koszt
        384 wierzchołków na klaster. Edytor dostanie klastry z Partami (1.8).
-     - [ ] 1.7c **Visibility buffer** – rasteryzacja klastrów do bufora 64-bit (głębia + ID instancji/klastra/
+     - [x] 1.7c **Visibility buffer** – rasteryzacja klastrów do bufora 64-bit (głębia + ID instancji/klastra/
        trójkąta), rozwiązanie materiałów: klasyfikacja kafli wg materiału, odtworzenie atrybutów (barycentryczne
        + pochodne analityczne), `shade()` raz na piksel z obecnym oświetleniem (cienie, światła, IBL, mgła); wektory
        ruchu z visibility buffera; przezroczyste i woda – dalej forward.
+       Wynik: bufor `uint64` na piksel w zwykłym buforze (`atomicMax` głębia | wpis listy + trójkąt, przebieg bez
+       załączników – ta sama ścieżka przyjmie raster programowy 1.7d), kafle 16 × 16 z klastrami (compute) →
+       jedno rysowanie pośrednie cieniujące piksel raz (atrybuty z promienia kamery i trójkąta, `gl_FragDepth`
+       z bufora – zwykły test głębi z resztą sceny). `GraphicsSettings::visibilityBuffer`, bez atomików 64-bit
+       rysowanie bezpośrednie. Rysowanie klastrów 2–2,4× szybciej (100 tys. drzew z góry: 3,04 → 1,68 ms).
+       Odłożone: klasyfikacja wg materiału i pochodne analityczne – gdy klastry dostaną materiały użytkownika
+       i tekstury (1.8; dziś jeden materiał proceduralny), wektory ruchu – klastry są statyczne (TAA z głębi),
+       klastry odsłonięte w przebiegu 2 Hi-Z rysowane bezpośrednio (mało). Następne wąskie gardło: **cienie**
+       (gęsty las z bliska: 13,6 ms).
      - [ ] 1.7d **Rasteryzator programowy** – drobne trójkąty compute'em (atomiki 64-bit
        `shaderBufferInt64Atomics`/`shaderImageInt64Atomics`; bez nich wszystko sprzętowo), podział wg rozmiaru
        klastra na ekranie; cienie z tej samej ścieżki (przed VSM – kaskady).

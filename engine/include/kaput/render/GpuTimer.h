@@ -20,6 +20,7 @@ enum class GpuPhase : std::uint8_t {
     GrassCull,   // wybor zdzbel trawy (compute)
     TreeCull,    // wybor drzew (compute, przebieg 1 Hi-Z)
     ClusterCull, // wybor klastrow wirtualnej geometrii (compute)
+    ClusterRaster, // bufor widocznosci klastrow + klasyfikacja kafli
     Shadows,     // kaskady cieni
     Opaque,      // scena nieprzezroczysta (teren i to, czego nie oznaczono osobno)
     Grass,       // trawa

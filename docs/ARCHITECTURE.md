@@ -121,6 +121,14 @@ Renderer::endFrame                    submit + present
   `vkCmdDrawIndirect` na listę, instancja = klaster, 128 × 3 wierzchołki (nadmiar zdegenerowany), bez bufora
   indeksów. Próg: `GraphicsSettings::clusterError` (px). Materiał na razie: drzewa (`tree.glsl`) albo matowy;
   podgląd klastrów / poziomów (`setDebugView`). Pomiary: `PERFORMANCE.md`.
+- **Bufor widoczności klastrów** (1.7c, `ClusterRenderer::rasterize` po `prepare`, `GpuPhase::ClusterRaster`):
+  bufor `uint64` na piksel obrazu sceny (`cluster_vis.frag`: przebieg bez załączników, `atomicMax(głębia << 32 |
+  ((wpis listy + 1) << 7 | trójkąt))`, alpha test liści), `cluster_classify.comp` – kafle 16 × 16 z pikselem klastra
+  → polecenie pośrednie; w przebiegu głównym `cluster_resolve` rysuje te kafle: piksel → trójkąt, barycentryczne
+  z promienia kamery (`invViewProj` z jitterem – jak rasteryzacja), materiał (`common/cluster_shade.glsl`, wspólny
+  z rysowaniem bezpośrednim), `gl_FragDepth` z bufora. Wymaga `vk::Context::int64Atomics()`
+  (`shaderBufferInt64Atomics`); `GraphicsSettings::visibilityBuffer`. Cienie i drugi przebieg Hi-Z – rysowanie
+  bezpośrednie.
 - **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGenerator`, `world/Vegetation`, shadery `tree*.vert/frag`,
   `tree_cull.comp`, wspólny kod `shaders/common/tree.glsl`):
   - **siatki** (`geometry::generateTree(kind, lod)`, CPU, testowane): 9 rodzajów = 3 gatunki (liściaste, iglaste,

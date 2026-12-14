@@ -100,3 +100,28 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterStat
     uvec4 counters2;               // x instancje w kadrze/cieniach, y klastry w cieniach
     uvec2 items[];                 // [0,Q) [Q,2Q) kolejki; potem kadr (D), cienie (4 x S), przebieg 2 (D), zasloniete (O)
 };
+
+uint clusterHash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+
+// Dane materialu wierzcholka/piksela: x gatunek, y odcien, z ziarno lisci, w kolor podgladu (hash klastra albo
+// poziomu hierarchii; mode = tryb podgladu).
+vec4 clusterInfo(ClusterInstance inst, uint clusterIndex, MeshCluster cl, vec4 extra, float mode, ClusterGroups groups) {
+    uint key = mode > 1.5 ? uint(groups.groups[cl.group].depth) * 0x9E3779B9u : clusterIndex;
+    return vec4(inst.params.x, inst.params.y, extra.z * 7.0 + inst.params.z, float(clusterHash(key) & 0xFFFFu));
+}
+
+// Bufor widocznosci (1.7c): piksel = 64 bity, hi = glebia reverse-Z (bity float), lo = ((wpis listy kadru + 1) << 7)
+// | trojkat; 0 = pusty. Zapis atomicMax (cluster_vis.frag; potem tez raster programowy), odczyt jako uvec2 (lo, hi).
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer ClusterVisRead { uvec2 px[]; };
+const uint kClusterVisTriangleBits = 7u;
+uint clusterVisId(uint item, uint tri) { return ((item + 1u) << kClusterVisTriangleBits) | tri; }
+
+// Kafle 16 x 16 z klastrami (cluster_classify.comp -> cluster_resolve): polecenie rysowania + lista kafli.
+const uint kClusterTileSize = 16u;
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterTiles {
+    uvec4 command; // VkDrawIndirectCommand {6, liczba kafli, 0, 0}
+    uint tiles[];  // x | y << 16
+};

@@ -123,6 +123,10 @@ kaput_compile_shaders(kaput
     shaders/cluster.vert
     shaders/cluster.frag
     shaders/cluster_shadow.frag
+    shaders/cluster_vis.frag
+    shaders/cluster_classify.comp
+    shaders/cluster_resolve.vert
+    shaders/cluster_resolve.frag
     shaders/tree.vert
     shaders/tree.frag
     shaders/tree_shadow.vert

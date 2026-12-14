@@ -198,6 +198,7 @@ void Context::pickPhysicalDevice() {
             m_depthClampSupported = f2.features.depthClamp == VK_TRUE;
             m_multiDrawIndirect = f2.features.multiDrawIndirect == VK_TRUE && f2.features.drawIndirectFirstInstance == VK_TRUE;
             m_msaaCounts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
+            m_int64Atomics = f2.features.shaderInt64 == VK_TRUE && f12.shaderBufferInt64Atomics == VK_TRUE;
         }
     }
 
@@ -226,6 +227,7 @@ void Context::createDevice() {
     VkPhysicalDeviceVulkan12Features f12{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = &f13,
+        .shaderBufferInt64Atomics = m_int64Atomics ? VK_TRUE : VK_FALSE,
         .bufferDeviceAddress = VK_TRUE,
     };
     VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
@@ -234,6 +236,7 @@ void Context::createDevice() {
     features.features.depthClamp = m_depthClampSupported ? VK_TRUE : VK_FALSE;
     features.features.multiDrawIndirect = m_multiDrawIndirect ? VK_TRUE : VK_FALSE;
     features.features.drawIndirectFirstInstance = m_multiDrawIndirect ? VK_TRUE : VK_FALSE;
+    features.features.shaderInt64 = m_int64Atomics ? VK_TRUE : VK_FALSE;
 
     const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     const VkDeviceCreateInfo createInfo{

@@ -36,6 +36,8 @@ struct GraphicsSettings {
     bool occlusionCulling = true;       // odrzucanie zaslonietych (piramida Hi-Z, dwa przebiegi): drzewa za
                                         // wzgorzami i innymi obiektami nie sa rysowane
     float clusterError = 1.0f;          // wirtualna geometria: dopuszczalny blad uproszczenia (px); wiecej = mniej trojkatow
+    bool visibilityBuffer = true;       // wirtualna geometria: bufor widocznosci + cieniowanie raz na piksel (wymaga
+                                        // atomikow 64-bit; bez nich klastry rysowane bezposrednio)
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };

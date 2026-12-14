@@ -23,6 +23,7 @@ struct ClusterInstance {
 struct ClusterParams {
     float errorPixels = 1.0f;   // prog bledu ciecia hierarchii (px przy biezacej wysokosci obrazu)
     float shadowDistance = 0.0f; // zasieg cieni (m), 0 = bez cieni
+    bool visibilityBuffer = true; // 1.7c: bufor widocznosci + cieniowanie raz na piksel (wymaga atomikow 64-bit)
 };
 
 struct ClusterRenderStats {
@@ -34,12 +35,16 @@ struct ClusterRenderStats {
     std::size_t triangles = 0;        // ich trojkaty
     std::size_t shadowClusters = 0;   // klastry w cieniach
     std::size_t occluded = 0;         // klastry zasloniete (Hi-Z, po przebiegu 2)
+    std::size_t tiles = 0;            // kafle 16 x 16 cieniowane z bufora widocznosci
+    bool visibilityBuffer = false;    // bufor widocznosci aktywny w tej klatce
 };
 
 // Wirtualna geometria (ROADMAP 1.7b): zasoby klastrowe (geometry::ClusterMesh) w jednej puli na GPU, instancje
 // w buforze; cluster_cull.comp co klatke wybiera ciecie hierarchii LOD (blad < errorPixels), odrzuca klastry
 // (kadr, stozek normalnych, Hi-Z w dwoch przebiegach) i rysuje je sprzetowo jednym poleceniem posrednim
-// (cluster.vert: instancja = klaster, bez bufora indeksow). Dane CPU (siatki, instancje) zostaja - po utracie
+// (cluster.vert: instancja = klaster, bez bufora indeksow). 1.7c: zamiast rysowania z cieniowaniem - bufor
+// widocznosci (cluster_vis.frag: atomicMax glebia|trojkat), kafle z klastrami (cluster_classify.comp) i jedno
+// cieniowanie na piksel w przebiegu glownym (cluster_resolve: atrybuty odtworzone z trojkata). Dane CPU (siatki, instancje) zostaja - po utracie
 // urzadzenia pula powstaje od nowa.
 class ClusterRenderer {
 public:
@@ -61,6 +66,9 @@ public:
     // (Renderer::setOcclusionPass) i renderOccluded po beginTransparentPass.
     void prepare(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const world::WorldPos& camera, float proj,
                  float znear, float screenHeight, const ClusterParams& params, bool occlusion);
+    // Po prepare, poza przebiegami: bufor widocznosci (rozmiar = obraz sceny) + klasyfikacja kafli; bez niego
+    // (wylaczony / brak atomikow 64-bit) render rysuje klastry bezposrednio.
+    void rasterize(VkCommandBuffer cmd);
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade);
     void render(VkCommandBuffer cmd);
     void cullOccluded(VkCommandBuffer cmd);
@@ -86,7 +94,8 @@ private:
     void rebuildPool();
     void createPipelines();
     void destroyPipelines();
-    void draw(VkCommandBuffer cmd, std::uint32_t list, float cascade);
+    void draw(VkCommandBuffer cmd, std::uint32_t list, float cascade, VkPipeline pipeline);
+    void resolve(VkCommandBuffer cmd);
     void copyStats(VkCommandBuffer cmd);
     std::uint32_t itemBase(std::uint32_t list) const;
 
@@ -98,19 +107,25 @@ private:
     std::uint64_t m_poolFrame = 0; // klatka wyslania puli (gotowa od nastepnej)
     std::uint32_t m_stages = 0;
     GpuBuffer m_vertices, m_indices, m_triangles, m_clusters, m_groups, m_nodes, m_assets, m_state;
+    GpuBuffer m_vis, m_tiles; // bufor widocznosci (8 B / piksel), kafle (polecenie + lista)
+    VkExtent2D m_visExtent{};
     std::array<GpuBuffer, Renderer::kFramesInFlight> m_instanceBuffers{};
     std::array<void*, Renderer::kFramesInFlight> m_instanceMapped{};
     std::array<std::uint32_t, Renderer::kFramesInFlight> m_instanceCapacity{};
     std::array<GpuBuffer, Renderer::kFramesInFlight> m_readback{};
     std::array<void*, Renderer::kFramesInFlight> m_readbackMapped{};
     std::array<bool, Renderer::kFramesInFlight> m_readbackValid{};
+    std::array<bool, Renderer::kFramesInFlight> m_tilesReadback{};
 
     VkPipelineLayout m_layout = VK_NULL_HANDLE, m_cullLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_classifyLayout = VK_NULL_HANDLE, m_resolveLayout = VK_NULL_HANDLE;
     VkPipeline m_cull = VK_NULL_HANDLE, m_pipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE;
+    VkPipeline m_visPipeline = VK_NULL_HANDLE, m_classify = VK_NULL_HANDLE, m_resolvePipeline = VK_NULL_HANDLE;
 
     std::array<std::uint32_t, 28> m_cullPush{}; // CullPush z prepare (przebieg 2)
     VkDeviceAddress m_frameInstances = 0;
     bool m_ready = false, m_occlusion = false, m_shadows = false;
+    bool m_wantVisibility = false, m_visibility = false; // prepare: zadany; rasterize: aktywny w tej klatce
     int m_debugView = 0;
     ClusterRenderStats m_stats, m_lastStats;
 };

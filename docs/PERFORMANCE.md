@@ -89,3 +89,28 @@ Wnioski:
   trójkątów i kart z alfą oraz **cienie** (~3–3,7 ms – każda kaskada dostaje klastry z cięciem kamery, a dalekie
   kaskady widzą dużo drzew). Następne kroki: visibility buffer i raster programowy (1.7c/d), osobny grubszy próg
   dla cieni / VSM (1.12), prawdziwe liście zamiast kart (1.9), woksele dla daleka (1.10).
+
+## 1.7c – bufor widoczności klastrów
+
+Te same ujęcia co w 1.7b, ta sama wersja programu, `--cluster-vis 1` (bufor widoczności) i `--cluster-vis 0`
+(rysowanie bezpośrednie z 1.7b). Klastry = rasteryzacja do bufora + klasyfikacja kafli + cieniowanie kafli; „Wybór”
+nie obejmuje już aktualizacji IBL (liczona w „Przygotowaniu”). 1600 × 900, Epicka.
+
+| Ujęcie | FPS | GPU ms | Cienie | Wybór | Widoczność (raster + kafle) | Cieniowanie | Klastry razem | Bezpośrednio (1.7b) | Klastrów | Trójkątów tys. |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 20 tys. drzew, las z bliska | 88 (84) | 11.33 (11.92) | 3.26 | 0.05 | 0.34 | 0.06 | **0.40** | 0.95 | 6389 | 453 |
+| 20 tys. drzew, z góry | 80 (75) | 12.43 (13.37) | 2.66 | 0.05 | 0.66 | 0.12 | **0.78** | 1.81 | 14776 | 910 |
+| 100 tys. drzew, z góry | 71 (64) | 14.14 (15.59) | 3.62 | 0.10 | 1.53 | 0.15 | **1.68** | 3.04 | 37424 | 2057 |
+| 100 tys. drzew, horyzont | 74 (70) | 13.45 (14.18) | 2.96 | 0.09 | 1.33 | 0.11 | **1.44** | 1.70 | 30971 | 1595 |
+| 3 tys. drzew w promieniu 150 m, gęsty las | 49 (47) | 20.24 (21.41) | 13.58 | 0.04 | 1.14 | 0.27 | **1.41** | 2.61 | 4425 | 442 |
+
+W nawiasach: to samo ujęcie z rysowaniem bezpośrednim.
+
+Wnioski:
+
+- **Rysowanie klastrów 1,2–2,4× szybciej**, najwięcej tam, gdzie liście nakładają się wielokrotnie: cieniowanie
+  kosztuje 0,06–0,27 ms (raz na piksel), resztę zajmuje rasteryzacja do bufora (atomiki, alpha test liści).
+- Rasteryzacja (0,3–1,5 ms) rośnie z liczbą trójkątów – to wejście dla rastra programowego drobnych trójkątów (1.7d).
+- **Cienie są teraz największym kosztem klastrów**: 2,7–3,6 ms, a w gęstym lesie z bliska 13,6 ms (kaskady dostają
+  klastry z cięciem kamery i bez odrzucania zasłoniętych). Kolejny krok: osobny, grubszy próg i odrzucanie dla
+  cieni, potem VSM (1.12).

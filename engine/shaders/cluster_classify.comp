@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#include "common/cluster.glsl"
+
+// Klasyfikacja bufora widocznosci: kafle 16 x 16 z co najmniej jednym pikselem klastra -> lista do cieniowania
+// (cluster_resolve: jedno cieniowanie na piksel zamiast na kazde nalozenie trojkatow).
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(push_constant) uniform Push {
+    uvec2 vis;
+    uvec2 tiles;
+    uvec2 size;
+} pc;
+
+shared uint anyCluster;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) anyCluster = 0u;
+    barrier();
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x < pc.size.x && p.y < pc.size.y && ClusterVisRead(pc.vis).px[p.y * pc.size.x + p.x].x != 0u)
+        anyCluster = 1u;
+    barrier();
+    if (gl_LocalInvocationIndex == 0u && anyCluster != 0u) {
+        ClusterTiles t = ClusterTiles(pc.tiles);
+        uint slot = atomicAdd(t.command.y, 1u);
+        t.tiles[slot] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 16);
+    }
+}

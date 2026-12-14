@@ -1581,6 +1581,7 @@ void surfaceEffects() {
     CHECK(GraphicsSettings{}.occlusionCulling);
     CHECK(graphicsPreset(GraphicsQuality::Low).clusterError > graphicsPreset(GraphicsQuality::Epic).clusterError);
     CHECK(graphicsPreset(GraphicsQuality::Epic).clusterError <= 1.0f);
+    CHECK(graphicsPreset(GraphicsQuality::Low).visibilityBuffer && graphicsPreset(GraphicsQuality::Epic).visibilityBuffer);
     for (GraphicsQuality q : {GraphicsQuality::Low, GraphicsQuality::Medium, GraphicsQuality::High, GraphicsQuality::Epic})
         CHECK(graphicsPreset(q).occlusionCulling);
     GraphicsSettings hugeCull;

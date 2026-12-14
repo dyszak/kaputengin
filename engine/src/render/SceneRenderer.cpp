@@ -209,10 +209,13 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     // Wirtualna geometria: ciecie hierarchii klastrow i odrzucanie na GPU (dwa przebiegi Hi-Z, jak drzewa).
     m_renderer.gpuPhase(GpuPhase::ClusterCull);
     const ClusterParams clusterParams{.errorPixels = m_renderer.graphics().clusterError,
-                                      .shadowDistance = shadows ? shadowDistance : 0.0f};
+                                      .shadowDistance = shadows ? shadowDistance : 0.0f,
+                                      .visibilityBuffer = m_renderer.graphics().visibilityBuffer};
     m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, camera.projection(aspect)[1][1],
                                std::max(camera.nearPlane, 0.01f), static_cast<float>(sceneExtent.height), clusterParams,
                                sceneCopy && m_renderer.hizHistoryValid());
+    m_renderer.gpuPhase(GpuPhase::ClusterRaster);
+    m_clusterRenderer->rasterize(cmd);
     if (m_treeRenderer->occlusionActive() || m_clusterRenderer->occlusionActive())
         m_renderer.setOcclusionPass([this](VkCommandBuffer occlusionCmd) {
             m_treeRenderer->cullOccluded(occlusionCmd);
