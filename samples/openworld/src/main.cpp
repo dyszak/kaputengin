@@ -24,6 +24,7 @@
 //            --cluster-debug 0|1|2  (podglad klastrow: material / kolor klastra / poziom hierarchii)
 //            --cluster-error <px>  (prog bledu ciecia hierarchii klastrow)
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
+//            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
 //            --bench <s> [--bench-out plik] [--label tekst]  (pomiar wydajnosci: stala kamera bez wejscia,
 //                bez VSync; czeka na wczytanie terenu, 3 s rozgrzewki, potem <s> sekund pomiaru; wynik do logu
 //                i jako wiersz tabeli Markdown dopisany do pliku; potem wyjscie - docs/PERFORMANCE.md)
@@ -159,10 +160,10 @@ public:
                         s.trees.chunks, s.trees.trees / 1000, s.trees.cells, s.trees.present / 1000, s.trees.visible / 1000,
                         s.trees.occluded / 1000);
         if (s.clusters.instances > 0)
-            ImGui::Text("Klastry: %zu/%zu instancji, %zu klastrow, %zu tys. trojkatow, cienie %zu, zasloniete %zu, "
+            ImGui::Text("Klastry: %zu/%zu instancji, %zu klastrow, %zu tys. trojkatow, cienie %zu (%zu tys. tr.), zasloniete %zu, "
                         "wezly %zu, %s",
                         s.clusters.visibleInstances, s.clusters.instances, s.clusters.clusters, s.clusters.triangles / 1000,
-                        s.clusters.shadowClusters, s.clusters.occluded, s.clusters.nodes,
+                        s.clusters.shadowClusters, s.clusters.shadowTriangles / 1000, s.clusters.occluded, s.clusters.nodes,
                         s.clusters.visibilityBuffer ? "bufor widocznosci" : "rysowanie bezposrednie");
         if (s.clusters.visibilityBuffer) ImGui::Text("  kafle cieniowane: %zu", s.clusters.tiles);
         const GpuTimings& gpu = engine.renderer().gpuTimings();
@@ -298,12 +299,13 @@ private:
         const glm::ivec2 ext = engine.window().framebufferSize();
         char line[1024];
         std::snprintf(line, sizeof line,
-                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f |",
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu |",
                       m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
                       avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows), gpu(GpuPhase::Trees),
                       gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
                       s.trees.trees / 1000, s.trees.present / 1000, s.trees.visible / 1000, gpu(GpuPhase::ClusterCull),
-                      gpu(GpuPhase::Clusters), s.clusters.clusters, s.clusters.triangles / 1000, gpu(GpuPhase::ClusterRaster));
+                      gpu(GpuPhase::Clusters), s.clusters.clusters, s.clusters.triangles / 1000, gpu(GpuPhase::ClusterRaster),
+                      s.clusters.shadowTriangles / 1000);
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
         for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
             log::info("  {:<24} {:.2f} ms", gpuPhaseName(static_cast<GpuPhase>(i)), m_gpuSum.ms[i] / n);
@@ -371,6 +373,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--occlusion")) config.graphics.occlusionCulling = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--bench")) config.window.vsync = false; // pomiar bez limitu klatek
             else if (!std::strcmp(argv[i], "--cluster-error")) config.graphics.clusterError = static_cast<float>(std::atof(argv[i + 1]));
+            else if (!std::strcmp(argv[i], "--cluster-shadow-error")) config.graphics.clusterShadowError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--cluster-vis")) config.graphics.visibilityBuffer = std::atoi(argv[i + 1]) != 0;
         Engine engine(config);
         OpenWorldSample app;

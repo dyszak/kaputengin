@@ -224,6 +224,18 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria (klastry): największy dopuszczalny błąd uproszczenia na ekranie.\n"
                                   "Większy = mniej trójkątów z daleka, szybciej.");
+            if (ImGui::BeginMenu("Szczegółowość geometrii w cieniach")) {
+                const std::pair<float, const char*> levels[] = {
+                    {1.0f, "Najwyższa (1 teksel)"}, {1.5f, "Wysoka (1,5 teksela)"}, {2.0f, "Średnia (2 teksele)"},
+                    {3.0f, "Niska (3 teksele)"}, {4.0f, "Najniższa (4 teksele)"}};
+                for (const auto& [texels, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.clusterShadowError == texels)) custom.clusterShadowError = texels;
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Wirtualna geometria w mapach cieni: dopuszczalny błąd uproszczenia w tekselach danej\n"
+                                  "kaskady (dalsze kaskady mają większe teksele – prostsze siatki). Nigdy dokładniej niż\n"
+                                  "w obrazie.");
             ImGui::MenuItem("Bufor widoczności", nullptr, &custom.visibilityBuffer);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria: najpierw zapis, który trójkąt jest widoczny w pikselu, potem\n"

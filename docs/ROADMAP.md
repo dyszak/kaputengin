@@ -135,6 +135,13 @@
        i tekstury (1.8; dziś jeden materiał proceduralny), wektory ruchu – klastry są statyczne (TAA z głębi),
        klastry odsłonięte w przebiegu 2 Hi-Z rysowane bezpośrednio (mało). Następne wąskie gardło: **cienie**
        (gęsty las z bliska: 13,6 ms).
+     - [x] 1.7c2 **Cienie klastrów** – osobne cięcie hierarchii dla każdej kaskady (błąd w tekselach mapy cieni
+       kaskady, `GraphicsSettings::clusterShadowError`; nigdy drobniej niż kamera, cięcie bez dziur), tańszy alpha
+       test liści (hasz całkowity zamiast `sin`, `treeLeafCovered` kończy na pierwszej elipsie – także stare
+       drzewa), w kaskadzie najpierw klastry od strony słońca (wczesny test głębi odrzuca zasłonięte karty).
+       Cienie −14…−24% (100 tys. drzew z góry: 3,62 → 2,93 ms; gęsty las 13,6 → 10,4 ms). Pomiar pokazał, że
+       reszta to **wypełnianie** bliskich kaskad 4096² kartami liści (kaskada 0: 4,4 ms, 1: 3,3 ms, 2: 1,6 ms,
+       3: 0,5 ms), nie liczba trójkątów – rozwiąże to dopiero cache stron cieni dla statycznej geometrii (VSM, 1.12).
      - [ ] 1.7d **Rasteryzator programowy** – drobne trójkąty compute'em (atomiki 64-bit
        `shaderBufferInt64Atomics`/`shaderImageInt64Atomics`; bez nich wszystko sprzętowo), podział wg rozmiaru
        klastra na ekranie; cienie z tej samej ścieżki (przed VSM – kaskady).

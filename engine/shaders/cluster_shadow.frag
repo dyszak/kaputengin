@@ -14,7 +14,6 @@ layout(location = 3) in vec4 vExtra;
 layout(location = 4) flat in vec4 vInfo;
 
 void main() {
-    float leaf;
     float surface = vExtra.w < 0.0 ? -1.0 : floor(vExtra.w + 0.001);
-    if (surface >= 1.0 && treeLeafMask(vUv, surface, vInfo.z, leaf) < 0.0) discard;
+    if (surface >= 1.0 && !treeLeafCovered(vUv, surface, vInfo.z)) discard;
 }

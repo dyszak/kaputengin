@@ -67,13 +67,14 @@ static_assert(sizeof(ResolvePush) == 96 && offsetof(ResolvePush, params) == 80);
 constexpr std::uint32_t kTileSize = 16; // common/cluster.glsl: kClusterTileSize
 
 struct StateHeader { // common/cluster.glsl: ClusterState (bez list)
-    glm::uvec4 commands[6];
+    glm::uvec4 commands[10];
     glm::uvec4 queues[ClusterRenderer::kStages];
     glm::uvec4 occluded;
     glm::uvec4 counters;
     glm::uvec4 counters2;
 };
-static_assert(sizeof(StateHeader) == 528);
+static_assert(sizeof(StateHeader) == 592);
+constexpr std::uint32_t kShadowBackCommand = 6; // common/cluster.glsl: kClusterShadowBackCommand
 constexpr VkDeviceSize kQueuesOffset = offsetof(StateHeader, queues);
 constexpr VkDeviceSize kOccludedOffset = offsetof(StateHeader, occluded);
 
@@ -350,6 +351,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_lastStats.nodes = h.counters.w;
         m_lastStats.visibleInstances = h.counters2.x;
         m_lastStats.shadowClusters = h.counters2.y;
+        m_lastStats.shadowTriangles = h.counters2.z;
         m_readbackValid[fi] = false;
     }
     if (m_tilesReadback[fi]) {
@@ -365,6 +367,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_stats.clusters = m_lastStats.clusters;
     m_stats.triangles = m_lastStats.triangles;
     m_stats.shadowClusters = m_lastStats.shadowClusters;
+    m_stats.shadowTriangles = m_lastStats.shadowTriangles;
     m_stats.occluded = m_lastStats.occluded;
     m_stats.tiles = m_lastStats.tiles;
     m_visibility = false;
@@ -406,6 +409,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
                   0, VK_PIPELINE_STAGE_2_COPY_BIT, 0);
     StateHeader header{};
     for (glm::uvec4& c : header.commands) c = glm::uvec4(kVerticesPerCluster, 0u, 0u, 0u);
+    for (std::uint32_t k = 0; k < 4; ++k) header.commands[kShadowBackCommand + k].w = kShadowCapacity / 2; // 2. polowa
     for (glm::uvec4& q : header.queues) q = glm::uvec4(0u, 1u, 1u, 0u);
     header.occluded = glm::uvec4(0u, 1u, 1u, 0u);
     vkCmdUpdateBuffer(cmd, m_state.buffer, 0, sizeof(header), &header);
@@ -417,7 +421,10 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     push.camera = glm::vec4(glm::vec3(camera - floatingOrigin), std::max(params.errorPixels, 0.05f) / std::max(screenHeight, 1.0f));
     push.view = glm::vec4(proj, znear, static_cast<float>(count), params.shadowDistance);
     push.cfg = glm::uvec4(0u, 0u, occlusion ? 1u : 0u, kQueueCapacity);
-    push.caps = glm::uvec4(kDrawCapacity, kShadowCapacity, kOccludedCapacity, 0u);
+    float shadowError = std::max(params.shadowError, 0.0f);
+    std::uint32_t shadowErrorBits = 0;
+    std::memcpy(&shadowErrorBits, &shadowError, sizeof(shadowErrorBits));
+    push.caps = glm::uvec4(kDrawCapacity, kShadowCapacity, kOccludedCapacity, shadowErrorBits);
     splitAddress(m_frameInstances, push.instances);
     splitAddress(m_renderer.bufferAddress(m_assets), push.assets);
     splitAddress(m_renderer.bufferAddress(m_nodes), push.nodes);
@@ -504,6 +511,9 @@ void ClusterRenderer::draw(VkCommandBuffer cmd, std::uint32_t list, float cascad
 void ClusterRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade) {
     if (!m_ready || !m_shadows || !m_shadowPipeline || cascade >= 4) return;
     draw(cmd, 1 + cascade, static_cast<float>(cascade), m_shadowPipeline);
+    // Strona cienia po stronie slonca (ta sama lista, firstInstance = polowa pojemnosci).
+    vkCmdDrawIndirect(cmd, m_state.buffer, sizeof(glm::uvec4) * (kShadowBackCommand + cascade), 1,
+                      sizeof(VkDrawIndirectCommand));
 }
 
 void ClusterRenderer::rasterize(VkCommandBuffer cmd) {

@@ -12,6 +12,5 @@ layout(location = 0) in vec2 vUv;
 layout(location = 1) flat in vec2 vLeaf;
 
 void main() {
-    float leaf;
-    if (vLeaf.x >= 1.0 && treeLeafMask(vUv, vLeaf.x, vLeaf.y, leaf) < 0.0) discard;
+    if (vLeaf.x >= 1.0 && !treeLeafCovered(vUv, vLeaf.x, vLeaf.y)) discard;
 }

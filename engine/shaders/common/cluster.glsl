@@ -89,15 +89,17 @@ uint clusterTriangleByte(ClusterTriangles t, uint offset) { return (t.bytes[offs
 // Wpis listy rysowania: x = instancja, y = klaster.
 const uint kClusterInstanceMask = 0x0FFFFFFFu;
 const uint kClusterListMain = 0u, kClusterListShadow = 1u, kClusterListSecond = 5u, kClusterListOccluded = 6u;
+const uint kClusterShadowBackCommand = 6u; // polecenie drugiej polowy listy kaskady k: 6 + k
 
 // Stan wyboru (ClusterRenderer): polecenia rysowania, naglowki kolejek (dispatch posredni), listy.
 const uint kClusterStages = 24u;
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterState {
-    uvec4 commands[6];             // VkDrawIndirectCommand: 0 kadr, 1-4 kaskady cieni, 5 kadr po przebiegu 2 Hi-Z
+    uvec4 commands[10];            // VkDrawIndirectCommand: 0 kadr, 1-4 kaskady cieni (strona slonca), 5 kadr po
+                                   // przebiegu 2 Hi-Z, 6-9 kaskady cieni (strona cienia: druga polowa listy kaskady)
     uvec4 queues[kClusterStages];  // {grupy X, 1, 1, liczba}: wezly BVH etapu
     uvec4 occluded;                // {grupy X, 1, 1, liczba}: klastry zasloniete w przebiegu 1
     uvec4 counters;                // x klastry rysowane, y trojkaty, z zasloniete po przebiegu 2, w odwiedzone wezly
-    uvec4 counters2;               // x instancje w kadrze/cieniach, y klastry w cieniach
+    uvec4 counters2;               // x instancje w kadrze/cieniach, y klastry w cieniach, z trojkaty w kaskadach
     uvec2 items[];                 // [0,Q) [Q,2Q) kolejki; potem kadr (D), cienie (4 x S), przebieg 2 (D), zasloniete (O)
 };
 

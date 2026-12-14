@@ -114,3 +114,27 @@ Wnioski:
 - **Cienie są teraz największym kosztem klastrów**: 2,7–3,6 ms, a w gęstym lesie z bliska 13,6 ms (kaskady dostają
   klastry z cięciem kamery i bez odrzucania zasłoniętych). Kolejny krok: osobny, grubszy próg i odrzucanie dla
   cieni, potem VSM (1.12).
+
+## 1.7c2 – cienie klastrów
+
+Te same ujęcia, 1600 × 900, Epicka (mapy 4096², 4 kaskady), bufor widoczności włączony. „Cienie” obejmują też teren
+i trawę (bez klastrów w gęstym lesie: 0,97 ms). Próg cieni 1,5 teksela (Epicka).
+
+| Ujęcie | FPS | GPU ms | Cienie (1.7c → teraz) | Trójkąty w cieniach tys. |
+|---|---|---|---|---|
+| 20 tys. drzew, las z bliska | 92 | 10.87 | 3.26 → **2.81** | 1753 |
+| 20 tys. drzew, z góry | 84 | 11.81 | 2.66 → **2.20** | 1365 |
+| 100 tys. drzew, z góry | 74 | 13.58 | 3.62 → **2.93** | 1675 |
+| 100 tys. drzew, horyzont | 75 | 13.29 | 2.96 → **2.40** | 978 |
+| gęsty las z bliska (3 tys. drzew / 150 m) | 59 | 16.80 | 13.58 → **10.36** | 4642 |
+| to samo, Wysoka (mapy 2048²) | 124 | 8.01 | **3.43** | 2753 |
+
+Skąd koszt cieni w gęstym lesie (eksperymenty na tym ujęciu):
+
+- Próg cieni 0,25 → 4 teksele: trójkąty 5,9 → 2,8 mln, czas tylko 13,6 → 12,9 ms – **geometria nie jest wąskim
+  gardłem** (próg zostaje, bo nic nie kosztuje, a zmniejsza pracę w dalekich kaskadach).
+- Bez alpha testu liści: 6,9 ms – sama maska kosztowała ~6,4 ms; po zmianie na hasz całkowity i wczesne wyjście
+  ~4 ms mniej (13,4 → 11,0 ms). Kolejność od strony słońca: kolejne −0,7 ms.
+- Koszt kaskad (dodany przez klastry): 0 – 4,4 ms, 1 – 3,3 ms, 2 – 1,6 ms, 3 – 0,5 ms. Bliskie kaskady 4096²
+  pokryte dziesiątkami warstw kart liści – to **wypełnianie**. Rzadsze odświeżanie dalekich kaskad dałoby mało;
+  prawdziwe rozwiązanie to cache stron cieni statycznej geometrii (VSM, 1.12) – las nie zmienia się między klatkami.

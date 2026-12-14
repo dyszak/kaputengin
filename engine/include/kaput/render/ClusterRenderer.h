@@ -23,6 +23,7 @@ struct ClusterInstance {
 struct ClusterParams {
     float errorPixels = 1.0f;   // prog bledu ciecia hierarchii (px przy biezacej wysokosci obrazu)
     float shadowDistance = 0.0f; // zasieg cieni (m), 0 = bez cieni
+    float shadowError = 1.0f;    // prog bledu ciecia cieni (teksele mapy cieni kaskady; nigdy drobniej niz kamera)
     bool visibilityBuffer = true; // 1.7c: bufor widocznosci + cieniowanie raz na piksel (wymaga atomikow 64-bit)
 };
 
@@ -34,6 +35,7 @@ struct ClusterRenderStats {
     std::size_t clusters = 0;         // klastry rysowane w kadrze (oba przebiegi)
     std::size_t triangles = 0;        // ich trojkaty
     std::size_t shadowClusters = 0;   // klastry w cieniach
+    std::size_t shadowTriangles = 0;  // trojkaty we wszystkich kaskadach
     std::size_t occluded = 0;         // klastry zasloniete (Hi-Z, po przebiegu 2)
     std::size_t tiles = 0;            // kafle 16 x 16 cieniowane z bufora widocznosci
     bool visibilityBuffer = false;    // bufor widocznosci aktywny w tej klatce

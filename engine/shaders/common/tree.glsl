@@ -64,20 +64,34 @@ bool treeFadeDiscard(float fade, vec2 fragCoord) {
     return fade > 0.0 ? n < fade : (fade < 0.0 && n >= -fade);
 }
 
+// Liscie na karcie: 7 elips; srodek z haszu calkowitego (bez sin - tanio w cieniach i buforze widocznosci),
+// obrot a = seed * 6 + i * 2.4 przez obracanie o staly kat (jeden cos/sin na karte).
+const int kTreeLeaves = 7;
+uint treeLeafHash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+float treeLeafEllipse(vec2 uv, uint h, vec2 rot) {
+    vec2 c = vec2(float(h & 0xFFFFu), float(h >> 16)) * (0.66 / 65535.0) + 0.17;
+    vec2 d = uv - c;
+    d = vec2(rot.x * d.x - rot.y * d.y, rot.y * d.x + rot.x * d.y) / vec2(0.12, 0.21);
+    return 1.0 - dot(d, d);
+}
+const vec2 kTreeLeafStep = vec2(-0.7373937, 0.6754632); // cos(2.4), sin(2.4)
+vec2 treeLeafRotate(vec2 r) { return vec2(r.x * kTreeLeafStep.x - r.y * kTreeLeafStep.y, r.y * kTreeLeafStep.x + r.x * kTreeLeafStep.y); }
+
 // Ksztalt na karcie (uv 0..1): liscie - kilka elips wokol losowych punktow; igly - galazka z igielkami po obu
 // stronach. Zwraca > 0 wewnatrz; leaf = numer liscia (odcien).
 float treeLeafMask(vec2 uv, float surface, float seed, out float leaf) {
     leaf = 0.0;
     if (surface < 1.5) {
         float m = -1.0;
-        for (int i = 0; i < 7; ++i) {
-            float fi = float(i);
-            vec2 c = vec2(fract(sin(seed * 13.1 + fi * 7.31) * 43758.5), fract(sin(seed * 7.7 + fi * 3.93) * 12345.6)) * 0.66 + 0.17;
-            float a = seed * 6.0 + fi * 2.4;
-            vec2 d = uv - c;
-            d = vec2(cos(a) * d.x - sin(a) * d.y, sin(a) * d.x + cos(a) * d.y) / vec2(0.12, 0.21);
-            float e = 1.0 - dot(d, d);
-            if (e > m) { m = e; leaf = fi; }
+        uint h0 = treeLeafHash(floatBitsToUint(seed));
+        vec2 rot = vec2(cos(seed * 6.0), sin(seed * 6.0));
+        for (int i = 0; i < kTreeLeaves; ++i) {
+            float e = treeLeafEllipse(uv, treeLeafHash(h0 + uint(i) * 0x9E3779B9u), rot);
+            if (e > m) { m = e; leaf = float(i); }
+            rot = treeLeafRotate(rot);
         }
         return m;
     }
@@ -96,6 +110,22 @@ float treeLeafMask(vec2 uv, float surface, float seed, out float leaf) {
         if (m > best) { best = m; leaf = id; }
     }
     return max(stem, best);
+}
+
+// Sam alpha test (cienie, bufor widocznosci, wektory ruchu): to samo co treeLeafMask(...) >= 0, ale liscie
+// koncza na pierwszej trafionej elipsie.
+bool treeLeafCovered(vec2 uv, float surface, float seed) {
+    if (surface < 1.5) {
+        uint h0 = treeLeafHash(floatBitsToUint(seed));
+        vec2 rot = vec2(cos(seed * 6.0), sin(seed * 6.0));
+        for (int i = 0; i < kTreeLeaves; ++i) {
+            if (treeLeafEllipse(uv, treeLeafHash(h0 + uint(i) * 0x9E3779B9u), rot) >= 0.0) return true;
+            rot = treeLeafRotate(rot);
+        }
+        return false;
+    }
+    float leaf;
+    return treeLeafMask(uv, surface, seed, leaf) >= 0.0;
 }
 
 // Kolor (gamma) powierzchni drzewa: kora albo liscie/igly gatunku, z odcieniem drzewa (tint) i liscia.

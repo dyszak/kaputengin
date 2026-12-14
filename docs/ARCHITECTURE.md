@@ -129,6 +129,12 @@ Renderer::endFrame                    submit + present
   z rysowaniem bezpośrednim), `gl_FragDepth` z bufora. Wymaga `vk::Context::int64Atomics()`
   (`shaderBufferInt64Atomics`); `GraphicsSettings::visibilityBuffer`. Cienie i drugi przebieg Hi-Z – rysowanie
   bezpośrednie.
+- **Cienie klastrów**: każda kaskada ma własne cięcie hierarchii (`cluster_cull.comp: shadowAccept` – błąd
+  akceptowany, gdy wystarcza kamerze albo jest mniejszy niż `GraphicsSettings::clusterShadowError` tekseli tej
+  kaskady; oba testy monotoniczne w DAG, więc cięcie jest poprawne i nigdy drobniejsze niż w obrazie). Lista kaskady
+  ma dwie połowy: najpierw klastry od strony słońca (względem środka zasobu), potem reszta – drugie polecenie
+  pośrednie z `firstInstance` = połowa pojemności. Alpha test kart liści w cieniach i buforze widoczności:
+  `treeLeafCovered` (`common/tree.glsl`).
 - **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGenerator`, `world/Vegetation`, shadery `tree*.vert/frag`,
   `tree_cull.comp`, wspólny kod `shaders/common/tree.glsl`):
   - **siatki** (`geometry::generateTree(kind, lod)`, CPU, testowane): 9 rodzajów = 3 gatunki (liściaste, iglaste,

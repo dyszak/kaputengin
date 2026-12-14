@@ -16,8 +16,7 @@ layout(location = 0) out vec2 outVelocity;
 
 void main() {
     if (treeFadeDiscard(vLeaf.z, gl_FragCoord.xy)) discard;
-    float leaf;
-    if (vLeaf.x >= 1.0 && treeLeafMask(vUv, vLeaf.x, vLeaf.y, leaf) < 0.0) discard;
+    if (vLeaf.x >= 1.0 && !treeLeafCovered(vUv, vLeaf.x, vLeaf.y)) discard;
     float scene = texelFetch(kaputSceneDepth, ivec2(gl_FragCoord.xy), 0).r;
     if (gl_FragCoord.z < scene * 0.997 - 1e-7) discard; // zasloniety (reverse-Z)
     if (vPrev.w <= 0.0) { outVelocity = vec2(9.0); return; }

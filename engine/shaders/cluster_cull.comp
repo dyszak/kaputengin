@@ -12,7 +12,7 @@
 //       poddrzewo pominiete (za szczegolowe); wezel wewnetrzny -> dzieci do kolejki s + 1; lisc (grupa) ->
 //       klastry grupy, ktorych wlasny blad <= prog (ciecie DAG jak geometry::selectClusters). Klaster: kadr,
 //       stozek normalnych, Hi-Z z piramida poprzedniej klatki (pc.cfg.z = 1, prevViewProj) -> lista kadru albo
-//       lista zaslonietych; kaskady cieni -> lista cieni (maska kaskad w wpisie).
+//       lista zaslonietych; kaskady cieni -> lista kaskady z wlasnym, grubszym cieciem (shadowAccept).
 //   2 - przebieg 2 (po zbudowaniu piramidy tej klatki): zasloniete z przebiegu 1 sprawdzane z biezaca piramida,
 //       odsloniete -> lista przebiegu 2.
 // Przejscie BVH w kolejnych dispatchach (jeden na poziom drzewa) zamiast trwalych watkow - bez zalozen
@@ -24,7 +24,7 @@ layout(push_constant) uniform Push {
     vec4 camera; // xyz: kamera (przestrzen renderowania), w: prog bledu (ulamek wysokosci ekranu)
     vec4 view;   // x: projection[1][1], y: znear, z: liczba instancji, w: zasieg cieni (0 = bez cieni)
     uvec4 cfg;   // x: etap, y: numer etapu wezlow, z: Hi-Z poprzedniej klatki (1), w: pojemnosc kolejki
-    uvec4 caps;  // x: lista kadru (i przebiegu 2), y: lista cieni, z: lista zaslonietych
+    uvec4 caps;  // x: lista kadru (i przebiegu 2), y: lista cieni, z: lista zaslonietych, w: prog cieni (teksele, bity float)
     uvec2 instances;
     uvec2 assets;
     uvec2 nodes;
@@ -66,21 +66,24 @@ uint itemBase(uint list) { // 0 kadr, 1-4 kaskady cieni, 5 przebieg 2, 6 zasloni
     return q2 + 2u * pc.caps.x + 4u * pc.caps.y;
 }
 
-// Dopisanie do listy rysowania (licznik = instanceCount polecenia).
-void appendDraw(uint list, uvec2 item, uint cap, uint triangles) {
+// Dopisanie do listy rysowania (licznik = instanceCount polecenia command, wpisy od base).
+void appendDrawAt(uint command, uint base, uint list, uvec2 item, uint cap, uint triangles) {
     ClusterState st = ClusterState(pc.state);
-    uint slot = atomicAdd(st.commands[list].y, 1u);
+    uint slot = atomicAdd(st.commands[command].y, 1u);
     if (slot >= cap) {
-        atomicAdd(st.commands[list].y, 0xFFFFFFFFu);
+        atomicAdd(st.commands[command].y, 0xFFFFFFFFu);
         return;
     }
-    st.items[itemBase(list) + slot] = item;
+    st.items[base + slot] = item;
     if (list == kClusterListMain || list == kClusterListSecond) {
         atomicAdd(st.counters.x, 1u);
         atomicAdd(st.counters.y, triangles);
-    } else if (triangles > 0u) {
-        atomicAdd(st.counters2.y, 1u); // klastry w cieniach (liczone raz, przy pierwszej kaskadzie)
+    } else {
+        atomicAdd(st.counters2.z, triangles); // trojkaty we wszystkich kaskadach
     }
+}
+void appendDraw(uint list, uvec2 item, uint cap, uint triangles) {
+    appendDrawAt(list, itemBase(list), list, item, cap, triangles);
 }
 
 void appendQueue(uint stage, uvec2 item) {
@@ -120,17 +123,39 @@ void instances() {
     for (uint l = 0u; l < asset.levelCount; ++l) appendQueue(0u, uvec2(i, asset.rootNode + l));
 }
 
-void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint clusterIndex) {
+// Ciecie cieni kaskady k: blad dopuszczalny, gdy wystarcza kamerze ALBO jest mniejszy niz prog w tekselach
+// mapy cieni tej kaskady (metry). Oba testy sa monotoniczne w DAG (blad rodzica >= blad dziecka, sfera
+// rodzica obejmuje dziecko), wiec ich suma tez - ciecie bez dziur i nakladania; nigdy drobniejsze niz kamery.
+bool shadowAccept(float error, vec4 sphere, float scale, float camErr, uint k) {
+    return camErr <= pc.camera.w || error * scale <= frame.cascadeTexel[k] * uintBitsToFloat(pc.caps.w);
+}
+
+// Klaster z grupy odwiedzonej przy przejsciu (bledy rodzicow powyzej progu kamery).
+void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint clusterIndex, vec3 camLocal,
+                 float znear) {
     MeshCluster cl = MeshClusters(pc.clusters).clusters[clusterIndex];
     vec3 c = clusterToWorld(inst, cl.bounds.xyz);
     float r = cl.bounds.w * inst.posScale.w;
+    float scale = inst.posScale.w;
+    float lodErr = cl.refined < 0 ? 0.0 : clusterProjectedError(cl.lodSphere, cl.lodError, camLocal, pc.view.x, znear);
+    float parentErr = clusterProjectedError(cl.parentSphere, cl.parentError, camLocal, pc.view.x, znear);
     uint shadow = cascadeMask(c, r);
-    uint first = 1u;
+    // Kolejnosc w cieniach: najpierw klastry od strony slonca (polowa zasobu blizej slonca), potem reszta -
+    // zaslaniane karty lisci odpadaja na wczesnym tescie glebi zamiast liczyc alpha test (wypelnianie map).
+    bool sunSide = dot(c - clusterToWorld(inst, asset.bounds.xyz), frame.sunDir.xyz) >= 0.0;
+    uint halfCap = pc.caps.y / 2u;
+    bool counted = false;
     for (uint k = 0u; k < kCascades; ++k) {
         if ((shadow & (1u << k)) == 0u) continue;
-        appendDraw(kClusterListShadow + k, uvec2(instIndex, clusterIndex), pc.caps.y, first * cl.triangleCount);
-        first = 0u;
+        bool lodOk = cl.refined < 0 || shadowAccept(cl.lodError, cl.lodSphere, scale, lodErr, k);
+        if (!lodOk || shadowAccept(cl.parentError, cl.parentSphere, scale, parentErr, k)) continue;
+        uint list = kClusterListShadow + k;
+        appendDrawAt(sunSide ? list : kClusterShadowBackCommand + k, itemBase(list) + (sunSide ? 0u : halfCap), list,
+                     uvec2(instIndex, clusterIndex), halfCap, cl.triangleCount);
+        if (!counted) atomicAdd(ClusterState(pc.state).counters2.y, 1u);
+        counted = true;
     }
+    if (lodErr > pc.camera.w) return; // za grube dla kamery (tylko w cieniach)
     if (!sphereInFrustum(c, r)) return;
     if ((asset.flags & 1u) != 0u && cl.cone.w < 1.0) { // tyl klastra (wszystkie trojkaty odwrocone)
         vec3 axis = clusterRotate(inst.rotation, cl.cone.xyz);
@@ -166,14 +191,7 @@ void nodes() {
         return;
     }
     ClusterGroup g = ClusterGroups(pc.groups).groups[uint(node.group)];
-    for (uint k = 0u; k < g.clusterCount; ++k) {
-        uint ci = g.clusterOffset + k;
-        MeshCluster cl = MeshClusters(pc.clusters).clusters[ci];
-        if (cl.refined >= 0 &&
-            clusterProjectedError(cl.lodSphere, cl.lodError, camLocal, pc.view.x, znear) > pc.camera.w)
-            continue;
-        emitCluster(item.x, inst, asset, ci);
-    }
+    for (uint k = 0u; k < g.clusterCount; ++k) emitCluster(item.x, inst, asset, g.clusterOffset + k, camLocal, znear);
 }
 
 void secondPass() {

@@ -24,8 +24,7 @@ layout(location = 5) flat in uint vVisId;
 
 void main() {
     float surface = clusterSurface(vExtra);
-    float leaf;
-    if (surface >= 1.0 && treeLeafMask(vUv, surface, vInfo.z, leaf) < 0.0) return;
+    if (surface >= 1.0 && !treeLeafCovered(vUv, surface, vInfo.z)) return;
     uvec2 p = uvec2(gl_FragCoord.xy);
     uint index = p.y * uint(pc.params.w) + p.x;
     uint64_t value = (uint64_t(floatBitsToUint(gl_FragCoord.z)) << 32) | uint64_t(vVisId);
