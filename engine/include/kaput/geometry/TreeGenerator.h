@@ -23,7 +23,9 @@ inline constexpr int kTreeLods = 2;                                    // 0 = pe
 inline TreeSpecies treeSpecies(int kind) { return static_cast<TreeSpecies>(kind / kTreeVariants); }
 
 // Rodzaj powierzchni (TreeVertex::wind.w = rodzaj + ao * 0.9).
-enum class TreeSurface : std::uint8_t { Bark = 0, Leaves = 1, Needles = 2 };
+// Leaves/Needles: karty z alpha testem (ksztalt w shaderze); LeafGeometry/NeedleGeometry: liscie i igly z trojkatow
+// (TreeGeometry, 1.9) - bez alpha testu.
+enum class TreeSurface : std::uint8_t { Bark = 0, Leaves = 1, Needles = 2, LeafGeometry = 3, NeedleGeometry = 4 };
 
 struct TreeVertex {
     glm::vec3 position;

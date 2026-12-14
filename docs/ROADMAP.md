@@ -195,6 +195,16 @@
      krzewy, młode drzewa, martwe pnie) i odmian; wszystko jako zasoby klastrowe (1.7), cienie z tej samej hierarchii.
      Wiatr w przebiegu rasteryzacji (deformacja wierzchołków klastra, obrys powiększony o maksymalne wychylenie,
      słabnie z odległością). **Usunięcie impostorów** i dwóch siatek LOD z `TreeRenderer`.
+     - [x] 1.9a **Generator i hierarchia liści** – `geometry/TreeGeometry`: 8 gatunków × 4 odmiany (dąb, buk,
+       brzoza, sosna, świerk, krzew, młode drzewo, martwy pień), gałęzie rekurencyjnie do galązek, liście (romb
+       z nerwem, 2 trójkąty) i igły (1 trójkąt; sosna w kępkach), 1–80 tys. trójkątów na drzewo. Liście
+       w hierarchii klastrów nie są zwijane krawędziami (rozłączne elementy znikały z daleka – korony łysiały):
+       `ClusterBuildOptions::foliage` – każdy poziom zostawia co drugi liść powiększony √2× (ta sama powierzchnia),
+       przez hak w `clusterlod.h` (kopia z łatką `cmake/PatchClusterLod.cmake`). Las testowy na nowych drzewach.
+     - [ ] 1.9b **Las świata w klastrach** – `tree_cull.comp` wypisuje instancje klastrowe (bez danych z CPU),
+       siatki gatunków budowane w `JobSystem`, cienie z tej samej hierarchii; tańsze cienie liści (próg w tekselach).
+     - [ ] 1.9c **Wiatr w klastrach, koniec impostorów** – deformacja w `cluster.vert`/rastrze programowym
+       (obrys powiększony o wychylenie), wektory ruchu; usunięcie impostorów, siatek LOD i kart z `TreeRenderer`.
    - [ ] 1.10 **Woksele dla daleka** – każdy zasób (rodzaj drzewa, model) wypiekany do rzadkich wokseli (pokrycie,
      kolor, normalna, szorstkość) w kilku rozdzielczościach; najwyższe poziomy hierarchii to woksele zamiast
      trójkątów (przejście, gdy trójkąty klastra są mniejsze od piksela), rysowane do tego samego visibility buffera

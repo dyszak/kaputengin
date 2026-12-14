@@ -5,6 +5,7 @@
 #include <kaput/geometry/ClusterMesh.h>
 #include <kaput/geometry/Primitives.h>
 #include <kaput/geometry/TreeGenerator.h>
+#include <kaput/geometry/TreeGeometry.h>
 #include <kaput/math/DistanceCulling.h>
 #include <kaput/math/Frustum.h>
 #include <kaput/math/LightClusters.h>
@@ -159,6 +160,62 @@ void trees() {
         else CHECK(height > 8.0f && height < 20.0f && lod0.trunkRadius > 0.1f && lod0.trunkHeight > 1.0f);
         CHECK(lod0.boundsMin.y > -1.0f); // najwyzej koncowki kart lekko pod ziemia
         CHECK(generateTree(kind, 0).vertices.size() == lod0.vertices.size()); // deterministyczne
+    }
+
+    // Drzewa geometryczne (1.9): liscie/igly z trojkatow, rozsadny budzet trojkatow, deterministyczne.
+    for (int type = 0; type < kTreeTypeCount; ++type)
+        for (int variant = 0; variant < kTreeTypeVariants; ++variant) {
+            const auto t = static_cast<TreeType>(type);
+            const TreeMesh m = generateTreeGeometry(t, variant);
+            const std::size_t triangles = m.indices.size() / 3;
+            bool inRange = true, finite = true, cards = false, foliage = false;
+            for (std::uint32_t i : m.indices) inRange = inRange && i < m.vertices.size();
+            for (const TreeVertex& v : m.vertices) {
+                finite = finite && std::isfinite(v.position.x + v.position.y + v.position.z + v.normal.x + v.wind.w) &&
+                         v.wind.x >= 0.0f && v.wind.x <= 1.0f && v.wind.y >= 0.0f && v.wind.y <= 1.0f;
+                const int surface = static_cast<int>(v.wind.w);
+                cards = cards || surface == 1 || surface == 2;
+                foliage = foliage || surface >= 3;
+            }
+            if (std::getenv("KAPUT_TREE_STATS"))
+                std::printf("%s %d: %zu tri, %zu vert, h %.1f, w %.1f\n", treeTypeName(t), variant, triangles,
+                            m.vertices.size(), m.boundsMax.y, m.boundsMax.x - m.boundsMin.x);
+            CHECK(inRange && finite && !cards && m.indices.size() % 3 == 0);
+            CHECK(foliage == (t != TreeType::Dead));
+            CHECK(triangles > 500 && triangles < 80000);
+            CHECK(m.boundsMin.y > -0.5f && m.boundsMax.y > 1.0f && m.boundsMax.y < 30.0f);
+            CHECK(generateTreeGeometry(t, variant).indices.size() == m.indices.size());
+        }
+    // Hierarchia klastrow drzewa z liscmi jako elementami: kazdy poziom wyraznie mniejszy, najgrubszy maly.
+    {
+        const TreeMesh m = generateTreeGeometry(TreeType::Oak, 0);
+        MeshData mesh;
+        std::vector<glm::vec4> extra;
+        std::vector<std::uint8_t> foliage;
+        for (const TreeVertex& v : m.vertices) {
+            mesh.vertices.push_back({v.position, v.normal, v.uv});
+            extra.push_back(v.wind);
+            foliage.push_back(v.wind.w >= 3.0f ? 1 : 0);
+        }
+        mesh.indices = m.indices;
+        ClusterBuildOptions options;
+        options.extra = extra;
+        options.foliage = foliage;
+        const ClusterMesh cm = buildClusterMesh(mesh, options);
+        CHECK(cm.extra.size() == cm.vertices.size() && cm.vertices.size() > mesh.vertices.size());
+        std::vector<std::size_t> perLevel(cm.levelCount, 0), foliagePerLevel(cm.levelCount, 0);
+        for (const MeshCluster& c : cm.clusters) {
+            const auto depth = static_cast<std::size_t>(cm.groups[c.group].depth);
+            perLevel[depth] += c.triangleCount;
+            for (std::uint32_t t = 0; t < c.triangleCount; ++t)
+                if (cm.extra[cm.clusterVertices[c.vertexOffset + cm.clusterTriangles[c.triangleOffset + t * 3]]].w >= 3.0f)
+                    ++foliagePerLevel[depth];
+        }
+        if (std::getenv("KAPUT_TREE_STATS"))
+            for (std::size_t d = 0; d < perLevel.size(); ++d)
+                std::printf("level %zu: %zu tri (%zu foliage)\n", d, perLevel[d], foliagePerLevel[d]);
+        CHECK(perLevel.size() > 4 && perLevel.back() < perLevel.front() / 20);
+        CHECK(foliagePerLevel[1] > foliagePerLevel[0] / 4 && foliagePerLevel[1] < foliagePerLevel[0]);
     }
 
     // Rozmieszczenie: deterministyczne, w chunku, na siatce terenu, niezalezne od LOD siatki (poza wysokoscia).

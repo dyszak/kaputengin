@@ -24,7 +24,7 @@ layout(location = 0) out vec4 outColor;
 void main() {
     float surface = clusterSurface(vExtra);
     float leaf;
-    if (surface >= 1.0 && treeLeafMask(vUv, surface, vInfo.z, leaf) < 0.0) discard;
+    if (treeAlphaTested(surface) && treeLeafMask(vUv, surface, vInfo.z, leaf) < 0.0) discard;
     vec3 n = normalize(vNormal);
     if (!gl_FrontFacing) n = -n;
     outColor = clusterShade(vPos, n, vUv, vExtra, vInfo, pc.params.z);

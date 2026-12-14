@@ -21,6 +21,7 @@ add_library(kaput_core STATIC
     src/math/Ray.cpp
     src/geometry/Primitives.cpp
     src/geometry/TreeGenerator.cpp
+    src/geometry/TreeGeometry.cpp
     src/geometry/ClusterMesh.cpp
     src/world/FloatingOrigin.cpp
     src/world/TerrainGenerator.cpp

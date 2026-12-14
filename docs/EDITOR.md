@@ -135,8 +135,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   - **Podgląd**: Materiał / Klastry (każdy klaster w innym kolorze) / Poziomy hierarchii (LOD) / Raster
     (niebieski – sprzętowy, czerwony – programowy) / Trójkąty / Overdraw (ile razy piksel był rasteryzowany:
     niebieski 1, zielony 2–3, żółty 4–7, czerwony 8+; wymaga bufora widoczności).
-  - **Las testowy**: posadź 1 000 / 20 000 drzew wokół kamery, usuń (pełne siatki drzew jako wirtualna geometria;
-    nie zapisuje się w scenie – do sprawdzania wydajności i podglądów, dopóki Party nie są klastrami).
+  - **Las testowy**: posadź 1 000 / 20 000 drzew wokół kamery, usuń (drzewa geometryczne – 8 gatunków z liśćmi
+    z trójkątów – jako wirtualna geometria; nie zapisuje się w scenie – do sprawdzania wydajności i podglądów).
   - W statystykach widoku (gdy są klastry): instancje w kadrze, klastry i trójkąty po odrzuceniu (w tym z rastra
     programowego), w cieniach, zasłonięte (Hi-Z) i tryb (bufor widoczności / rysowanie bezpośrednie). Linia
     „Party” pokazuje, ile Partów idzie wirtualną geometrią, a ile klasycznie.

@@ -74,6 +74,15 @@ struct ClusterMesh {
 struct ClusterBuildOptions {
     std::uint32_t maxTriangles = kClusterMaxTriangles; // 4..128
     std::uint32_t nodeWidth = 8;                        // dzieci wezla BVH grup
+    // Dane dodatkowe wierzcholkow (ClusterMesh::extra; pusty = bez) - kopiowane takze do kopii elementow lisci.
+    std::span<const glm::vec4> extra;
+    // Elementy rozlaczne - liscie, igly (1.9): flaga na wierzcholek (pusty = brak). Trojkat z trzema oflagowanymi
+    // wierzcholkami nalezy do elementu (spojna skladowa bez wspolnych wierzcholkow ze zwykla geometria). Zamiast
+    // zwijania krawedzi kazdy poziom hierarchii zostawia co drugi element (losowo, deterministycznie) powiekszony
+    // sqrt(2) razy wokol srodka - ta sama powierzchnia, korona nie rzednie z odlegloscia. Kopie elementow na kolejne
+    // poziomy sa dopisywane na koncu vertices (srednio drugie tyle wierzcholkow lisci).
+    std::span<const std::uint8_t> foliage;
+    float foliageErrorScale = 0.3f; // blad poziomu = rozmiar powiekszonego elementu x skala
 };
 
 // Dzieli siatke na klastry i buduje hierarchie uproszczen (meshoptimizer clusterlod). Czyste obliczenia

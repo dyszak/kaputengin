@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cfloat>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -16,6 +17,138 @@ namespace kaput::geometry {
 namespace {
 
 glm::vec4 sphereOf(const clodBounds& b) { return {b.center[0], b.center[1], b.center[2], b.radius}; }
+
+// Upraszczanie elementow rozlacznych (ClusterBuildOptions::foliage) przez hak custom_simplify w clusterlod.h
+// (kopia z cmake/PatchClusterLod.cmake).
+constexpr int kFoliageMaxLevels = 10;
+constexpr float kSqrt2 = 1.41421356f;
+
+struct FoliageLod {
+    struct Element {
+        std::uint32_t vertexOffset = 0; // w originals
+        std::uint32_t vertexCount = 0;
+        std::uint32_t copies = 0;       // pierwszy wierzcholek kopii (poziom 1), kolejne poziomy co vertexCount
+        std::uint32_t rank = 0;         // najwyzszy poziom, na ktorym element jeszcze jest
+        float size = 0.0f;              // promien elementu (oryginal)
+    };
+    std::vector<std::int32_t> element; // per wierzcholek (z kopiami): element albo -1
+    std::vector<std::uint8_t> level;   // per wierzcholek: poziom kopii (0 = oryginal)
+    std::vector<std::uint32_t> local;  // per wierzcholek: indeks w elemencie
+    std::vector<std::uint32_t> originals;
+    std::vector<Element> elements;
+    float errorScale = 0.5f;
+
+    // Dzieli trojkaty grupy: zwykle -> regular, elementy -> co drugi o poziom wyzej (custom).
+    static std::size_t simplify(void* context, int /*depth*/, const unsigned int* indices, std::size_t count,
+                                unsigned int* custom, unsigned int* regular, std::size_t* regularCount, float* error) {
+        const auto& f = *static_cast<const FoliageLod*>(context);
+        std::size_t c = 0, r = 0;
+        float e = 0.0f;
+        for (std::size_t i = 0; i + 2 < count; i += 3) {
+            const unsigned int a = indices[i];
+            const std::int32_t el = a < f.element.size() ? f.element[a] : -1;
+            if (el < 0) {
+                regular[r++] = a;
+                regular[r++] = indices[i + 1];
+                regular[r++] = indices[i + 2];
+                continue;
+            }
+            const Element& elem = f.elements[static_cast<std::size_t>(el)];
+            const std::uint32_t next = f.level[a] + 1u;
+            e = std::max(e, elem.size * std::pow(kSqrt2, static_cast<float>(next)) * f.errorScale);
+            if (elem.rank < next) continue; // element znika na tym poziomie (pozostale rosna)
+            for (int k = 0; k < 3; ++k)
+                custom[c++] = elem.copies + (next - 1u) * elem.vertexCount + f.local[indices[i + static_cast<std::size_t>(k)]];
+        }
+        *regularCount = r;
+        *error = e;
+        return c;
+    }
+};
+
+// Elementy z flag, rangi z haszu (P(rank >= k) = 2^-k), kopie powiekszone na kolejne poziomy dopisane do vertices
+// (i extra).
+FoliageLod buildFoliage(std::vector<Vertex>& vertices, std::vector<glm::vec4>& extra, const std::vector<std::uint32_t>& indices,
+                        std::span<const std::uint8_t> flags) {
+    FoliageLod f;
+    const std::size_t n = vertices.size();
+    std::vector<std::uint32_t> parent(n);
+    for (std::uint32_t i = 0; i < n; ++i) parent[i] = i;
+    auto find = [&](std::uint32_t x) {
+        while (parent[x] != x) x = parent[x] = parent[parent[x]];
+        return x;
+    };
+    std::vector<std::uint8_t> regularUse(n, 0);
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+        const std::uint32_t t[3] = {indices[i], indices[i + 1], indices[i + 2]};
+        const bool leaf = flags[t[0]] && flags[t[1]] && flags[t[2]];
+        if (!leaf) {
+            for (std::uint32_t v : t) regularUse[v] = 1;
+            continue;
+        }
+        parent[find(t[1])] = find(t[0]);
+        parent[find(t[2])] = find(t[0]);
+    }
+    // Skladowe uzywane tez przez zwykle trojkaty zostaja zwykla geometria.
+    std::vector<std::uint8_t> rootRegular(n, 0);
+    for (std::uint32_t v = 0; v < n; ++v)
+        if (regularUse[v] || !flags[v]) rootRegular[find(v)] = 1;
+    std::vector<std::int32_t> rootElement(n, -1);
+    std::vector<std::vector<std::uint32_t>> members;
+    for (std::uint32_t v = 0; v < n; ++v) {
+        const std::uint32_t root = find(v);
+        if (rootRegular[root]) continue;
+        if (rootElement[root] < 0) {
+            rootElement[root] = static_cast<std::int32_t>(members.size());
+            members.emplace_back();
+        }
+        members[static_cast<std::size_t>(rootElement[root])].push_back(v);
+    }
+    f.element.assign(n, -1);
+    f.level.assign(n, 0);
+    f.local.assign(n, 0);
+    f.elements.resize(members.size());
+    for (std::size_t e = 0; e < members.size(); ++e) {
+        FoliageLod::Element& el = f.elements[e];
+        el.vertexOffset = static_cast<std::uint32_t>(f.originals.size());
+        el.vertexCount = static_cast<std::uint32_t>(members[e].size());
+        glm::vec3 center(0.0f);
+        for (std::uint32_t i = 0; i < el.vertexCount; ++i) {
+            const std::uint32_t v = members[e][i];
+            f.element[v] = static_cast<std::int32_t>(e);
+            f.local[v] = i;
+            f.originals.push_back(v);
+            center += vertices[v].position;
+        }
+        center /= static_cast<float>(el.vertexCount);
+        for (std::uint32_t v : members[e]) el.size = std::max(el.size, glm::length(vertices[v].position - center));
+        std::uint32_t h = static_cast<std::uint32_t>(e) * 0x9E3779B9u + 0x7F4A7C15u;
+        h ^= h >> 16;
+        h *= 0x7feb352du;
+        h ^= h >> 15;
+        h *= 0x846ca68bu;
+        h ^= h >> 16;
+        while ((h & 1u) && el.rank < kFoliageMaxLevels) {
+            ++el.rank;
+            h >>= 1;
+        }
+        el.copies = static_cast<std::uint32_t>(vertices.size());
+        for (std::uint32_t k = 1; k <= el.rank; ++k) {
+            const float scale = std::pow(kSqrt2, static_cast<float>(k));
+            for (std::uint32_t i = 0; i < el.vertexCount; ++i) {
+                const std::uint32_t v = members[e][i];
+                Vertex copy = vertices[v];
+                copy.position = center + (copy.position - center) * scale;
+                vertices.push_back(copy);
+                if (!extra.empty()) extra.push_back(extra[v]);
+                f.element.push_back(static_cast<std::int32_t>(e));
+                f.level.push_back(static_cast<std::uint8_t>(k));
+                f.local.push_back(i);
+            }
+        }
+    }
+    return f;
+}
 float errorOf(const clodBounds& b) { return b.error >= FLT_MAX ? kClusterTerminalError : b.error; }
 
 } // namespace
@@ -23,11 +156,21 @@ float errorOf(const clodBounds& b) { return b.error >= FLT_MAX ? kClusterTermina
 ClusterMesh buildClusterMesh(const MeshData& mesh, const ClusterBuildOptions& options) {
     ClusterMesh out;
     out.vertices = mesh.vertices;
+    if (options.extra.size() == mesh.vertices.size()) out.extra.assign(options.extra.begin(), options.extra.end());
     out.sourceTriangles = static_cast<std::uint32_t>(mesh.indices.size() / 3);
     if (mesh.vertices.empty() || mesh.indices.size() < 3) return out;
 
     clodConfig config = clodDefaultConfig(std::clamp<std::size_t>(options.maxTriangles, 4, kClusterMaxTriangles));
     config.optimize_bounds = true; // sfery klastrow z ich geometrii (odrzucanie)
+    FoliageLod foliage;
+    if (options.foliage.size() == mesh.vertices.size()) {
+        foliage = buildFoliage(out.vertices, out.extra, mesh.indices, options.foliage);
+        foliage.errorScale = options.foliageErrorScale;
+        if (!foliage.elements.empty()) {
+            config.custom_context = &foliage;
+            config.custom_simplify = &FoliageLod::simplify;
+        }
+    }
 
     // Upraszczanie z uwzglednieniem normalnych; szwy UV chronione (atrybuty 3-4 = uv w Vertex).
     static constexpr float kAttributeWeights[3] = {0.5f, 0.5f, 0.5f};

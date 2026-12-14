@@ -248,3 +248,19 @@ Jak 1.8c, ale `--part-materials 1` daje części Partów z materiałem własny k
 - Pierwsza wersja pakowała wszystkie bloki parametrów co klatkę – `prepare` 0,91 ms przy ~4 tys. bloków;
   teraz tylko bloki przeliczonych Partów.
 - Ruchome z wartościami per Part przepakowują blok co klatkę (0,22 → 0,57 ms przy 2 tys. ruchomych).
+
+## 1.9a – drzewa geometryczne (las testowy)
+
+`openworld --quality epic --density 0 --cluster-trees N --cluster-radius R` (las świata wyłączony; drzewa
+geometryczne: 8 gatunków × 4 odmiany, 0,93 mln trójkątów siatek źródłowych, budowa 343 ms w wątkach).
+
+| Ujęcie | Drzewa | FPS | Klatka ms | GPU ms | Cienie ms | Trójkąty kadru / cieni |
+|---|---|---|---|---|---|---|
+| w lesie, `-3640 12 -3330 90 2` | 600 w promieniu 120 m | 62 | 16.02 | 16.00 | 7.24 | 2,2 mln / 11 mln |
+| z góry, `-3560 70 -3330 90 -15` | 3000 w promieniu 250 m | 48 | 20.85 | 20.83 | 9.95 | 3,2 mln / 16 mln |
+
+- Bez własnego upraszczania liści korony łysiały z odległością (meshoptimizer zwija rozłączne liście
+  w nic): 4,9 mln trójkątów kadru i gołe gałęzie. Z decymacją liści √2: korony pełne.
+- `foliageErrorScale` 1,0 → 0,3: 11,7 → 3,2 mln trójkątów kadru (błąd = rozmiar liścia × skala; mniejsza skala =
+  wcześniej grubsze poziomy, liście z daleka ok. 3 px).
+- Cienie to teraz główny koszt (las testowy w każdej kaskadzie z pełną hierarchią) – do 1.9b.

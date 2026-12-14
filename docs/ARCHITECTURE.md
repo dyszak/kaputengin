@@ -178,8 +178,18 @@ Renderer::endFrame                    submit + present
   hierarchii, 3 raster sprzętowy/programowy, 4 trójkąty, 5 overdraw (liczniki `uint` na piksel zaraz za buforem
   widoczności, zerowane i zwiększane tylko w tym trybie: `cluster_vis.frag` i `cluster_raster.comp`, mapa ciepła
   w `cluster_resolve`; tryby 3–5 kolorują piksel w `clusterInfo` / resolve). `render/ClusterTestForest` – las testowy
-  (siatki z `TreeGenerator` → `ClusterMesh`, instancje stawiane, gdy teren się wczyta; po utracie urządzenia
-  `onRendererRecreated` buduje go od nowa), używany przez edytor (Widok → Wirtualna geometria) i openworld.
+  (drzewa geometryczne `TreeGeometry` → `ClusterMesh`, budowane w wątkach; instancje stawiane, gdy teren się wczyta;
+  po utracie urządzenia `onRendererRecreated` buduje go od nowa), używany przez edytor (Widok → Wirtualna
+  geometria) i openworld.
+- **Drzewa geometryczne** (1.9a, `geometry/TreeGeometry`): gatunek (`TreeType`) × odmiana → `TreeMesh` z korą
+  (rurki), liśćmi (`TreeSurface::LeafGeometry`) i igłami (`NeedleGeometry`) z trójkątów – bez alpha testu
+  (`treeAlphaTested` w `common/tree.glsl` tylko dla starych kart 1–2), kolory gatunków w `treeAlbedoGeometric`
+  (numer gatunku w shaderze = `kTreeTypeShaderBase` + `TreeType`). Liście w hierarchii klastrów:
+  `ClusterBuildOptions::foliage` (flaga wierzchołka) – spójne składowe = elementy; każdy element ma rangę z haszu
+  (P(ranga ≥ k) = 2⁻ᵏ) i kopie powiększone √2ᵏ dopisane do wierzchołków; przy upraszczaniu grupy poziom k → k+1
+  zostają elementy z rangą > k (kopie poziomu k+1), błąd = rozmiar powiększonego elementu × `foliageErrorScale`
+  (0,3; większy = drobniejsze cięcie). Kora upraszcza się zwykle. Hak `custom_simplify` dokłada do
+  `clusterlod.h` łatka `cmake/PatchClusterLod.cmake` (kopia w katalogu budowania, upstream bez zmian).
 - **Raster programowy klastrów** (1.7d, `cluster_raster.comp`): w `cluster_cull.comp` klaster kadru, którego
   sfera ma na ekranie promień < `ClusterRenderer::softwareRasterPixels()` (8 px) i leży cała przed bliską
   płaszczyzną, trafia do drugiej połowy listy kadru (`kClusterSoftwareCommand` = dispatch pośredni; pierwsza

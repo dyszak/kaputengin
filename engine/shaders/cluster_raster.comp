@@ -80,7 +80,7 @@ void main() {
             float z = dot(w, vec3(p0.z, p1.z, p2.z));
             if (z <= 0.0) continue;
             if (overdraw) atomicAdd(counts.count[uint(y) * width + uint(x)], 1u);
-            if (surface >= 1.0) {
+            if (treeAlphaTested(surface)) {
                 vec3 pw = w * vec3(p0.w, p1.w, p2.w);
                 vec2 uv = (uv0 * pw.x + uv1 * pw.y + uv2 * pw.z) / (pw.x + pw.y + pw.z);
                 if (!treeLeafCovered(uv, surface, seed)) continue;

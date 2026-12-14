@@ -11,13 +11,16 @@ namespace kaput {
 
 class SceneRenderer;
 
-// Las testowy wirtualnej geometrii (edytor: Widok > Wirtualna geometria, openworld --cluster-trees): pelne siatki
-// drzew z TreeGenerator (LOD 0, wiatr jako dane wierzcholka) jako zasoby klastrowe + losowe instancje w kole.
+// Las testowy wirtualnej geometrii (edytor: Widok > Wirtualna geometria, openworld --cluster-trees): drzewa
+// geometryczne (TreeGeometry: 8 gatunkow x 4 odmiany, wiatr jako dane wierzcholka) jako zasoby klastrowe + losowe
+// instancje w kole.
 // Drzewa czekaja, az teren pod nimi sie wczyta (update); morze i plaze sa pomijane. Do czasu Partow
 // w klastrach (1.8) to jedyna zawartosc ClusterRenderer.
 class ClusterTestForest {
 public:
-    // Buduje siatki (przy pierwszym uzyciu, kilkanascie ms) i doklada count drzew w kole o promieniu radius.
+    static constexpr int kKinds = 32; // geometry::kTreeTypeCount * kTreeTypeVariants
+
+    // Buduje siatki (przy pierwszym uzyciu, w watkach, ~1 s) i doklada count drzew w kole o promieniu radius.
     void plant(SceneRenderer& scene, const world::WorldPos& center, int count, double radius, std::uint32_t seed = 1234);
     void clear(SceneRenderer& scene);
     void update(SceneRenderer& scene);
