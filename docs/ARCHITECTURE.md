@@ -202,7 +202,12 @@ Renderer::endFrame                    submit + present
   kaskady; oba testy monotoniczne w DAG, więc cięcie jest poprawne i nigdy drobniejsze niż w obrazie). Lista kaskady
   ma dwie połowy: najpierw klastry od strony słońca (względem środka zasobu), potem reszta – drugie polecenie
   pośrednie z `firstInstance` = połowa pojemności. Alpha test kart liści w cieniach i buforze widoczności:
-  `treeLeafCovered` (`common/tree.glsl`).
+  `treeLeafCovered` (`common/tree.glsl`). Zasoby z liśćmi (`addMesh(..., foliage)`, `ClusterAsset::flags & 2`):
+  próg w tekselach × `GraphicsSettings::foliageShadowError` (push `raster.w`; presety 6/4/3/2) oraz pomijanie
+  dalszych kaskad – gdy odcinek od klastra wzdłuż −słońca na `kFoliageShadowReach` (40 m w pionie) leży cały bliżej
+  kamery niż granica kaskady k−1, piksele z tym cieniem próbkują kaskady ≤ k−1 (wybór po odległości
+  w `kaputSunShadow`), więc kaskady ≥ k go nie dostają. Zastrzeżenie: cień drzewa na urwisku dłuższy niż 40 m
+  w pionie może zniknąć w dalszej kaskadzie.
 - **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGenerator`, `world/Vegetation`, shadery `tree*.vert/frag`,
   `tree_cull.comp`, wspólny kod `shaders/common/tree.glsl`):
   - **siatki** (`geometry::generateTree(kind, lod)`, CPU, testowane): 9 rodzajów = 3 gatunki (liściaste, iglaste,

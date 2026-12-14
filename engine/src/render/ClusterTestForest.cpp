@@ -45,7 +45,7 @@ void ClusterTestForest::buildMeshes(SceneRenderer& scene) {
         geometry::ClusterMesh cm = jobs[static_cast<std::size_t>(kind)].get();
         triangles += cm.sourceTriangles;
         clusterCount += cm.clusters.size();
-        const std::uint32_t id = clusters.addMesh(std::move(cm), false); // liscie dwustronne
+        const std::uint32_t id = clusters.addMesh(std::move(cm), false, true); // liscie dwustronne, grubsze w cieniach
         if (kind == 0) m_firstMesh = id;
     }
     m_meshes = true;

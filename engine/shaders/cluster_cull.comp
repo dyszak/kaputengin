@@ -32,10 +32,12 @@ layout(push_constant) uniform Push {
     uvec2 clusters;
     uvec2 state;
     vec4 raster; // x: prog rastra programowego (promien sfery klastra w NDC), y: wlaczony (1),
-                 // z: minimalny rozmiar instancji na ekranie (ulamek wysokosci; kClusterInstanceSmallCull)
+                 // z: minimalny rozmiar instancji na ekranie (ulamek wysokosci; kClusterInstanceSmallCull),
+                 // w: mnoznik progu cieni dla zasobow z liscmi (ClusterAsset::flags & 2)
 } pc;
 
 const uint kCascades = 4u;
+const float kFoliageShadowReach = 40.0; // m w pionie: najdluzszy cien drzewa (wysokosc + spadek terenu)
 
 bool sphereInFrustum(vec3 c, float r) {
     mat4 m = frame.viewProj;
@@ -157,8 +159,9 @@ void instances() {
 // Ciecie cieni kaskady k: blad dopuszczalny, gdy wystarcza kamerze ALBO jest mniejszy niz prog w tekselach
 // mapy cieni tej kaskady (metry). Oba testy sa monotoniczne w DAG (blad rodzica >= blad dziecka, sfera
 // rodzica obejmuje dziecko), wiec ich suma tez - ciecie bez dziur i nakladania; nigdy drobniejsze niz kamery.
-bool shadowAccept(float error, vec4 sphere, float scale, float camErr, uint k) {
-    return camErr <= pc.camera.w || error * scale <= frame.cascadeTexel[k] * uintBitsToFloat(pc.caps.w);
+// texels: prog w tekselach (pc.caps.w; zasoby z liscmi x pc.raster.w - liscie w mapie cieni to i tak szum).
+bool shadowAccept(float error, vec4 sphere, float scale, float camErr, uint k, float texels) {
+    return camErr <= pc.camera.w || error * scale <= frame.cascadeTexel[k] * texels;
 }
 
 // Klaster z grupy odwiedzonej przy przejsciu (bledy rodzicow powyzej progu kamery).
@@ -177,10 +180,22 @@ void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint 
     bool sunSide = dot(c - clusterToWorld(inst, asset.bounds.xyz), frame.sunDir.xyz) >= 0.0;
     uint halfCap = pc.caps.y / 2u;
     bool counted = false;
+    bool foliage = (asset.flags & 2u) != 0u;
+    float texels = uintBitsToFloat(pc.caps.w) * (foliage ? pc.raster.w : 1.0);
+    // Drzewa: cien pada najdalej kFoliageShadowReach m w pionie pod klaster (wzdluz -slonce). Gdy caly ten odcinek
+    // lezy blizej kamery niz granica kaskady k-1, piksele z tym cieniem probkuja kaskady <= k-1 (wybor po
+    // odleglosci w kaputSunShadow) - kaskady k i dalsze go nie potrzebuja.
+    float reach = 1e30;
+    if (foliage) {
+        vec3 sun = normalize(frame.sunDir.xyz);
+        vec3 end = c - sun * (kFoliageShadowReach / max(sun.y, 0.1));
+        reach = max(length(c - pc.camera.xyz), length(end - pc.camera.xyz)) + r;
+    }
     for (uint k = 0u; k < kCascades; ++k) {
         if ((shadow & (1u << k)) == 0u) continue;
-        bool lodOk = cl.refined < 0 || shadowAccept(cl.lodError, cl.lodSphere, scale, lodErr, k);
-        if (!lodOk || shadowAccept(cl.parentError, cl.parentSphere, scale, parentErr, k)) continue;
+        if (k > 0u && reach < frame.cascadeSplits[k - 1u]) continue;
+        bool lodOk = cl.refined < 0 || shadowAccept(cl.lodError, cl.lodSphere, scale, lodErr, k, texels);
+        if (!lodOk || shadowAccept(cl.parentError, cl.parentSphere, scale, parentErr, k, texels)) continue;
         uint list = kClusterListShadow + k;
         appendDrawAt(sunSide ? list : kClusterShadowBackCommand + k, itemBase(list) + (sunSide ? 0u : halfCap), list,
                      uvec2(instIndex, clusterIndex), halfCap, cl.triangleCount);

@@ -263,4 +263,23 @@ geometryczne: 8 gatunków × 4 odmiany, 0,93 mln trójkątów siatek źródłowy
   w nic): 4,9 mln trójkątów kadru i gołe gałęzie. Z decymacją liści √2: korony pełne.
 - `foliageErrorScale` 1,0 → 0,3: 11,7 → 3,2 mln trójkątów kadru (błąd = rozmiar liścia × skala; mniejsza skala =
   wcześniej grubsze poziomy, liście z daleka ok. 3 px).
-- Cienie to teraz główny koszt (las testowy w każdej kaskadzie z pełną hierarchią) – do 1.9b.
+- Cienie to teraz główny koszt (las testowy w każdej kaskadzie z pełną hierarchią) – zob. 1.9a2.
+
+## 1.9a2 – tańsze cienie liści
+
+Te same ujęcia co 1.9a, `--foliage-shadow-error x` (mnożnik progu cieni dla zasobów z liśćmi). Wiersze „×1” już
+z pomijaniem dalszych kaskad (samo pomijanie: 10,08 → 9,89 ms i 7,36 → 6,59 ms).
+
+| Ujęcie | Mnożnik | FPS | GPU ms | Cienie ms |
+|---|---|---|---|---|
+| z góry, 3000 drzew | ×1 | 48 | 20.86 | 9.89 |
+| z góry, 3000 drzew | ×2 (Epicka) | 58 | 17.31 | 6.31 |
+| z góry, 3000 drzew | ×3 (Wysoka) | 66 | 15.17 | 4.20 |
+| z góry, 3000 drzew | ×8 | 77 | 13.01 | 1.97 |
+| w lesie, 600 drzew | ×1 | 64 | 15.50 | 6.59 |
+| w lesie, 600 drzew | ×2 (Epicka) | 64–76 | 13.2–15.6 | 4.2 |
+| w lesie, 600 drzew | ×3 (Wysoka) | 80 | 12.50 | 3.00 |
+
+- Wygląd (z góry, cienie koron na ziemi): ×2–3 nie do odróżnienia od ×1; ×8 – kanciaste plamy dużych liści
+  (dlatego najwyżej 6 na Niskiej).
+- GPU w lesie skacze o ±2 ms między uruchomieniami (fazy nieba/chmur) – porównywać kolumnę „Cienie”.

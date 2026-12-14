@@ -215,6 +215,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const ClusterParams clusterParams{.errorPixels = m_renderer.graphics().clusterError,
                                       .shadowDistance = shadows ? shadowDistance : 0.0f,
                                       .shadowError = m_renderer.graphics().clusterShadowError,
+                                      .foliageShadowError = m_renderer.graphics().foliageShadowError,
                                       .visibilityBuffer = m_renderer.graphics().visibilityBuffer,
                                       .softwareRaster = m_renderer.graphics().softwareRaster,
                                       .minObjectSize = m_renderer.graphics().minObjectSize};

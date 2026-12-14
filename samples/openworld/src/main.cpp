@@ -25,6 +25,7 @@
 //            --cluster-error <px>  (prog bledu ciecia hierarchii klastrow)
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
 //            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
+//            --foliage-shadow-error <x>  (mnoznik progu cieni dla drzew geometrycznych z liscmi)
 //            --cluster-sw 0|1 --cluster-sw-px <px>  (raster programowy malych klastrow, prog: promien na ekranie)
 //            --parts <n> --part-clusters 0|1 --part-materials 0|1 --moving-parts <n>  (test wielu Partow wokol startu;
 //            Party jako wirtualna geometria; polowa Partow z materialami z biblioteki; n pierwszych krazy)
@@ -427,6 +428,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--bench")) config.window.vsync = false; // pomiar bez limitu klatek
             else if (!std::strcmp(argv[i], "--cluster-error")) config.graphics.clusterError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--cluster-shadow-error")) config.graphics.clusterShadowError = static_cast<float>(std::atof(argv[i + 1]));
+            else if (!std::strcmp(argv[i], "--foliage-shadow-error")) config.graphics.foliageShadowError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--cluster-sw")) config.graphics.softwareRaster = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--part-clusters")) config.graphics.partClusters = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--cluster-vis")) config.graphics.visibilityBuffer = std::atoi(argv[i + 1]) != 0;

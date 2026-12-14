@@ -201,8 +201,11 @@
        w hierarchii klastrów nie są zwijane krawędziami (rozłączne elementy znikały z daleka – korony łysiały):
        `ClusterBuildOptions::foliage` – każdy poziom zostawia co drugi liść powiększony √2× (ta sama powierzchnia),
        przez hak w `clusterlod.h` (kopia z łatką `cmake/PatchClusterLod.cmake`). Las testowy na nowych drzewach.
+     - [x] 1.9a2 **Tańsze cienie liści** – mnożnik progu cieni dla zasobów z liśćmi (`foliageShadowError`,
+       presety 6/4/3/2, menu Widok) i pomijanie dalszych kaskad, do których cień drzewa nie sięga. Epicka:
+       cienie lasu testowego 10,1 → 6,3 ms (3000 drzew), 7,4 → 4,2 ms (600 drzew), bez widocznej różnicy.
      - [ ] 1.9b **Las świata w klastrach** – `tree_cull.comp` wypisuje instancje klastrowe (bez danych z CPU),
-       siatki gatunków budowane w `JobSystem`, cienie z tej samej hierarchii; tańsze cienie liści (próg w tekselach).
+       siatki gatunków budowane w `JobSystem`, cienie z tej samej hierarchii.
      - [ ] 1.9c **Wiatr w klastrach, koniec impostorów** – deformacja w `cluster.vert`/rastrze programowym
        (obrys powiększony o wychylenie), wektory ruchu; usunięcie impostorów, siatek LOD i kart z `TreeRenderer`.
    - [ ] 1.10 **Woksele dla daleka** – każdy zasób (rodzaj drzewa, model) wypiekany do rzadkich wokseli (pokrycie,

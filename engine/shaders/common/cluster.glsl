@@ -51,7 +51,7 @@ struct ClusterAsset {
     vec4 bounds;
     uint rootNode;
     uint levelCount;
-    uint flags;  // 1 = odrzucanie stozkiem normalnych (siatki jednostronne)
+    uint flags;  // 1 = odrzucanie stozkiem normalnych (siatki jednostronne), 2 = liscie (grubsze ciecie w cieniach)
     uint pad;
 };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterAssets { ClusterAsset assets[]; };

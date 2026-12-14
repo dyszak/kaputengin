@@ -302,11 +302,12 @@ void ClusterRenderer::destroyPipelines() {
     }
 }
 
-std::uint32_t ClusterRenderer::addMesh(geometry::ClusterMesh mesh, bool backfaceCulling) {
+std::uint32_t ClusterRenderer::addMesh(geometry::ClusterMesh mesh, bool backfaceCulling, bool foliage) {
     Mesh m;
     m.height = bvhHeight(mesh);
     m.data = std::move(mesh);
     m.backface = backfaceCulling;
+    m.foliage = foliage;
     m_meshes.push_back(std::move(m));
     m_poolDirty = true;
     m_fullUpload.fill(true); // indeksy zasobow instancji sa obcinane do liczby zasobow
@@ -418,7 +419,7 @@ void ClusterRenderer::rebuildPool() {
             else n.childOffset += nodeBase;
             nodes.push_back(n);
         }
-        assets.push_back({m.bounds, nodeBase, m.levelCount, mesh.backface ? 1u : 0u, 0u});
+        assets.push_back({m.bounds, nodeBase, m.levelCount, (mesh.backface ? 1u : 0u) | (mesh.foliage ? 2u : 0u), 0u});
         m_stages = std::max(m_stages, mesh.height);
     }
     m_stages = std::min(m_stages, kStages - 1);
@@ -576,7 +577,8 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_software = m_wantVisibility && params.softwareRaster && m_visPipeline && m_resolvePipeline && m_rasterPipeline &&
                  ext.width > 0 && ext.height > 0;
     push.raster = glm::vec4(std::max(m_softwarePixels, 0.0f) * 2.0f / std::max(screenHeight, 1.0f),
-                            m_software ? 1.0f : 0.0f, std::max(params.minObjectSize, 0.0f), 0.0f);
+                            m_software ? 1.0f : 0.0f, std::max(params.minObjectSize, 0.0f),
+                            std::max(params.foliageShadowError, 1.0f));
     splitAddress(m_frameInstances, push.instances);
     splitAddress(m_renderer.bufferAddress(m_assets), push.assets);
     splitAddress(m_renderer.bufferAddress(m_nodes), push.nodes);

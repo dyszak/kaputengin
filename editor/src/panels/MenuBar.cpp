@@ -277,6 +277,17 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 ImGui::SetTooltip("Wirtualna geometria w mapach cieni: dopuszczalny błąd uproszczenia w tekselach danej\n"
                                   "kaskady (dalsze kaskady mają większe teksele – prostsze siatki). Nigdy dokładniej niż\n"
                                   "w obrazie.");
+            if (ImGui::BeginMenu("Szczegółowość liści w cieniach")) {
+                const std::pair<float, const char*> levels[] = {
+                    {1.0f, "Jak reszta geometrii"}, {2.0f, "Wysoka (2×)"}, {3.0f, "Średnia (3×)"}, {4.0f, "Niska (4×)"},
+                    {8.0f, "Najniższa (8×)"}};
+                for (const auto& [factor, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.foliageShadowError == factor)) custom.foliageShadowError = factor;
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Drzewa z liśćmi z trójkątów w mapach cieni: mnożnik dopuszczalnego błędu (wyżej).\n"
+                                  "Liście w mapie cieni i tak rozmywa filtr – większy = dużo mniej trójkątów w cieniach.");
             ImGui::MenuItem("Bufor widoczności", nullptr, &custom.visibilityBuffer);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria: najpierw zapis, który trójkąt jest widoczny w pikselu, potem\n"

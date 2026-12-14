@@ -39,6 +39,7 @@ struct ClusterParams {
     float errorPixels = 1.0f;   // prog bledu ciecia hierarchii (px przy biezacej wysokosci obrazu)
     float shadowDistance = 0.0f; // zasieg cieni (m), 0 = bez cieni
     float shadowError = 1.0f;    // prog bledu ciecia cieni (teksele mapy cieni kaskady; nigdy drobniej niz kamera)
+    float foliageShadowError = 1.0f; // mnoznik shadowError dla zasobow z liscmi (addMesh foliage)
     bool visibilityBuffer = true; // 1.7c: bufor widocznosci + cieniowanie raz na piksel (wymaga atomikow 64-bit)
     bool softwareRaster = true;   // 1.7d: male klastry rasteryzowane compute'em (tylko z buforem widocznosci)
     float minObjectSize = 0.0f;   // 1.8: odrzucanie malych instancji (ClusterInstance::smallObjectCulling), ulamek
@@ -76,7 +77,8 @@ public:
     ClusterRenderer& operator=(const ClusterRenderer&) = delete;
 
     // Zasob (siatka z hierarchia); backfaceCulling = siatka jednostronna (odrzucanie stozkiem normalnych).
-    std::uint32_t addMesh(geometry::ClusterMesh mesh, bool backfaceCulling = true);
+    // foliage: zasob z liscmi (drzewa geometryczne) - w cieniach grubsze ciecie (ClusterParams::foliageShadowError).
+    std::uint32_t addMesh(geometry::ClusterMesh mesh, bool backfaceCulling = true, bool foliage = false);
     // Instancje w slotach (1.8): bufor GPU dostaje tylko zmienione sloty (calosc po przesunieciu floating origin
     // albo przy wielu zmianach). Usuniety slot jest ukryty i wraca do puli.
     using InstanceId = std::uint32_t;
@@ -140,6 +142,7 @@ private:
     struct Mesh {
         geometry::ClusterMesh data;
         bool backface = true;
+        bool foliage = false;
         std::uint32_t height = 1; // wysokosc BVH grup (etapy przejscia)
     };
 
