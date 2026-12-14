@@ -149,6 +149,23 @@ Renderer::endFrame                    submit + present
   w silniku przez `kaput_embed_text` razem z `cluster.glsl`/`cluster_resolve.glsl` – bez `#include`). Instancje
   z materiałem nie trafiają do 2. przebiegu Hi-Z (rysuje on bezpośrednio wbudowanym materiałem). Przy podglądach
   (`setDebugView` ≠ 0) i bez bufora widoczności wszystko cieniuje `render()`.
+- **Ruchome Party w klastrach** (1.8c): `ClusterInstance::moving` + poprzednia pozycja/obrót (z instancji
+  wysłanej w poprzedniej klatce); na GPU bit 23 `info.x` (`clusterMoving`) i bufor `ClusterPrevInstances` za
+  instancjami (32 B na slot). `cluster_classify` ustawia bit 31 maski kafla, przebieg ruchu (`Renderer::
+  setVelocityPass`) rysuje `cluster_resolve.vert` + `cluster_velocity.frag` tylko po tych kaflach: piksel
+  z bufora widoczności, ten sam punkt siatki w poprzedniej transformacji i `prevViewProj`. Ruchome instancje nie
+  są odrzucane przez Hi-Z w 1. przebiegu (2. rysuje bezpośrednio, bez wektorów ruchu). Bez bufora widoczności
+  (`ClusterRenderer::velocityCapable`) ruchome Party idą klasycznie. Skala w poprzedniej klatce = bieżąca.
+- **Dziennik zmian sceny** (1.8c): `Scene::touch` zapisuje encje przy `Entity::get<T>()` bez const dla
+  Transform/Part/Hierarchy, `transform()`, `setWorldMatrix`, `setParent` oraz z sygnałów EnTT (`on_construct`/
+  `on_update`/`on_destroy` Partu, `on_update` Transform); `clear()` i przepełnienie (brak odbiorcy) = `all`.
+  Jedyny odbiorca to `MeshRenderer::prepare` (`takeChanges`): przelicza encje z dziennika i ich poddrzewa, Party
+  ruchome w klastrach z poprzedniej klatki (zdjęcie flagi ruchu) i zmianę zaznaczenia; wszystko przy nowej scenie
+  albo zmianie stanu potoku (klucz: ścieżka klastrów, bufor widoczności, tryb siatki, gotowość materiałów).
+  Klasyczne Party są na liście `m_classic` (kadr, odległość, cienie co klatkę), Party w klastrach mają zwartą
+  listę AABB (`nearbyBounds`). Sprawdzanie kroczące porównuje co klatkę ~1/64 pamięci Partów ze sceną; zapis
+  z pominięciem dziennika (np. `registry().get<PartComponent>(h)` bez `touch`) liczy się w
+  `MeshRenderStats::untrackedChanges` i jest naprawiany z opóźnieniem.
   `GraphicsSettings::partClusters`.
 - **Narzędzia wirtualnej geometrii** (1.7e): `ClusterRenderer::setDebugView` – 0 materiał, 1 klastry, 2 poziomy
   hierarchii, 3 raster sprzętowy/programowy, 4 trójkąty, 5 overdraw (liczniki `uint` na piksel zaraz za buforem

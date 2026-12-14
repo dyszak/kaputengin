@@ -195,7 +195,8 @@ void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint 
         if (dot(toCenter, axis) >= cl.cone.w * length(toCenter) + r) return;
     }
     // Instancje z materialem uzytkownika bez odrzucania Hi-Z: przebieg 2 rysuje bezposrednio (wbudowany material).
-    if (pc.cfg.z == 1u && clusterMaterial(inst) == 0u && sphereOccluded(c, r, frame.prevViewProj)) {
+    // Ruchome - tez (wektory ruchu z bufora widocznosci).
+    if (pc.cfg.z == 1u && clusterMaterial(inst) == 0u && !clusterMoving(inst) && sphereOccluded(c, r, frame.prevViewProj)) {
         appendOccluded(uvec2(instIndex, clusterIndex));
         return;
     }

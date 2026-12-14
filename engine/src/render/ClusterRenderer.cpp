@@ -1,4 +1,5 @@
 #include "kaput/render/ClusterRenderer.h"
+#include "kaput/render/ScreenEffects.h"
 
 #include "kaput/render/vk/Pipeline.h"
 
@@ -13,6 +14,7 @@
 #include "shaders/cluster_cull.comp.h"
 #include "shaders/cluster_raster.comp.h"
 #include "shaders/cluster_resolve.frag.h"
+#include "shaders/cluster_velocity.frag.h"
 #include "shaders/cluster_resolve.vert.h"
 #include "shaders/cluster_shadow.frag.h"
 #include "shaders/cluster_vis.frag.h"
@@ -40,8 +42,15 @@ struct GpuInstance { // ClusterInstance
     glm::vec4 params;
 };
 static_assert(sizeof(GpuInstance) == 64);
+struct GpuPrevInstance { // ClusterPrevInstance (za instancjami w tym samym buforze)
+    glm::vec4 position;
+    glm::vec4 rotation;
+};
+static_assert(sizeof(GpuPrevInstance) == 32);
 // GpuInstance::info.x (common/cluster.glsl): zasob + flagi; yzw = skala (bity float), posScale.w = najwieksza skala.
-constexpr std::uint32_t kMeshMask = 0x00FFFFFFu, kInstanceSmallCull = 0x40000000u, kInstanceHidden = 0x80000000u;
+constexpr std::uint32_t kMeshMask = 0x007FFFFFu, kInstanceMoving = 0x00800000u, kInstanceSmallCull = 0x40000000u,
+                        kInstanceHidden = 0x80000000u;
+constexpr std::uint32_t kVelocityPass = 64; // common/cluster.glsl: kClusterVelocityPass
 constexpr std::size_t kInstanceLimit = 0x0FFFFFFFu;
 constexpr std::uint32_t kMaxMaterial = 63; // bity 24..29 (clusterMaterial)
 
@@ -267,12 +276,23 @@ void ClusterRenderer::createPipelines() {
         resolve.samples = m_samples;
         resolve.cullMode = VK_CULL_MODE_NONE;
         m_resolvePipeline = vk::createGraphicsPipeline(dev, resolve);
+
+        // Wektory ruchu ruchomych instancji (przebieg ruchu: format ScreenEffects, bez glebi, 1 probka).
+        vk::GraphicsPipelineDesc velocity;
+        velocity.vertexSpirv = kSpv_cluster_resolve_vert;
+        velocity.fragmentSpirv = kSpv_cluster_velocity_frag;
+        velocity.layout = m_resolveLayout;
+        velocity.colorFormat = ScreenEffects::kVelocityFormat;
+        velocity.cullMode = VK_CULL_MODE_NONE;
+        velocity.depthTest = false;
+        velocity.depthWrite = false;
+        m_velocityPipeline = vk::createGraphicsPipeline(dev, velocity);
     }
 }
 
 void ClusterRenderer::destroyPipelines() {
     VkDevice dev = m_renderer.device();
-    for (VkPipeline* p : {&m_pipeline, &m_shadowPipeline, &m_visPipeline, &m_resolvePipeline}) {
+    for (VkPipeline* p : {&m_pipeline, &m_shadowPipeline, &m_visPipeline, &m_resolvePipeline, &m_velocityPipeline}) {
         if (!*p) continue;
         VkPipeline old = *p;
         m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
@@ -321,12 +341,14 @@ ClusterRenderer::InstanceId ClusterRenderer::createInstance(const ClusterInstanc
         m_alive.push_back(1);
     }
     ++m_live;
+    if (instance.moving) ++m_moving;
     markDirty(id);
     return id;
 }
 
 void ClusterRenderer::updateInstance(InstanceId id, const ClusterInstance& instance) {
     if (id >= m_instances.size() || !m_alive[id] || m_instances[id] == instance) return;
+    m_moving += std::size_t(instance.moving) - std::size_t(m_instances[id].moving);
     m_instances[id] = instance;
     markDirty(id);
 }
@@ -336,6 +358,8 @@ void ClusterRenderer::destroyInstance(InstanceId id) {
     m_alive[id] = 0;
     m_free.push_back(id);
     --m_live;
+    if (m_instances[id].moving) --m_moving;
+    m_instances[id].moving = false;
     markDirty(id);
 }
 
@@ -344,6 +368,7 @@ void ClusterRenderer::clearInstances() {
     m_alive.clear();
     m_free.clear();
     m_live = 0;
+    m_moving = 0;
     for (std::uint32_t f = 0; f < Renderer::kFramesInFlight; ++f) {
         m_dirty[f].clear();
         m_fullUpload[f] = true;
@@ -478,11 +503,14 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     if (m_instanceCapacity[fi] < count) {
         m_renderer.destroyBuffer(m_instanceBuffers[fi]);
         const std::uint32_t capacity = std::max(count + count / 2, 1024u);
-        m_instanceBuffers[fi] = m_renderer.createMappedBuffer(sizeof(GpuInstance) * capacity, kAddressed, &m_instanceMapped[fi]);
+        // Instancje, za nimi poprzednie transformacje (wektory ruchu, ClusterPrevInstances).
+        m_instanceBuffers[fi] = m_renderer.createMappedBuffer((sizeof(GpuInstance) + sizeof(GpuPrevInstance)) * capacity,
+                                                              kAddressed, &m_instanceMapped[fi]);
         m_instanceCapacity[fi] = capacity;
         full = true;
     }
     auto* gpu = static_cast<GpuInstance*>(m_instanceMapped[fi]);
+    auto* gpuPrev = reinterpret_cast<GpuPrevInstance*>(gpu + m_instanceCapacity[fi]);
     const auto lastMesh = static_cast<std::uint32_t>(m_meshes.size() - 1);
     auto pack = [&](std::uint32_t i) {
         const ClusterInstance& in = m_instances[i];
@@ -491,10 +519,14 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         std::uint32_t info = (std::min(in.mesh, lastMesh) & kMeshMask) | (std::min(in.material, kMaxMaterial) << 24);
         if (in.smallObjectCulling) info |= kInstanceSmallCull;
         if (!m_alive[i]) info |= kInstanceHidden;
+        if (in.moving) info |= kInstanceMoving;
         glm::uvec4 bits(info, 0u, 0u, 0u);
         std::memcpy(&bits.y, &s, sizeof(s));
         gpu[i] = {glm::vec4(glm::vec3(in.position - floatingOrigin), std::max(s.x, std::max(s.y, s.z))),
                   glm::vec4(q.x, q.y, q.z, q.w), bits, glm::vec4(in.params, std::max(in.drawDistance, 0.0f))};
+        const glm::quat pq = in.moving ? glm::normalize(in.prevRotation) : q;
+        gpuPrev[i] = {glm::vec4(in.moving ? glm::vec3(in.prevPosition - floatingOrigin) : glm::vec3(gpu[i].posScale), 0.0f),
+                      glm::vec4(pq.x, pq.y, pq.z, pq.w)};
     };
     if (full) {
         for (std::uint32_t i = 0; i < count; ++i) pack(i);
@@ -509,6 +541,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_uploadOrigin[fi] = floatingOrigin;
     m_renderer.flushMappedBuffer(m_instanceBuffers[fi]);
     m_frameInstances = m_renderer.bufferAddress(m_instanceBuffers[fi]);
+    m_framePrevInstances = m_frameInstances + sizeof(GpuInstance) * m_instanceCapacity[fi];
 
     // Poprzednia klatka mogla jeszcze czytac listy i polecenia.
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
@@ -736,6 +769,16 @@ void ClusterRenderer::drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout lay
     drawResolve(cmd, layout, material);
 }
 
+bool ClusterRenderer::velocityCapable() const { return m_wantVisibility && m_visPipeline && m_velocityPipeline; }
+
+void ClusterRenderer::renderVelocity(VkCommandBuffer cmd) {
+    if (!m_ready || !m_visibility || !m_velocityPipeline || m_moving == 0) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_velocityPipeline);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_resolveLayout, 0, 1, &frameSet, 0, nullptr);
+    drawResolve(cmd, m_resolveLayout, kVelocityPass);
+}
+
 void ClusterRenderer::drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material) {
     ResolvePush push{};
     push.material[0] = material;
@@ -747,7 +790,8 @@ void ClusterRenderer::drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, 
     splitAddress(m_renderer.bufferAddress(m_vertices), push.vertices);
     splitAddress(m_renderer.bufferAddress(m_indices), push.indices);
     splitAddress(m_renderer.bufferAddress(m_triangles), push.triangles);
-    splitAddress(m_renderer.bufferAddress(m_groups), push.groups);
+    // Przebieg wektorow ruchu nie czyta grup - w ich miejscu poprzednie transformacje instancji.
+    splitAddress(material == kVelocityPass ? m_framePrevInstances : m_renderer.bufferAddress(m_groups), push.groups);
     push.params = glm::vec4(static_cast<float>(itemBase(0)), static_cast<float>(m_visExtent.width),
                             static_cast<float>(m_debugView), static_cast<float>(kDrawCapacity / 2));
     vkCmdPushConstants(cmd, layout, kDrawStages, 0, sizeof(push), &push);

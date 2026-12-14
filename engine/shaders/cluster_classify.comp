@@ -32,7 +32,8 @@ void main() {
             uint item = (v >> kClusterVisTriangleBits) - 1u;
             uvec2 entry = ClusterState(pc.state).items[pc.listBase + item];
             ClusterInstance inst = ClusterInstances(pc.instances).inst[entry.x & kClusterInstanceMask];
-            atomicOr(tileMask, clusterMaterialBit(clusterMaterial(inst)));
+            atomicOr(tileMask, clusterMaterialBit(clusterMaterial(inst)) |
+                                   (clusterMoving(inst) ? clusterPassBit(kClusterVelocityPass) : 0u));
         }
     }
     barrier();

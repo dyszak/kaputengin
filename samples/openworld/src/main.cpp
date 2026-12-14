@@ -26,8 +26,8 @@
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
 //            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
 //            --cluster-sw 0|1 --cluster-sw-px <px>  (raster programowy malych klastrow, prog: promien na ekranie)
-//            --parts <n> --part-clusters 0|1 --part-materials 0|1  (test wielu Partow wokol startu; Party jako
-//            wirtualna geometria; polowa Partow z materialami z biblioteki)
+//            --parts <n> --part-clusters 0|1 --part-materials 0|1 --moving-parts <n>  (test wielu Partow wokol startu;
+//            Party jako wirtualna geometria; polowa Partow z materialami z biblioteki; n pierwszych krazy)
 //            --bench <s> [--bench-out plik] [--label tekst]  (pomiar wydajnosci: stala kamera bez wejscia,
 //                bez VSync; czeka na wczytanie terenu, 3 s rozgrzewki, potem <s> sekund pomiaru; wynik do logu
 //                i jako wiersz tabeli Markdown dopisany do pliku; potem wyjscie - docs/PERFORMANCE.md)
@@ -77,9 +77,10 @@ public:
         m_clusterDebug = debugView;
         m_clusterSoftwarePixels = softwarePixels;
     }
-    void setPartCount(int count, bool materials) { // --parts, --part-materials: test wielu Partow
+    void setPartCount(int count, bool materials, int moving) { // --parts, --part-materials, --moving-parts
         m_partCount = std::max(count, 0);
         m_partMaterials = materials;
+        m_movingCount = std::max(moving, 0);
     }
     // Tryb pomiaru (--bench): sekundy pomiaru, plik wynikow (pusty = tylko log), etykieta wiersza.
     void setBenchmark(double seconds, std::string out, std::string label) {
@@ -169,6 +170,14 @@ public:
         m_clusterForest.update(*m_sceneRenderer);
         if (!m_partsPending.empty()) placeParts();
         m_time += dt;
+        // --moving-parts: Party kraza (zapis przez transform() - dziennik zmian sceny; wektory ruchu klastrow).
+        for (const MovingPart& p : m_moving) {
+            scene::Entity e{p.handle, &m_scene};
+            if (!e.valid()) continue;
+            const double t = m_time * 1.5 + p.phase;
+            e.transform().position = p.center + glm::dvec3(std::cos(t) * 3.0, 0.0, std::sin(t) * 3.0);
+            e.transform().rotation = glm::angleAxis(t, glm::dvec3(0.0, 1.0, 0.0));
+        }
         scene::Entity block{m_block, &m_scene};
         block.transform().position.x = -30.0 + 45.0 * std::sin(m_time * 0.8);
         if (m_benchSeconds > 0.0) updateBenchmark(engine, dt);
@@ -186,9 +195,11 @@ public:
         ImGui::Text("Predkosc: %.0f m/s", m_camera.speed);
         ImGui::Text("Chunki: %zu/%zu (rysowane %zu)", s.streaming.residentChunks, s.streaming.desiredChunks,
                     s.terrain.drawnChunks);
-        ImGui::Text("Party: %zu (klastry: %zu, klasycznie w kadrze: %zu, odrzucone z odleglosci: %zu)", s.meshes.parts,
-                    s.meshes.clusterParts, s.meshes.drawnParts,
+        ImGui::Text("Party: %zu (klastry: %zu, ruchome w klastrach: %zu, klasycznie w kadrze: %zu, odrzucone z odleglosci: %zu)",
+                    s.meshes.parts, s.meshes.clusterParts, s.meshes.movingClusterParts, s.meshes.drawnParts,
                     s.meshes.distanceCulled);
+        ImGui::Text("  przeliczone w klatce: %zu, pominiete zmiany: %zu, prepare %.2f ms", s.meshes.updatedParts,
+                    s.meshes.untrackedChanges, s.meshes.prepareMs);
         if (s.terrain.grassTiles > 0)
             ImGui::Text("Trawa: %zu kafelkow, do %zu tys. zdzbel", s.terrain.grassTiles, s.terrain.grassBlades / 1000);
         if (s.trees.chunks > 0)
@@ -247,6 +258,8 @@ private:
             if (!m_partMaterialIds.empty() && p.c < 0.5f)
                 part.get<scene::PartComponent>().material =
                     m_partMaterialIds[static_cast<std::size_t>(p.c * 8.0f) % m_partMaterialIds.size()];
+            if (static_cast<int>(m_moving.size()) < m_movingCount)
+                m_moving.push_back({part.handle(), part.transform().position, p.a * 6.2831853});
         }
         m_partsPending.swap(waiting);
     }
@@ -307,14 +320,15 @@ private:
         const glm::ivec2 ext = engine.window().framebufferSize();
         char line[1024];
         std::snprintf(line, sizeof line,
-                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f |",
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu |",
                       m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
                       avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows), gpu(GpuPhase::Trees),
                       gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
                       s.trees.trees / 1000, s.trees.present / 1000, s.trees.visible / 1000, gpu(GpuPhase::ClusterCull),
                       gpu(GpuPhase::Clusters), s.clusters.clusters, s.clusters.triangles / 1000, gpu(GpuPhase::ClusterRaster),
                       s.clusters.shadowTriangles / 1000, s.clusters.softwareClusters, gpu(GpuPhase::Parts),
-                      s.meshes.clusterParts, s.meshes.drawnParts, s.clusters.uploadedInstances, s.meshes.prepareMs);
+                      s.meshes.clusterParts, s.meshes.drawnParts, s.clusters.uploadedInstances, s.meshes.prepareMs,
+                      s.meshes.updatedParts, s.meshes.movingClusterParts);
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
         for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
             log::info("  {:<24} {:.2f} ms", gpuPhaseName(static_cast<GpuPhase>(i)), m_gpuSum.ms[i] / n);
@@ -355,6 +369,13 @@ private:
     };
     int m_partCount = 0;
     bool m_partMaterials = false;
+    int m_movingCount = 0;
+    struct MovingPart {
+        entt::entity handle;
+        world::WorldPos center;
+        double phase;
+    };
+    std::vector<MovingPart> m_moving;
     std::vector<UUID> m_partMaterialIds;
     std::vector<PendingPart> m_partsPending;
     // Tryb pomiaru (--bench).
@@ -426,12 +447,13 @@ int main(int argc, char** argv) {
                 else if (!std::strcmp(argv[i], "--cluster-debug")) clusterDebug = std::atoi(argv[i + 1]);
                 else if (!std::strcmp(argv[i], "--cluster-sw-px")) clusterSoftwarePixels = static_cast<float>(std::atof(argv[i + 1]));
             app.setClusterTrees(clusterTrees, clusterRadius, clusterDebug, clusterSoftwarePixels);
-            int parts = 0;
+            int parts = 0, movingParts = 0;
             bool partMaterials = false;
             for (int i = 1; i + 1 < argc; ++i)
                 if (!std::strcmp(argv[i], "--parts")) parts = std::atoi(argv[i + 1]);
                 else if (!std::strcmp(argv[i], "--part-materials")) partMaterials = std::atoi(argv[i + 1]) != 0;
-            app.setPartCount(parts, partMaterials);
+                else if (!std::strcmp(argv[i], "--moving-parts")) movingParts = std::atoi(argv[i + 1]);
+            app.setPartCount(parts, partMaterials, movingParts);
         }
         return engine.run(app);
     } catch (const std::exception& e) {

@@ -28,7 +28,11 @@ struct MeshRenderStats {
     std::size_t compilingMaterials = 0;
     std::size_t blockedMaterials = 0; // wylaczone po utracie GPU (docs/SHADERS.md)
     std::size_t textures = 0;
-    float prepareMs = 0.0f;          // czas CPU prepare (petla po Partach)
+    float prepareMs = 0.0f;          // czas CPU prepare
+    std::size_t updatedParts = 0;    // Party przeliczone w tej klatce (dziennik zmian sceny, 1.8c)
+    std::size_t movingClusterParts = 0; // ruchome w klastrach (wektory ruchu z bufora widocznosci)
+    std::size_t untrackedChanges = 0; // zmiany wykryte dopiero sprawdzaniem kroczacym (zapis z pominieciem
+                                      // Scene::touch - blad w kodzie piszacym; powinno byc 0)
 };
 
 // Rysuje "Party" sceny (prymitywy: blok, kula, walec, klin, plaszczyzna) oraz obrys zaznaczonego obiektu.
@@ -46,10 +50,11 @@ public:
     MeshRenderer(const MeshRenderer&) = delete;
     MeshRenderer& operator=(const MeshRenderer&) = delete;
 
-    // 1.8: Party z domyslnym wygladem (bez materialu), nieruchome od poprzedniej klatki, ida przez potok klastrow
-    // (prymitywy jako zasoby klastrowe, instancje w slotach aktualizowanych tylko przy zmianie; odrzucanie
-    // z odleglosci, kadr, Hi-Z i cienie na GPU). Ruchome (wektory ruchu), z materialem, w trybie siatki
-    // i gdy klastry nie sa gotowe - klasycznie. clusters musi zyc dluzej niz uzycie (SceneRenderer).
+    // 1.8: Party ida przez potok klastrow (prymitywy jako zasoby klastrowe, instancje w slotach aktualizowanych
+    // tylko przy zmianie; odrzucanie z odleglosci, kadr, Hi-Z i cienie na GPU). 1.8c: takze ruchome (wektory
+    // ruchu z bufora widocznosci), a prepare przelicza tylko Party z dziennika zmian sceny (Scene::takeChanges).
+    // Klasycznie: materialy z vertex()/przezroczyste/wartosci per Part, tryb siatki, klastry niegotowe, ruchome
+    // bez bufora widocznosci. clusters musi zyc dluzej niz uzycie (SceneRenderer).
     void setClusterRenderer(ClusterRenderer* clusters);
     void setClusterParts(bool enabled) { m_clusterPartsEnabled = enabled; }
     // 1.8b: Party z materialem uzytkownika (bez vertex(), nieprzezroczyste, bez wartosci per Part) tez klastrami -
@@ -116,21 +121,32 @@ private:
     };
     // Pamiec Partu miedzy klatkami (indeks = numer encji): poprzednia macierz swiata (wektory ruchu, wykrycie
     // zmian), slot wirtualnej geometrii i stan, z jakim go wyslano.
+    static constexpr std::uint32_t kNoSlot = 0xFFFFFFFFu;
     struct PartCache {
         entt::entity handle = entt::null;
-        std::uint64_t stamp = 0; // klatka ostatniego uzycia
-        glm::dmat4 world{1.0};
+        std::uint64_t stamp = 0;      // klatka ostatniego przeliczenia
+        std::uint64_t movedStamp = 0; // klatka, w ktorej sie ruszyl (wektory ruchu klasyczne)
+        glm::dmat4 world{1.0}, prevWorld{1.0};
+        // Stan sceny przy przeliczeniu - sprawdzanie kroczace (pominiete zmiany).
         world::WorldPos position{0.0};
         glm::dquat rotation{1.0, 0.0, 0.0, 0.0};
         glm::dvec3 scale{1.0};
-        bool hasWorld = false, root = false;
-        ClusterRenderer::InstanceId id = ClusterRenderer::kNoInstance;
+        entt::entity parent = entt::null;
         geometry::PrimitiveShape shape = geometry::PrimitiveShape::Block;
         glm::vec3 color{0.0f};
         float drawDistance = 0.0f;
-        std::uint32_t material = 0; // numer przebiegu materialu w klastrach
-        bool selected = false;
-        glm::dvec3 min{0.0}, max{0.0}; // AABB swiata (Party wirtualnej geometrii)
+        UUID materialId{0};
+        bool overrides = false;
+        bool hasWorld = false;
+        ClusterRenderer::InstanceId id = ClusterRenderer::kNoInstance;
+        world::WorldPos instPosition{0.0}; // transformacja wyslana w instancji (poprzednia dla wektorow ruchu)
+        glm::quat instRotation{1.0f, 0.0f, 0.0f, 0.0f};
+        std::uint32_t classicSlot = kNoSlot; // indeks w m_classic
+        std::uint32_t boundsSlot = kNoSlot;  // indeks w m_clusterBounds (Party w klastrach)
+    };
+    struct ClusterBounds { // AABB swiata Partu w klastrach (trawa: nearbyBounds)
+        glm::dvec3 min, max;
+        entt::entity handle;
     };
     struct Moving {
         const GpuMesh* mesh;
@@ -157,6 +173,15 @@ private:
     void drawRange(VkCommandBuffer cmd, std::size_t begin, std::size_t end);
     void createPipelines();
     void destroyPipelines();
+    struct PrepareContext;
+    void processPart(scene::Scene& scene, entt::entity handle, const PrepareContext& ctx);
+    void processTree(scene::Scene& scene, entt::entity handle, const PrepareContext& ctx);
+    bool partChanged(const scene::Scene& scene, const PartCache& c) const;
+    PartCache* cacheOf(entt::entity handle);
+    void releasePart(PartCache& c);
+    void setClassic(PartCache& c, bool classic);
+    void setBounds(PartCache& c, const glm::dmat4& world, bool inClusters);
+    std::uint64_t clusterModeKey(bool clusterPath) const;
 
     Renderer& m_renderer;
     JobSystem& m_jobs;
@@ -184,7 +209,17 @@ private:
     bool m_clusterPartsEnabled = true;
     bool m_clusterMaterialsEnabled = true;
     std::array<bool, 64> m_clusterSlots{}; // zajete numery przebiegow materialow (0 zarezerwowany)
-    std::vector<PartCache> m_cache;
+    std::vector<PartCache> m_cache;           // indeks = numer encji
+    std::vector<std::uint64_t> m_visited;    // klatka odwiedzenia encji (poddrzewa z dziennika zmian)
+    std::vector<entt::entity> m_classic;     // Party rysowane klasycznie (lista co klatke)
+    std::vector<ClusterBounds> m_clusterBounds;
+    std::vector<entt::entity> m_revisit;     // ruchome w klastrach w poprzedniej klatce (zdjecie flagi ruchu)
+    std::vector<entt::entity> m_stack;       // processTree
+    const scene::Scene* m_trackedScene = nullptr;
+    std::uint64_t m_modeKey = ~0ull;         // stan decydujacy o klastrach/klasyce - zmiana = pelne przeliczenie
+    entt::entity m_lastSelected = entt::null;
+    std::size_t m_verifyCursor = 0;          // sprawdzanie kroczace pamieci Partow
+    std::size_t m_clusterPartCount = 0, m_movingClusterParts = 0;
     std::uint64_t m_stamp = 0;
     world::WorldPos m_origin{0.0};
     bool m_wire = false;

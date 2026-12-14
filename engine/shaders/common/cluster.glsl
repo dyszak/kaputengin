@@ -70,12 +70,25 @@ vec3 clusterRotate(vec4 q, vec3 v) {
     vec3 t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
 }
-// info.x: zasob (24 bity) + flagi; info.yzw: skala w osiach (bity float); posScale.w: najwieksza skala.
-const uint kClusterMeshMask = 0x00FFFFFFu, kClusterInstanceSmallCull = 0x40000000u, kClusterInstanceHidden = 0x80000000u;
+// info.x: zasob (23 bity) + flagi; info.yzw: skala w osiach (bity float); posScale.w: najwieksza skala.
+const uint kClusterMeshMask = 0x007FFFFFu, kClusterInstanceMoving = 0x00800000u,
+           kClusterInstanceSmallCull = 0x40000000u, kClusterInstanceHidden = 0x80000000u;
 uint clusterMesh(ClusterInstance i) { return i.info.x & kClusterMeshMask; }
+// 1.8c: instancja ruszyla sie od poprzedniej klatki - poprzednia transformacja w ClusterPrevInstances (wektory ruchu).
+bool clusterMoving(ClusterInstance i) { return (i.info.x & kClusterInstanceMoving) != 0u; }
 // Bity 24..29: przebieg materialu uzytkownika (1..63, MeshRenderer), 0 = wbudowany (clusterShade).
 uint clusterMaterial(ClusterInstance i) { return (i.info.x >> 24) & 63u; }
-uint clusterMaterialBit(uint material) { return 1u << (material & 31u); }
+// Przebiegi po kaflach (cluster_resolve.vert): bit maski kafla. Materialy - bity 0..30, wektory ruchu - bit 31.
+const uint kClusterVelocityPass = 64u;
+uint clusterMaterialBit(uint material) { return 1u << (material % 31u); }
+uint clusterPassBit(uint pass) { return pass == kClusterVelocityPass ? 0x80000000u : clusterMaterialBit(pass); }
+
+// Poprzednia transformacja instancji (ta sama przestrzen renderowania co biezaca; skala jak biezaca).
+struct ClusterPrevInstance {
+    vec4 position; // xyz
+    vec4 rotation;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterPrevInstances { ClusterPrevInstance inst[]; };
 vec3 clusterScale(ClusterInstance i) { return uintBitsToFloat(i.info.yzw); }
 // Niejednorodna skala: blad w ukladzie siatki razy (max / min skali) ogranicza blad na ekranie z gory.
 float clusterAnisotropy(ClusterInstance i) {

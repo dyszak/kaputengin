@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <entt/entity/registry.hpp>
 #include <optional>
+#include <type_traits>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -130,10 +131,19 @@ struct RaycastHit {
     double distance = 0.0;
 };
 
+// Dziennik zmian (1.8c): encje, ktorych Transform / Part / hierarchia mogly sie zmienic od ostatniego
+// Scene::takeChanges (zapis przez Entity::get<T>() bez const, transform(), add/remove komponentow, usuniecie).
+// Jeden odbiorca na scene (renderer Partow). all = trzeba przejrzec wszystko (nowa scena, clear, przepelnienie).
+// Encje moga sie powtarzac; zmiana rodzica dotyczy tez potomkow (odbiorca przechodzi poddrzewo).
+struct SceneChanges {
+    std::vector<entt::entity> entities;
+    bool all = true;
+};
+
 // Scena: rejestr encji (EnTT) + drzewo hierarchii + ustawienia.
 class Scene {
 public:
-    Scene() = default;
+    Scene();
     Scene(const Scene&) = delete;
     Scene& operator=(const Scene&) = delete;
 
@@ -165,6 +175,22 @@ public:
     // Najblizszy trafiony Part (dokladnie dla kuli, OBB dla pozostalych ksztaltow).
     [[nodiscard]] std::optional<RaycastHit> raycast(const Ray& ray);
 
+    // Dziennik zmian (SceneChanges). Kod piszacy wprost przez registry() (view, get) musi wolac touch.
+    void touch(entt::entity entity) {
+        if (m_changes.all) return;
+        m_changes.entities.push_back(entity);
+        if (m_changes.entities.size() > 4 * m_byId.size() + 4096) touchAll(); // nikt nie odbiera - nie rosnij
+    }
+    void touchAll() {
+        m_changes.all = true;
+        m_changes.entities.clear();
+    }
+    [[nodiscard]] SceneChanges takeChanges() {
+        SceneChanges out = std::move(m_changes);
+        m_changes = SceneChanges{{}, false};
+        return out;
+    }
+
     [[nodiscard]] entt::registry& registry() { return m_registry; }
     [[nodiscard]] const entt::registry& registry() const { return m_registry; }
     [[nodiscard]] SceneSettings& settings() { return m_settings; }
@@ -174,8 +200,10 @@ private:
     std::vector<entt::entity>& siblingList(entt::entity parent);
     void detach(entt::entity entity);
     Entity duplicateRecursive(Entity source, Entity parent);
+    void onTracked(entt::registry&, entt::entity entity) { touch(entity); }
 
     entt::registry m_registry;
+    SceneChanges m_changes;
     std::vector<entt::entity> m_roots;
     std::unordered_map<UUID, entt::entity> m_byId;
     SceneSettings m_settings;
@@ -191,6 +219,10 @@ T& Entity::add(Args&&... args) {
 }
 template <class T>
 T& Entity::get() {
+    // Dostep do zapisu - mozliwa zmiana (dziennik zmian renderera).
+    if constexpr (std::is_same_v<T, TransformComponent> || std::is_same_v<T, PartComponent> ||
+                  std::is_same_v<T, HierarchyComponent>)
+        m_scene->touch(m_handle);
     return m_scene->registry().get<T>(m_handle);
 }
 template <class T>

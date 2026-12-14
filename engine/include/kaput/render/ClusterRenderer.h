@@ -22,6 +22,11 @@ struct ClusterInstance {
     bool smallObjectCulling = false; // odrzucanie malych na ekranie (ClusterParams::minObjectSize)
     std::uint32_t material = 0;  // 1..63: przebieg materialu uzytkownika (drawMaterialPass; bez odrzucania Hi-Z
                                  // w 1. przebiegu - drugi rysuje bezposrednio wbudowanym materialem), 0 = wbudowany
+    // 1.8c: ruch od poprzedniej klatki - wektory ruchu z bufora widocznosci (renderVelocity), bez odrzucania Hi-Z
+    // w 1. przebiegu. Poprzednia transformacja; skala jak biezaca.
+    bool moving = false;
+    world::WorldPos prevPosition{0.0};
+    glm::quat prevRotation{1.0f, 0.0f, 0.0f, 0.0f};
 
     friend bool operator==(const ClusterInstance&, const ClusterInstance&) = default;
 };
@@ -103,6 +108,12 @@ public:
     [[nodiscard]] bool materialPassActive() const;
     void drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout layout, std::uint32_t material);
     static constexpr std::uint32_t kResolvePushSize = 96;
+    // 1.8c: wektory ruchu ruchomych instancji (ClusterInstance::moving) w przebiegu ruchu (Renderer::setVelocityPass),
+    // po kaflach z buforem widocznosci. velocityCapable: bufor widocznosci zadany (przed prepare) - bez niego ruchome
+    // obiekty rysuj klasycznie.
+    [[nodiscard]] bool velocityCapable() const;
+    [[nodiscard]] bool hasMoving() const { return m_moving > 0; }
+    void renderVelocity(VkCommandBuffer cmd);
     void cullOccluded(VkCommandBuffer cmd);
     void renderOccluded(VkCommandBuffer cmd);
     [[nodiscard]] bool active() const { return m_ready; }
@@ -143,6 +154,7 @@ private:
     std::vector<std::uint8_t> m_alive;
     std::vector<InstanceId> m_free;
     std::size_t m_live = 0;
+    std::size_t m_moving = 0; // zywe instancje z ClusterInstance::moving
     std::array<std::vector<InstanceId>, Renderer::kFramesInFlight> m_dirty{}; // zmienione sloty na bufor klatki
     std::array<bool, Renderer::kFramesInFlight> m_fullUpload{};
     std::array<world::WorldPos, Renderer::kFramesInFlight> m_uploadOrigin{};
@@ -165,9 +177,10 @@ private:
     VkPipeline m_rasterPipeline = VK_NULL_HANDLE; // raster programowy (compute, nie zalezy od MSAA)
     VkPipeline m_cull = VK_NULL_HANDLE, m_pipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE;
     VkPipeline m_visPipeline = VK_NULL_HANDLE, m_classify = VK_NULL_HANDLE, m_resolvePipeline = VK_NULL_HANDLE;
+    VkPipeline m_velocityPipeline = VK_NULL_HANDLE;
 
     std::array<std::uint32_t, 32> m_cullPush{}; // CullPush z prepare (przebieg 2)
-    VkDeviceAddress m_frameInstances = 0;
+    VkDeviceAddress m_frameInstances = 0, m_framePrevInstances = 0;
     bool m_ready = false, m_occlusion = false, m_shadows = false;
     bool m_wantVisibility = false, m_visibility = false; // prepare: zadany; rasterize: aktywny w tej klatce
     bool m_software = false; // prepare: male klastry na liscie rastra programowego

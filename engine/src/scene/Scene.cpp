@@ -11,6 +11,14 @@ glm::dmat4 TransformComponent::localMatrix() const {
            glm::scale(glm::dmat4(1.0), scale);
 }
 
+Scene::Scene() {
+    // add/emplace_or_replace/remove/destroy - tez do dziennika zmian.
+    m_registry.on_construct<PartComponent>().connect<&Scene::onTracked>(*this);
+    m_registry.on_update<PartComponent>().connect<&Scene::onTracked>(*this);
+    m_registry.on_destroy<PartComponent>().connect<&Scene::onTracked>(*this);
+    m_registry.on_update<TransformComponent>().connect<&Scene::onTracked>(*this);
+}
+
 Entity Scene::createEntity(const std::string& name, Entity parent, UUID id) {
     const entt::entity handle = m_registry.create();
     m_registry.emplace<IdComponent>(handle, id);
@@ -77,6 +85,7 @@ void Scene::clear() {
     m_registry.clear();
     m_roots.clear();
     m_byId.clear();
+    touchAll();
 }
 
 Entity Scene::duplicate(Entity entity) {

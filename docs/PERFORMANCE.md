@@ -212,3 +212,23 @@ Bez regresji względem 1.7d; liczniki overdraw zerowane i zapisywane tylko w try
 - Przebiegi materiałów kosztują ułamek ms: każdy rysuje tylko kafle z bitem swojego materiału (maska z
   `cluster_classify`), a piksel cieniuje się raz.
 - Wcześniej (1.8a) Party z materiałem zawsze szły klasycznie – pipeline na materiał, rysowanie na Part.
+
+## 1.8c – ruchome Party w klastrach, dziennik zmian sceny
+
+1600 × 900, Epicka, `openworld --parts N --part-materials 1 --moving-parts M` (M pierwszych Partów krąży,
+zapis przez `transform()` co klatkę). „przeliczone” = Party z dziennika zmian w klatce.
+
+| Ujęcie | Ścieżka | FPS | Klatka ms | GPU ms | Cienie | Party | przeliczone | prepare ms |
+|---|---|---|---|---|---|---|---|---|
+| 100 tys. nieruchomych, z góry | klasyczna | 59 | 17.02 | 7.97 | 2.09 | 0.37 | – | 8.19 |
+| 100 tys. nieruchomych, z góry | klastry | 157 | 6.39 | 6.36 | 0.98 | 0.15 | 1 | **0.03** (1.8b: 2.20) |
+| 20 tys., 2 tys. ruchomych, z bliska | klasyczna | 90 | 11.13 | 11.10 | 1.93 | 0.49 | 2001 | 1.89 |
+| 20 tys., 2 tys. ruchomych, z bliska | klastry | 96 | 10.45 | 10.42 | 1.28 | 0.05 | 2001 | 0.22 |
+| 20 tys., wszystkie ruchome, z bliska | klasyczna | 87 | 11.51 | 11.48 | 1.94 | 0.48 | 17419 | 2.22 |
+| 20 tys., wszystkie ruchome, z bliska | klastry | 95 | 10.49 | 10.46 | 1.27 | 0.05 | 17419 | 1.52 |
+
+- Nieruchome Party nie kosztują nic na CPU (wcześniej porównanie Transform każdego Partu co klatkę).
+- Ruchomy Part w klastrach: instancja wprost z Transform (bez rozkładu macierzy, gdy bez rodzica), poprzednia
+  transformacja z pamięci, AABB z osi – ~85 ns na Part. Przy wielu zmianach `ClusterRenderer` przepisuje cały
+  bufor instancji.
+- Wektory ruchu klastrów: jeden przebieg po kaflach z ruchomymi instancjami (bit maski) – w fazie „Ruch, TAA”.

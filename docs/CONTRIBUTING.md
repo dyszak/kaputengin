@@ -30,6 +30,9 @@ Nowy plik `.cpp` silnika dopisz do odpowiedniej listy w `engine/CMakeLists.txt`
 3. Kopiowanie w `Scene::duplicateRecursive` (pamiętaj: kopia wartości przed `emplace`).
 4. Edycja w `editor/src/panels/Properties.cpp` (każde pole: `trackEdit(ctx)` po widgecie → działa cofanie).
 5. Test zapisu/odczytu w `tests/engine_tests.cpp`.
+6. Jeśli komponent zmienia wygląd lub położenie Partu: zapis przez `Entity::get<T>()` trafia do dziennika zmian
+   sceny tylko dla Transform/Part/Hierarchy – dla nowego typu dopisz go w `Entity::get` (Scene.h) albo wołaj
+   `scene.touch(handle)`; inaczej renderer zauważy zmianę dopiero sprawdzaniem kroczącym (`untrackedChanges`).
 
 ## Nowy shader
 

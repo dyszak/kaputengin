@@ -354,6 +354,44 @@ void sceneHierarchy() {
     CHECK(!s.findById(bId));
 }
 
+// Dziennik zmian sceny (1.8c): renderer Partow przelicza tylko zmienione.
+void sceneChanges() {
+    scene::Scene s;
+    CHECK(s.takeChanges().all); // nowa scena - wszystko
+    CHECK(!s.takeChanges().all && s.takeChanges().entities.empty());
+    auto folder = s.createEntity("Folder");
+    auto a = s.createPart("A", geometry::PrimitiveShape::Block, folder);
+    auto has = [](const scene::SceneChanges& c, entt::entity e) {
+        return std::find(c.entities.begin(), c.entities.end(), e) != c.entities.end();
+    };
+    CHECK(has(s.takeChanges(), a.handle())); // nowy Part (on_construct)
+    const scene::Entity& ca = a;
+    (void)ca.get<scene::PartComponent>().color; // odczyt const - bez wpisu
+    (void)s.registry().get<scene::PartComponent>(a.handle());
+    CHECK(s.takeChanges().entities.empty());
+    a.transform().position.x = 5.0;
+    CHECK(has(s.takeChanges(), a.handle()));
+    a.get<scene::PartComponent>().color = {1.0f, 0.0f, 0.0f};
+    CHECK(has(s.takeChanges(), a.handle()));
+    folder.transform().position.y = 2.0; // rodzic - odbiorca przechodzi poddrzewo
+    CHECK(has(s.takeChanges(), folder.handle()));
+    s.setWorldMatrix(a, glm::translate(glm::dmat4(1.0), glm::dvec3(1.0)));
+    CHECK(has(s.takeChanges(), a.handle()));
+    auto b = s.createPart("B", geometry::PrimitiveShape::Sphere);
+    (void)s.takeChanges();
+    CHECK(s.setParent(b, a));
+    CHECK(has(s.takeChanges(), b.handle()));
+    const entt::entity bh = b.handle();
+    s.destroyEntity(a); // usuwa tez B
+    CHECK(has(s.takeChanges(), bh));
+    // przepelnienie bez odbiorcy -> all
+    auto c = s.createPart("C", geometry::PrimitiveShape::Block);
+    for (int i = 0; i < 10000; ++i) c.transform().position.x = i;
+    CHECK(s.takeChanges().all);
+    s.clear();
+    CHECK(s.takeChanges().all);
+}
+
 void sceneSerialization() {
     scene::Scene s;
     s.settings().name = "Test";
@@ -1617,7 +1655,7 @@ int main() {
         {"terrainDeterminism", terrainDeterminism}, {"chunkMesh", chunkMesh},
         {"frustum", frustum},               {"distanceCulling", distanceCulling}, {"trees", trees},
         {"streaming", streaming},
-        {"sceneHierarchy", sceneHierarchy}, {"sceneSerialization", sceneSerialization},
+        {"sceneHierarchy", sceneHierarchy}, {"sceneChanges", sceneChanges}, {"sceneSerialization", sceneSerialization},
         {"picking", picking},               {"primitives", primitives},     {"clusterMesh", clusterMesh},
         {"surfaceEffects", surfaceEffects}, {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
         {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},

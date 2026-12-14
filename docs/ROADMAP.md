@@ -177,9 +177,15 @@
        wejścia `Surface` odtworzone z trójkąta klastra, wspólne `common/cluster_pixel.glsl`), przebieg na materiał
        tylko po jego kaflach (`ClusterRenderer::drawMaterialPass`). Klasycznie zostają: `vertex()`, przezroczyste,
        wartości parametrów per Part, ponad 63 materiały. Wynik: 100 tys. Partów (połowa z materiałami) 61 → 158 FPS.
-     - [ ] 1.8c **Reszta** – ruchome Party w klastrach z wektorami ruchu (poprzednia transformacja instancji),
-       śledzenie zmian w scenie zamiast porównania każdego Partu co klatkę (2,2 ms / 72 tys.), wartości
-       parametrów per Part w klastrach (blok parametrów na instancję), modele glTF (po pkt 3).
+     - [x] 1.8c **Ruch i śledzenie zmian** – ruchome Party w klastrach: poprzednia transformacja instancji
+       (bufor za instancjami), bit ruchu w instancji i w masce kafla, wektory ruchu z bufora widoczności
+       (`cluster_velocity.frag`, `ClusterRenderer::renderVelocity`); dziennik zmian sceny (`Scene::takeChanges`,
+       zapis przez `get<T>()`/`transform()` i sygnały EnTT) – `MeshRenderer::prepare` przelicza tylko zmienione
+       Party (z poddrzewami), klasyczne trzyma na osobnej liście, a sprawdzanie kroczące wyłapuje pominięte zapisy.
+       Wynik: 100 tys. nieruchomych Partów – `prepare` 2,2 → 0,03 ms; 17 tys. ruchomych – 1,5 ms CPU, 95 FPS
+       (klasycznie 87). openworld `--moving-parts`.
+     - [ ] 1.8d **Reszta** – wartości parametrów materiału per Part w klastrach (blok parametrów na instancję),
+       zmiana skali w wektorach ruchu, modele glTF (po pkt 3).
    - [ ] 1.9 **Drzewa geometryczne** – nowy generator: tysiące prawdziwych liści/igieł z trójkątów (bez kart
      z alfą), korony z wielu brył, gałęzie do najmniejszych, więcej gatunków (dąb, brzoza, sosna, świerk, buk,
      krzewy, młode drzewa, martwe pnie) i odmian; wszystko jako zasoby klastrowe (1.7), cienie z tej samej hierarchii.
