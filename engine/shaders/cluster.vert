@@ -38,6 +38,7 @@ void main() {
     vUv = vec2(v.a.w, v.b.w);
     vExtra = v.c;
     vInfo = clusterInfo(inst, item.y, cl, v.c, pc.params.z, ClusterGroups(pc.groups));
+    if (clusterDebugMode(pc.params.z, kClusterDebugTriangles)) vInfo.w = float(clusterTriangleDebug(item.y, tri));
     vVisId = clusterVisId(uint(gl_InstanceIndex), tri);
     gl_Position = cascade >= 0 ? frame.shadowMatrices[cascade] * vec4(pos, 1.0) : frame.viewProj * vec4(pos, 1.0);
 }

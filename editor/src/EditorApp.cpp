@@ -3,6 +3,8 @@
 #include <imgui.h>
 #include <imgui_internal.h> // DockBuilder*
 
+#include <cmath>
+
 namespace kaput::editor {
 
 void EditorApp::onInit(Engine& engine) {
@@ -23,6 +25,10 @@ void EditorApp::onInit(Engine& engine) {
             }
         }
     }
+    m_ctx.clusterDebugView = startupClusterDebug;
+    if (startupClusterForest > 0)
+        m_ctx.clusterForest.plant(*m_ctx.sceneRenderer, m_ctx.camera.position, startupClusterForest,
+                                  std::sqrt(static_cast<double>(startupClusterForest)) * 8.0);
     if (m_autoPlay) m_ctx.startPlay();
     log::info("Kaput Studio gotowe. PPM - rozgladanie, WASD - ruch, LPM - zaznaczanie");
 }
@@ -70,6 +76,8 @@ void EditorApp::onGui(Engine& engine) {
 
     // Streaming terenu i floating origin dla aktualnej pozycji kamery (po ruchu w tej klatce).
     m_ctx.sceneRenderer->update(m_ctx.scene, m_ctx.camera.position);
+    m_ctx.clusterForest.update(*m_ctx.sceneRenderer);
+    m_ctx.sceneRenderer->clusters().setDebugView(m_ctx.clusterDebugView);
 
     const std::string title = m_ctx.windowTitle();
     if (title != m_title) {
@@ -105,6 +113,7 @@ bool EditorApp::onDeviceLost(Engine&) {
 
 void EditorApp::onDeviceRestored(Engine& engine) {
     m_ctx.sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
+    m_ctx.clusterForest.onRendererRecreated(); // las testowy staje od nowa w nastepnym onGui
     m_assetRoot.clear(); // ustawimy w nastepnym onUpdate
 }
 

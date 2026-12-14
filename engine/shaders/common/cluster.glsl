@@ -118,7 +118,7 @@ const uint kClusterDebugSoftware = 31u | (6u << 5) | (4u << 10), kClusterDebugHa
 // 2 poziom hierarchii, 3 raster - tu sprzetowy, programowy nadpisuje cluster_resolve).
 vec4 clusterInfo(ClusterInstance inst, uint clusterIndex, MeshCluster cl, vec4 extra, float mode, ClusterGroups groups) {
     uint key = mode > 1.5 ? uint(groups.groups[cl.group].depth) * 0x9E3779B9u : clusterIndex;
-    uint debug = mode > 2.5 ? kClusterDebugHardware : clusterHash(key) & 0xFFFFu;
+    uint debug = abs(mode - 3.0) < 0.5 ? kClusterDebugHardware : clusterHash(key) & 0xFFFFu;
     return vec4(inst.params.x, inst.params.y, extra.z * 7.0 + inst.params.z, float(debug));
 }
 
@@ -127,6 +127,26 @@ vec4 clusterInfo(ClusterInstance inst, uint clusterIndex, MeshCluster cl, vec4 e
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer ClusterVisRead { uvec2 px[]; };
 const uint kClusterVisTriangleBits = 7u;
 uint clusterVisId(uint item, uint tri) { return ((item + 1u) << kClusterVisTriangleBits) | tri; }
+
+// Podglad 5 (overdraw): licznik rasteryzowanych fragmentow na piksel - zaraz za buforem widocznosci (uint).
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ClusterOverdraw { uint count[]; };
+// Adres (lo, hi) + przesuniecie w bajtach, z przeniesieniem.
+uvec2 clusterAddressOffset(uvec2 a, uint bytes) {
+    uint lo = a.x + bytes;
+    return uvec2(lo, a.y + (lo < a.x ? 1u : 0u));
+}
+const float kClusterDebugTriangles = 4.0, kClusterDebugOverdraw = 5.0;
+bool clusterDebugMode(float mode, float m) { return abs(mode - m) < 0.5; }
+// Kolor podgladu trojkata (5 bitow na kanal).
+uint clusterTriangleDebug(uint cluster, uint tri) { return clusterHash(cluster * 128u + tri + 0x51ED27u) & 0xFFFFu; }
+// Mapa ciepla overdraw: 1 niebieski, 2-3 zielony, 4-7 zolty, 8+ czerwony (5 bitow na kanal).
+uint clusterOverdrawDebug(uint count) {
+    float t = clamp(log2(max(float(count), 1.0)) / 3.0, 0.0, 1.0);
+    vec3 c = t < 0.5 ? mix(vec3(0.1, 0.2, 1.0), vec3(0.1, 1.0, 0.2), t * 2.0)
+                     : mix(vec3(1.0, 1.0, 0.1), vec3(1.0, 0.1, 0.05), t * 2.0 - 1.0);
+    uvec3 q = uvec3(round(c * 31.0));
+    return q.r | (q.g << 5) | (q.b << 10);
+}
 
 // Kafle 16 x 16 z klastrami (cluster_classify.comp -> cluster_resolve): polecenie rysowania + lista kafli.
 const uint kClusterTileSize = 16u;

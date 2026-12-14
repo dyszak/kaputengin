@@ -130,6 +130,15 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew
   w zasięgu i drzew odrzuconych jako zasłonięte oraz czas GPU klatki z podziałem na etapy (cienie, teren, trawa,
   drzewa, niebo, TAA…; `docs/PERFORMANCE.md`).
+- **Widok → Wirtualna geometria** – narzędzia potoku klastrów (`docs/ARCHITECTURE.md`):
+  - **Podgląd**: Materiał / Klastry (każdy klaster w innym kolorze) / Poziomy hierarchii (LOD) / Raster
+    (niebieski – sprzętowy, czerwony – programowy) / Trójkąty / Overdraw (ile razy piksel był rasteryzowany:
+    niebieski 1, zielony 2–3, żółty 4–7, czerwony 8+; wymaga bufora widoczności).
+  - **Las testowy**: posadź 1 000 / 20 000 drzew wokół kamery, usuń (pełne siatki drzew jako wirtualna geometria;
+    nie zapisuje się w scenie – do sprawdzania wydajności i podglądów, dopóki Party nie są klastrami).
+  - W statystykach widoku (gdy są klastry): instancje w kadrze, klastry i trójkąty po odrzuceniu (w tym z rastra
+    programowego), w cieniach, zasłonięte (Hi-Z) i tryb (bufor widoczności / rysowanie bezpośrednie).
+  - Z linii poleceń: `kaputstudio.exe --cluster-forest 2000 --cluster-debug 5`.
 
 ## Materiały (własne shadery)
 

@@ -55,7 +55,12 @@ void main() {
     vec2 uv = vec2(v0.a.w, v0.b.w) * b.x + vec2(v1.a.w, v1.b.w) * b.y + vec2(v2.a.w, v2.b.w) * b.z;
     vec4 extra = v0.c * b.x + v1.c * b.y + v2.c * b.z;
     vec4 info = clusterInfo(inst, entry.y, cl, extra, pc.params.z, ClusterGroups(pc.groups));
-    if (pc.params.z > 2.5 && item >= uint(pc.params.w)) info.w = float(kClusterDebugSoftware);
+    if (clusterDebugMode(pc.params.z, 3.0) && item >= uint(pc.params.w)) info.w = float(kClusterDebugSoftware);
+    if (clusterDebugMode(pc.params.z, kClusterDebugTriangles)) info.w = float(clusterTriangleDebug(entry.y, tri));
+    if (clusterDebugMode(pc.params.z, kClusterDebugOverdraw)) {
+        uint pixels = uint(pc.params.y) * uint(frame.viewport.y);
+        info.w = float(clusterOverdrawDebug(ClusterOverdraw(clusterAddressOffset(pc.vis, pixels * 8u)).count[p.y * uint(pc.params.y) + p.x]));
+    }
     outColor = clusterShade(pos, n, uv, extra, info, pc.params.z);
     gl_FragDepth = depth;
 }

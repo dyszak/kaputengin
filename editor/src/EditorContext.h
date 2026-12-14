@@ -10,6 +10,7 @@
 #include <kaput/core/Log.h>
 #include <kaput/physics/PhysicsWorld.h>
 #include <kaput/render/SceneRenderer.h>
+#include <kaput/render/ClusterTestForest.h>
 #include <kaput/scene/Scene.h>
 #include <kaput/scripting/ScriptEngine.h>
 
@@ -100,6 +101,10 @@ struct EditorContext {
     SnapSettings snap;
     bool wireframe = false;
     bool showStats = true;
+    // Wirtualna geometria (Widok > Wirtualna geometria): las testowy klastrow i tryb podgladu ClusterRenderer
+    // (0 material, 1 klastry, 2 poziomy hierarchii, 3 raster, 4 trojkaty, 5 overdraw). Nie zapisywane w scenie.
+    ClusterTestForest clusterForest;
+    int clusterDebugView = 0;
 
     // Tryb Graj: kopia sceny sprzed startu + fizyka + skrypty. Stop przywraca kopie.
     bool playing = false;

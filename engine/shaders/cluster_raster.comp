@@ -69,6 +69,8 @@ void main() {
     uint64_t id = uint64_t(clusterVisId(uint(pc.params.y) + local, t));
     uint width = uint(pc.params.w);
     ClusterVisWrite vis = ClusterVisWrite(pc.vis);
+    bool overdraw = clusterDebugMode(pc.params.z, kClusterDebugOverdraw);
+    ClusterOverdraw counts = ClusterOverdraw(clusterAddressOffset(pc.vis, width * uint(size.y) * 8u));
 
     for (int y = a.y; y <= b.y; ++y) {
         for (int x = a.x; x <= b.x; ++x) {
@@ -77,6 +79,7 @@ void main() {
             if (min(w.x, min(w.y, w.z)) < 0.0) continue;
             float z = dot(w, vec3(p0.z, p1.z, p2.z));
             if (z <= 0.0) continue;
+            if (overdraw) atomicAdd(counts.count[uint(y) * width + uint(x)], 1u);
             if (surface >= 1.0) {
                 vec3 pw = w * vec3(p0.w, p1.w, p2.w);
                 vec2 uv = (uv0 * pw.x + uv1 * pw.y + uv2 * pw.z) / (pw.x + pw.y + pw.z);

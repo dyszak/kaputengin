@@ -7,6 +7,7 @@
 
 #include <kaput/core/Log.h>
 
+#include <cstdlib>
 #include <string>
 #include <string_view>
 
@@ -24,15 +25,20 @@ int main(int argc, char** argv) {
         bool autoPlay = false;
         bool testTdr = false;
         std::string script;
+        int forest = 0, clusterDebug = 0;
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg = argv[i];
             if (arg == "--play") autoPlay = true;
             else if (arg == "--script" && i + 1 < argc) script = argv[++i];
             else if (arg == "--test-tdr") testTdr = true;
+            else if (arg == "--cluster-forest" && i + 1 < argc) forest = std::atoi(argv[++i]);
+            else if (arg == "--cluster-debug" && i + 1 < argc) clusterDebug = std::atoi(argv[++i]);
             else scenePath = arg;
         }
         kaput::editor::EditorApp app(scenePath, autoPlay, script);
         app.testDeviceLost = testTdr;
+        app.startupClusterForest = forest; // Widok > Wirtualna geometria (do testow i pomiarow)
+        app.startupClusterDebug = clusterDebug;
         return engine.run(app);
     } catch (const std::exception& e) {
         kaput::log::error("Fatal: {}", e.what());

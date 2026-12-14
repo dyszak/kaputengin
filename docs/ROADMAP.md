@@ -153,9 +153,13 @@
        1,75 → 0,62 ms; razem z wyborem i cieniowaniem klastry kosztują tu 0,88 ms wobec 3,25 ms w 1.7b).
        Cienie zostają sprzętowe: ich koszt to wypełnianie bliskich kaskad dużymi klastrami (1.7c2), raster
        programowy cieni wejdzie razem ze stronami VSM (1.12).
-     - [ ] 1.7e **Narzędzia** – wizualizacje w edytorze (klastry, trójkąty, poziomy hierarchii, overdraw, raster
+     - [x] 1.7e **Narzędzia** – wizualizacje w edytorze (klastry, trójkąty, poziomy hierarchii, overdraw, raster
        sprzętowy / programowy), statystyki (klastry, trójkąty po odrzuceniu), przełączniki w `GraphicsSettings`
        (próg błędu w px w presetach, raster programowy).
+       Wynik: Widok → Wirtualna geometria (6 podglądów, las testowy 1 000 / 20 000 drzew – `ClusterTestForest`,
+       wspólny z openworld), statystyki klastrów w widoku, `kaputstudio --cluster-forest/--cluster-debug`.
+       Przełączniki z 1.7b–d w menu Grafika (próg w px i w tekselach w presetach). Podglądy nic nie kosztują, gdy są
+       wyłączone (overdraw: +0,09 ms tylko w swoim trybie).
    - [ ] 1.8 **Party i modele w klastrach** – prymitywy Partów i (po imporcie glTF, pkt 3) modele jako zasoby
      klastrowe; instancje Partów w buforze GPU aktualizowanym tylko przy zmianach (ruchome – osobna lista z
      wektorami ruchu); `MeshRenderer` rysuje przez ten sam potok; distance culling (`drawDistance`,

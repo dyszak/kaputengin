@@ -62,7 +62,7 @@ public:
     void setInstances(std::vector<ClusterInstance> instances);
     [[nodiscard]] const std::vector<ClusterInstance>& instances() const { return m_instances; }
     // Podglad: 0 = material, 1 = kolor klastra, 2 = kolor poziomu hierarchii, 3 = raster (programowy czerwony,
-    // sprzetowy niebieski).
+    // sprzetowy niebieski), 4 = trojkaty, 5 = overdraw (fragmenty na piksel; tylko z buforem widocznosci).
     void setDebugView(int mode) { m_debugView = mode; }
     // Prog rastra programowego: promien sfery klastra na ekranie (px); mniejsze klastry - compute.
     void setSoftwareRasterPixels(float px) { m_softwarePixels = px; }

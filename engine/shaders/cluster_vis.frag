@@ -23,10 +23,14 @@ layout(location = 4) flat in vec4 vInfo;
 layout(location = 5) flat in uint vVisId;
 
 void main() {
-    float surface = clusterSurface(vExtra);
-    if (surface >= 1.0 && !treeLeafCovered(vUv, surface, vInfo.z)) return;
     uvec2 p = uvec2(gl_FragCoord.xy);
     uint index = p.y * uint(pc.params.w) + p.x;
+    if (clusterDebugMode(pc.params.z, kClusterDebugOverdraw)) {
+        uint pixels = uint(pc.params.w) * uint(frame.viewport.y);
+        atomicAdd(ClusterOverdraw(clusterAddressOffset(pc.vis, pixels * 8u)).count[index], 1u);
+    }
+    float surface = clusterSurface(vExtra);
+    if (surface >= 1.0 && !treeLeafCovered(vUv, surface, vInfo.z)) return;
     uint64_t value = (uint64_t(floatBitsToUint(gl_FragCoord.z)) << 32) | uint64_t(vVisId);
     ClusterVisWrite vis = ClusterVisWrite(pc.vis);
     if (vis.px[index] >= value) return; // tanszy odczyt przed atomikiem (las: duzo nakladania)

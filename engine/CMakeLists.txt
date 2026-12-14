@@ -79,6 +79,7 @@ add_library(kaput STATIC
     src/render/DepthPyramid.cpp
     src/render/GpuTimer.cpp
     src/render/ClusterRenderer.cpp
+    src/render/ClusterTestForest.cpp
     src/camera/FlyCamera.cpp
     src/ui/ImGuiLayer.cpp
 )

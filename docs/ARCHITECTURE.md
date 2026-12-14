@@ -129,6 +129,12 @@ Renderer::endFrame                    submit + present
   z rysowaniem bezpośrednim), `gl_FragDepth` z bufora. Wymaga `vk::Context::int64Atomics()`
   (`shaderBufferInt64Atomics`); `GraphicsSettings::visibilityBuffer`. Cienie i drugi przebieg Hi-Z – rysowanie
   bezpośrednie.
+- **Narzędzia wirtualnej geometrii** (1.7e): `ClusterRenderer::setDebugView` – 0 materiał, 1 klastry, 2 poziomy
+  hierarchii, 3 raster sprzętowy/programowy, 4 trójkąty, 5 overdraw (liczniki `uint` na piksel zaraz za buforem
+  widoczności, zerowane i zwiększane tylko w tym trybie: `cluster_vis.frag` i `cluster_raster.comp`, mapa ciepła
+  w `cluster_resolve`; tryby 3–5 kolorują piksel w `clusterInfo` / resolve). `render/ClusterTestForest` – las testowy
+  (siatki z `TreeGenerator` → `ClusterMesh`, instancje stawiane, gdy teren się wczyta; po utracie urządzenia
+  `onRendererRecreated` buduje go od nowa), używany przez edytor (Widok → Wirtualna geometria) i openworld.
 - **Raster programowy klastrów** (1.7d, `cluster_raster.comp`): w `cluster_cull.comp` klaster kadru, którego
   sfera ma na ekranie promień < `ClusterRenderer::softwareRasterPixels()` (8 px) i leży cała przed bliską
   płaszczyzną, trafia do drugiej połowy listy kadru (`kClusterSoftwareCommand` = dispatch pośredni; pierwsza

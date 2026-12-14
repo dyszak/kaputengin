@@ -67,6 +67,7 @@ struct ResolvePush { // common/cluster_resolve.glsl: Push
 };
 static_assert(sizeof(ResolvePush) == 96 && offsetof(ResolvePush, params) == 80);
 constexpr std::uint32_t kTileSize = 16; // common/cluster.glsl: kClusterTileSize
+constexpr int kDebugOverdraw = 5;       // common/cluster.glsl: kClusterDebugOverdraw
 
 struct StateHeader { // common/cluster.glsl: ClusterState (bez list)
     glm::uvec4 commands[11];
@@ -558,7 +559,8 @@ void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
     if (!m_vis || ext.width != m_visExtent.width || ext.height != m_visExtent.height) {
         m_renderer.destroyBuffer(m_vis);
         m_renderer.destroyBuffer(m_tiles);
-        m_vis = m_renderer.createDeviceBuffer(VkDeviceSize(ext.width) * ext.height * sizeof(std::uint64_t),
+        // Bufor widocznosci + liczniki overdraw (podglad 5) zaraz za nim.
+        m_vis = m_renderer.createDeviceBuffer(VkDeviceSize(ext.width) * ext.height * (sizeof(std::uint64_t) + sizeof(std::uint32_t)),
                                               kAddressed | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         m_tiles = m_renderer.createDeviceBuffer(sizeof(glm::uvec4) + VkDeviceSize(tilesX) * tilesY * sizeof(std::uint32_t),
                                                 kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
@@ -570,7 +572,8 @@ void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
                            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                   0, VK_PIPELINE_STAGE_2_COPY_BIT, 0);
-    vkCmdFillBuffer(cmd, m_vis.buffer, 0, VK_WHOLE_SIZE, 0);
+    const VkDeviceSize visBytes = VkDeviceSize(ext.width) * ext.height * sizeof(std::uint64_t);
+    vkCmdFillBuffer(cmd, m_vis.buffer, 0, m_debugView == kDebugOverdraw ? VK_WHOLE_SIZE : visBytes, 0);
     const glm::uvec4 command(6u, 0u, 0u, 0u);
     vkCmdUpdateBuffer(cmd, m_tiles.buffer, 0, sizeof(command), &command);
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -603,7 +606,7 @@ void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
         splitAddress(m_renderer.bufferAddress(m_groups), raster.groups);
         splitAddress(m_renderer.bufferAddress(m_vis), raster.vis);
         raster.params = glm::vec4(static_cast<float>(itemBase(0) + kDrawCapacity / 2), static_cast<float>(kDrawCapacity / 2),
-                                  0.0f, static_cast<float>(ext.width));
+                                  static_cast<float>(m_debugView), static_cast<float>(ext.width));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_rasterPipeline);
         const VkDescriptorSet frameSet = m_renderer.frameSet();
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_rasterLayout, 0, 1, &frameSet, 0, nullptr);

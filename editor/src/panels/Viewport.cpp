@@ -176,6 +176,14 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
         ImGui::Text("Party: %zu/%zu (odrzucone z odległości: %zu)", s.meshes.drawnParts, s.meshes.parts,
                     s.meshes.distanceCulled);
         ImGui::Text("Światła: %u", s.lights);
+        if (s.clusters.instances > 0) {
+            const auto& c = s.clusters;
+            ImGui::Text("Klastry: %zu/%zu instancji, %zu klastrów, %zu tys. trójkątów (programowo: %zu klastrów)",
+                        c.visibleInstances, c.instances, c.clusters, c.triangles / 1000, c.softwareClusters);
+            ImGui::Text("  cienie: %zu klastrów, %zu tys. trójkątów; zasłonięte (Hi-Z): %zu; %s", c.shadowClusters,
+                        c.shadowTriangles / 1000, c.occluded,
+                        c.visibilityBuffer ? "bufor widoczności" : "rysowanie bezpośrednie");
+        }
         // Czas GPU per etap klatki (timestampy, wygladzone); pomijamy etapy ponizej 0,05 ms.
         const GpuTimings& gpu = ctx.engine->renderer().gpuTimings();
         if (gpu.available) {

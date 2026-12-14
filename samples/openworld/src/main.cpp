@@ -33,8 +33,7 @@
 #include <kaput/Engine.h>
 #include <kaput/camera/FlyCamera.h>
 #include <kaput/core/Log.h>
-#include <kaput/geometry/ClusterMesh.h>
-#include <kaput/geometry/TreeGenerator.h>
+#include <kaput/render/ClusterTestForest.h>
 #include <kaput/render/SceneRenderer.h>
 #include <kaput/scene/Scene.h>
 
@@ -133,7 +132,7 @@ public:
             }
         }
 
-        if (!m_clusterPending.empty()) placeClusterTrees();
+        m_clusterForest.update(*m_sceneRenderer);
         m_time += dt;
         scene::Entity block{m_block, &m_scene};
         block.transform().position.x = -30.0 + 45.0 * std::sin(m_time * 0.8);
@@ -193,67 +192,12 @@ public:
 private:
     enum class Bench { Loading, Warmup, Measure };
 
-    // Zasoby klastrowe z pelnych siatek drzew (TreeGenerator, LOD 0) + wiatr jako dane wierzcholka (material drzew).
+    // Las testowy klastrow (ClusterTestForest) wokol punktu startu.
     void createClusterTrees() {
-        const auto start = std::chrono::steady_clock::now();
         ClusterRenderer& clusters = m_sceneRenderer->clusters();
         clusters.setDebugView(m_clusterDebug);
         if (m_clusterSoftwarePixels >= 0.0f) clusters.setSoftwareRasterPixels(m_clusterSoftwarePixels);
-        std::size_t triangles = 0, clusterCount = 0;
-        for (int kind = 0; kind < geometry::kTreeKinds; ++kind) {
-            const geometry::TreeMesh tree = geometry::generateTree(kind, 0);
-            geometry::MeshData mesh;
-            std::vector<glm::vec4> wind;
-            mesh.vertices.reserve(tree.vertices.size());
-            for (const geometry::TreeVertex& v : tree.vertices) {
-                mesh.vertices.push_back({v.position, v.normal, v.uv});
-                wind.push_back(v.wind);
-            }
-            mesh.indices = tree.indices;
-            geometry::ClusterMesh cm = geometry::buildClusterMesh(mesh);
-            cm.extra = std::move(wind);
-            triangles += cm.sourceTriangles;
-            clusterCount += cm.clusters.size();
-            clusters.addMesh(std::move(cm), false); // karty lisci dwustronne
-        }
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        log::info("Cluster trees: {} kinds, {} triangles, {} clusters (all levels), built in {:.0f} ms",
-                  geometry::kTreeKinds, triangles, clusterCount, ms);
-        std::mt19937 rng(1234);
-        std::uniform_real_distribution<double> u(-1.0, 1.0);
-        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
-        for (int i = 0; i < m_clusterTreeCount; ++i) {
-            ClusterInstance inst;
-            double x, z;
-            do {
-                x = u(rng);
-                z = u(rng);
-            } while (x * x + z * z > 1.0);
-            inst.position = {m_start.x + x * m_clusterRadius, 0.0, m_start.z + z * m_clusterRadius};
-            inst.mesh = static_cast<std::uint32_t>(i % geometry::kTreeKinds);
-            inst.rotation = glm::angleAxis(u01(rng) * 6.2831853f, glm::vec3(0.0f, 1.0f, 0.0f));
-            inst.scale = 0.8f + 0.4f * u01(rng);
-            inst.params = glm::vec4(static_cast<float>(inst.mesh / geometry::kTreeVariants), u01(rng), u01(rng) * 13.0f, 0.0f);
-            m_clusterPending.push_back(inst);
-        }
-    }
-
-    // Drzewa stawiane na terenie, gdy jego wysokosc w danym miejscu jest juz znana (teren wczytywany w tle).
-    void placeClusterTrees() {
-        std::vector<ClusterInstance> waiting;
-        bool added = false;
-        for (ClusterInstance& inst : m_clusterPending) {
-            if (auto h = m_sceneRenderer->terrainHeight(inst.position.x, inst.position.z)) {
-                if (*h < 1.5) continue; // morze na poziomie 0 i plaze
-                inst.position.y = *h - 0.2;
-                m_clusterPlaced.push_back(inst);
-                added = true;
-            } else {
-                waiting.push_back(inst);
-            }
-        }
-        m_clusterPending.swap(waiting);
-        if (added) m_sceneRenderer->clusters().setInstances(m_clusterPlaced);
+        m_clusterForest.plant(*m_sceneRenderer, m_start, m_clusterTreeCount, m_clusterRadius);
     }
 
     void updateBenchmark(Engine& engine, double dt) {
@@ -344,7 +288,7 @@ private:
     double m_clusterRadius = 400.0;
     int m_clusterDebug = 0;
     float m_clusterSoftwarePixels = -1.0f; // < 0 = domyslny prog ClusterRenderer
-    std::vector<ClusterInstance> m_clusterPending, m_clusterPlaced;
+    ClusterTestForest m_clusterForest;
     // Tryb pomiaru (--bench).
     double m_benchSeconds = 0.0;
     std::string m_benchOut, m_benchLabel;

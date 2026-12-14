@@ -166,3 +166,15 @@ Końcowo (próg 8 px):
 - Klastry razem (wybór + widoczność + cieniowanie) dla 100 tys. drzew z góry: **0,88 ms** (1.7b: 3,25 ms).
 - Gęsty las z bliska nie korzysta (klastry duże na ekranie) – tam liczą się cienie (10,4 ms).
 - Po 1.7d największe koszty klatki z lasem: niebo i chmury (5–6,5 ms), cienie (2,2–3,2 ms; gęsty las 10,4 ms).
+
+## 1.7e – narzędzia wirtualnej geometrii
+
+100 tys. drzew z góry, Epicka, 1600 × 900 – koszt podglądów (Widoczność / cieniowanie klastrów, ms):
+
+| Podgląd | Widoczność | Cieniowanie |
+|---|---|---|
+| Materiał (normalnie) | 0.64 | 0.14 |
+| Trójkąty | 0.64 | 0.08 |
+| Overdraw | 0.73 | 0.09 |
+
+Bez regresji względem 1.7d; liczniki overdraw zerowane i zapisywane tylko w trybie 5.

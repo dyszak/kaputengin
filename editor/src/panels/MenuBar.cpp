@@ -11,6 +11,46 @@
 #include <imgui.h>
 
 namespace kaput::editor {
+
+namespace {
+
+// Widok > Wirtualna geometria: podglady potoku klastrow (ROADMAP 1.7e) i las testowy (do czasu Partow
+// w klastrach, 1.8, jedyna zawartosc rysowana klastrami).
+void drawVirtualGeometryMenu(EditorContext& ctx) {
+    if (!ImGui::BeginMenu("Wirtualna geometria")) return;
+    ImGui::SeparatorText("Podgląd");
+    const std::pair<int, const char*> views[] = {
+        {0, "Materiał"}, {1, "Klastry"}, {2, "Poziomy hierarchii (LOD)"}, {3, "Raster: sprzętowy / programowy"},
+        {4, "Trójkąty"}, {5, "Overdraw"}};
+    const char* tips[] = {
+        "Zwykły obraz.",
+        "Każdy klaster (do 128 trójkątów) w innym kolorze – widać, jak siatka dzieli się na klastry.",
+        "Kolor = poziom hierarchii uproszczeń: z daleka klastry z wyższych (prostszych) poziomów.",
+        "Niebieskie klastry rysuje karta graficzna, czerwone – raster programowy (małe, dalekie klastry).",
+        "Każdy trójkąt w innym kolorze – gęstość siatki na ekranie (przy dobrym cięciu trójkąty mają\npodobną "
+        "wielkość niezależnie od odległości).",
+        "Ile razy piksel został zrasteryzowany: niebieski 1, zielony 2–3, żółty 4–7, czerwony 8+.\nWymaga bufora "
+        "widoczności."};
+    for (const auto& [mode, label] : views) {
+        if (ImGui::MenuItem(label, nullptr, ctx.clusterDebugView == mode)) ctx.clusterDebugView = mode;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tips[mode]);
+    }
+    ImGui::SeparatorText("Las testowy");
+    const world::WorldPos center = ctx.camera.position;
+    if (ImGui::MenuItem("Posadź 1 000 drzew wokół kamery")) ctx.clusterForest.plant(*ctx.sceneRenderer, center, 1000, 150.0);
+    if (ImGui::MenuItem("Posadź 20 000 drzew wokół kamery"))
+        ctx.clusterForest.plant(*ctx.sceneRenderer, center, 20000, 1200.0);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Pełne siatki drzew (9 gatunków/wariantów) rysowane wirtualną geometrią.\n"
+                          "Nie zapisują się w scenie – służą do sprawdzania wydajności i podglądów.");
+    if (ImGui::MenuItem("Usuń las testowy", nullptr, false, !ctx.clusterForest.empty()))
+        ctx.clusterForest.clear(*ctx.sceneRenderer);
+    if (!ctx.clusterForest.empty())
+        ImGui::TextDisabled("%zu drzew (czeka na teren: %zu)", ctx.clusterForest.planted(), ctx.clusterForest.pending());
+    ImGui::EndMenu();
+}
+
+} // namespace
 namespace {
 
 // Bufor sciezki dla okien "Otworz" / "Zapisz jako".
@@ -97,6 +137,7 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
         ImGui::Separator();
         ImGui::MenuItem("Statystyki", nullptr, &ctx.showStats);
         ImGui::MenuItem("Siatka (wireframe)", "F1", &ctx.wireframe);
+        drawVirtualGeometryMenu(ctx);
         if (ImGui::BeginMenu("Grafika")) {
             // Skalowalnosc (jak Scalability w UE): presety i pojedyncze opcje; ustawienia komputera, nie sceny.
             Renderer& r = ctx.engine->renderer();

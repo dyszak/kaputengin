@@ -47,6 +47,8 @@ private:
     std::string m_startupScript;
     bool m_autoPlay = false;
 public:
+    int startupClusterForest = 0; // --cluster-forest <n>: las testowy klastrow wokol kamery
+    int startupClusterDebug = 0;  // --cluster-debug <tryb>: podglad wirtualnej geometrii
     bool testDeviceLost = false; // --test-tdr: symulowana utrata GPU po starcie (test odtwarzania)
 private:
     std::string m_title;
