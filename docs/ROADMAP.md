@@ -204,8 +204,11 @@
      - [x] 1.9a2 **Tańsze cienie liści** – mnożnik progu cieni dla zasobów z liśćmi (`foliageShadowError`,
        presety 6/4/3/2, menu Widok) i pomijanie dalszych kaskad, do których cień drzewa nie sięga. Epicka:
        cienie lasu testowego 10,1 → 6,3 ms (3000 drzew), 7,4 → 4,2 ms (600 drzew), bez widocznej różnicy.
-     - [ ] 1.9b **Las świata w klastrach** – `tree_cull.comp` wypisuje instancje klastrowe (bez danych z CPU),
-       siatki gatunków budowane w `JobSystem`, cienie z tej samej hierarchii.
+     - [x] 1.9b **Las świata w klastrach** – `tree_cull.comp` (etap 3) wypisuje instancje klastrowe na GPU (bez
+       danych z CPU) za instancjami CPU w buforze klastrów (teraz w pamięci GPU), siatki 32 gatunków/odmian
+       budowane w `JobSystem`, cienie z tej samej hierarchii, pnie w fizyce z drzew geometrycznych
+       (`GraphicsSettings::clusterForest`, menu Widok). Korzenie poziomów DAG odrzucane już w etapie instancji.
+       Z daleka koszt jak impostory (+0,3–1 ms), las z bliska na Epickiej +4,7 ms (głównie cienie).
      - [ ] 1.9c **Wiatr w klastrach, koniec impostorów** – deformacja w `cluster.vert`/rastrze programowym
        (obrys powiększony o wychylenie), wektory ruchu; usunięcie impostorów, siatek LOD i kart z `TreeRenderer`.
    - [ ] 1.10 **Woksele dla daleka** – każdy zasób (rodzaj drzewa, model) wypiekany do rzadkich wokseli (pokrycie,

@@ -262,7 +262,24 @@ Renderer::endFrame                    submit + present
     `beginTransparentPass` (przed wodą; w kopii sceny i SSAO ich nie ma – tylko w klatce odsłonięcia). Wektory
     ruchu obejmują oba komplety. Liczba odrzuconych – w statystykach (odczyt z GPU z opóźnieniem klatek w locie);
   - **koszt**: `treeDistance` / `treeDetail` w presetach (Niska 500 m / 0,5 … Epicka 2,5 km / 1,5); pojemności
-    kubełków stałe (`TreeRenderer.cpp`: `kCaps`), nadmiar instancji jest pomijany.
+    kubełków stałe (`TreeRenderer.cpp`: `kCaps`), nadmiar instancji jest pomijany;
+  - **las w wirtualnej geometrii** (1.9b, `GraphicsSettings::clusterForest`, domyślnie we wszystkich presetach):
+    każde miejsce ma też drzewo geometryczne (`TreeInstance::geoKind` = `TreeType` × 4 + odmiana, dwa dodatkowe
+    losowania na końcu `placeTree`/`forestPlace` – wcześniejsze bez zmian; liściaste → dąb/buk/brzoza/młode/martwe,
+    iglaste → sosna/świerk, krzewy → krzew). `SceneRenderer::updateClusterForest` buduje 32 siatki
+    (`geometry::buildTreeClusterMesh`) w `JobSystem`, dodaje je do `ClusterRenderer` (`addMesh(..., false, true)` –
+    zasoby z liśćmi) i podaje `TreeRenderer::setClusterKinds` (zasób, sfera, mnożnik zasięgu: krzew ×0,25, młode
+    ×0,5). Do tego czasu (i z wyłączonym przełącznikiem) – stare drzewa. Z `TreeParams::clusters` `prepare` robi
+    tylko etap 0 (komórki, bez Hi-Z), a `ClusterRenderer` w swoim `prepare` woła generator
+    (`setInstanceGenerator`): `TreeRenderer::generateClusterInstances` = etap 3 `tree_cull.comp` – drzewo
+    z ziarna, zasięg, kadr lub kaskady cieni → `ClusterInstance` + `Extra` w buforze instancji klastrów za
+    instancjami CPU (grupa rezerwuje miejsce jednym `atomicAdd`, licznik i liczba grup w nagłówku
+    `ClusterState::generated`, pojemność `kClusterInstanceCapacity` = 131 072). Dalej wszystko jak dla innych
+    instancji klastrowych: etap 0 `cluster_cull.comp` (dispatch pośredni z nagłówka), cięcie hierarchii, Hi-Z
+    w dwóch przebiegach na klastrach, cienie z tej samej hierarchii (`foliageShadowError`). Bufor instancji
+    klastrów jest w pamięci GPU (`createDeviceBuffer`); instancje CPU idą przez mapowany bufor pośredni klatki
+    (kopie zmienionych slotów). Fizyka stawia pnie drzew geometrycznych (`geometry::treeTrunk` – promień
+    i wysokość do pierwszych gałęzi bez budowania siatki). Wiatru w klastrach jeszcze nie ma (1.9c).
 - **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
   z mapy „pogody” (szum 2D, próg wg `LightingSettings::cloudCover`) i szumu 3D (erozja), raymarching w `sky.frag`
   (`GraphicsSettings::cloudSteps`: 0 = płaska warstwa, 16/32/64; więcej kroków przy horyzoncie), światło: słońce

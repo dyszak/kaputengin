@@ -6,8 +6,9 @@
 #include "common/cluster.glsl"
 
 // Wybor klastrow wirtualnej geometrii (ClusterRenderer). Etapy (pc.cfg.x):
-//   0 - instancje: watek na instancje; sfera zasobu w kadrze lub w kaskadach cieni -> korzenie BVH grup
-//       (po jednym na poziom DAG) do kolejki 0.
+//   0 - instancje: watek na instancje (pc.cfg.y = 0: instancje CPU, 1: generowane na GPU - dispatch posredni
+//       z naglowka generated); sfera zasobu w kadrze lub w kaskadach cieni -> korzenie BVH grup (po jednym na
+//       poziom DAG, bez poziomow w calosci za szczegolowych - ten sam test, co w etapie 1) do kolejki 0.
 //   1 - wezly (pc.cfg.y = numer etapu s, dispatch posredni z naglowka kolejki s): blad rzutowany wezla <= prog ->
 //       poddrzewo pominiete (za szczegolowe); wezel wewnetrzny -> dzieci do kolejki s + 1; lisc (grupa) ->
 //       klastry grupy, ktorych wlasny blad <= prog (ciecie DAG jak geometry::selectClusters). Klaster: kadr,
@@ -141,7 +142,13 @@ bool sphereOccluded(vec3 c, float r, mat4 viewProj) { return kaputHiZOccluded(c 
 
 void instances() {
     uint i = gl_GlobalInvocationID.x;
-    if (i >= uint(pc.view.z)) return;
+    if (pc.cfg.y == 1u) {
+        ClusterState st = ClusterState(pc.state);
+        if (i >= min(st.generated.w, st.generatedInfo.y)) return;
+        i += st.generatedInfo.x;
+    } else if (i >= uint(pc.view.z)) {
+        return;
+    }
     ClusterInstance inst = ClusterInstances(pc.instances).inst[i];
     if ((inst.info.x & kClusterInstanceHidden) != 0u) return; // wolny slot
     ClusterAsset asset = ClusterAssets(pc.assets).assets[clusterMesh(inst)];
@@ -153,7 +160,14 @@ void instances() {
     if ((inst.info.x & kClusterInstanceSmallCull) != 0u && r * pc.view.x < pc.raster.z * dist) return;
     if (!sphereInFrustum(c, r) && cascadeMask(c, r) == 0u) return;
     atomicAdd(ClusterState(pc.state).counters2.x, 1u);
-    for (uint l = 0u; l < asset.levelCount; ++l) appendQueue(0u, uvec2(i, asset.rootNode + l));
+    vec3 camLocal = clusterToLocal(inst, pc.camera.xyz);
+    float znear = pc.view.y / inst.posScale.w;
+    float aniso = clusterAnisotropy(inst);
+    for (uint l = 0u; l < asset.levelCount; ++l) {
+        ClusterNode root = ClusterNodes(pc.nodes).nodes[asset.rootNode + l];
+        if (clusterProjectedError(root.sphere, root.error, camLocal, pc.view.x, znear) * aniso <= pc.camera.w) continue;
+        appendQueue(0u, uvec2(i, asset.rootNode + l));
+    }
 }
 
 // Ciecie cieni kaskady k: blad dopuszczalny, gdy wystarcza kamerze ALBO jest mniejszy niz prog w tekselach

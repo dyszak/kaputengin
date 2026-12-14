@@ -3,9 +3,12 @@
 #include "kaput/world/Vegetation.h"
 
 #include "kaput/core/Log.h"
+#include "kaput/geometry/TreeGeometry.h"
 #include "kaput/math/ShadowCascades.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -29,6 +32,62 @@ SceneRenderer::~SceneRenderer() {
     m_meshRenderer.reset();
     m_environment.reset();
     m_textures.reset();
+}
+
+struct SceneRenderer::ForestMeshes {
+    std::array<geometry::ClusterMesh, geometry::kTreeGeometryKinds> meshes;
+    std::atomic<int> done{0};
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+};
+
+bool SceneRenderer::updateClusterForest(bool wanted) {
+    if (wanted && !m_forestMeshes && !m_forestRegistered) {
+        // Siatki gatunkow (z hierarchia klastrow) w watkach - kilkadziesiat ms kazda; do tego czasu stare drzewa.
+        m_forestMeshes = std::make_shared<ForestMeshes>();
+        for (int kind = 0; kind < geometry::kTreeGeometryKinds; ++kind)
+            m_jobs.submit([state = m_forestMeshes, kind] {
+                state->meshes[static_cast<std::size_t>(kind)] =
+                    geometry::buildTreeClusterMesh(geometry::treeTypeOf(kind), kind % geometry::kTreeTypeVariants);
+                state->done.fetch_add(1, std::memory_order_release);
+            });
+    }
+    if (m_forestMeshes && m_forestMeshes->done.load(std::memory_order_acquire) == geometry::kTreeGeometryKinds) {
+        std::vector<ClusterTreeKind> kinds;
+        std::size_t triangles = 0;
+        for (int kind = 0; kind < geometry::kTreeGeometryKinds; ++kind) {
+            geometry::ClusterMesh& mesh = m_forestMeshes->meshes[static_cast<std::size_t>(kind)];
+            const geometry::TreeType type = geometry::treeTypeOf(kind);
+            triangles += mesh.sourceTriangles;
+            ClusterTreeKind k;
+            k.sphere = mesh.bounds;
+            k.top = mesh.bounds.y + mesh.bounds.w;
+            k.halfWidth = mesh.bounds.w;
+            // Krzewy i mlode drzewa - krotszy zasieg (jak stare krzewy).
+            k.distanceScale = type == geometry::TreeType::Bush ? 0.25f : type == geometry::TreeType::Sapling ? 0.5f : 1.0f;
+            k.species = static_cast<float>(geometry::kTreeTypeShaderBase + static_cast<int>(type));
+            k.mesh = m_clusterRenderer->addMesh(std::move(mesh), false, true);
+            kinds.push_back(k);
+        }
+        m_treeRenderer->setClusterKinds(kinds);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                    m_forestMeshes->start).count();
+        log::info("Las w wirtualnej geometrii: {} rodzajow drzew, {} trojkatow, {:.0f} ms", kinds.size(), triangles, ms);
+        m_forestMeshes.reset();
+        m_forestRegistered = true;
+    }
+    const bool ready = wanted && m_forestRegistered;
+    if (ready != m_forestGenerator) {
+        m_forestGenerator = ready;
+        if (ready)
+            m_clusterRenderer->setInstanceGenerator(
+                TreeRenderer::kClusterInstanceCapacity,
+                [this](VkCommandBuffer cmd, const ClusterRenderer::GeneratedInstances& target) {
+                    m_treeRenderer->generateClusterInstances(cmd, target);
+                });
+        else
+            m_clusterRenderer->setInstanceGenerator(0, {});
+    }
+    return ready && m_clusterRenderer->canDraw();
 }
 
 void SceneRenderer::rebuildTerrain(const scene::TerrainSettings& settings) {
@@ -201,11 +260,13 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const bool grassShadows = grass && grassParams.shadows;
     // Drzewa: wybor i poziomy szczegolowosci na GPU (compute), jak trawa.
     const bool trees = terrain.enabled && terrain.trees && !options.wireframe;
+    const bool clusterForest = updateClusterForest(trees && m_renderer.graphics().clusterForest);
     const TreeParams treeParams{.distance = trees ? m_renderer.graphics().treeDistance : 0.0f,
                                 .detail = m_renderer.graphics().treeDetail,
                                 .density = terrain.forestDensity,
                                 .wind = terrain.wind,
-                                .shadowDistance = shadows ? shadowDistance : 0.0f};
+                                .shadowDistance = shadows ? shadowDistance : 0.0f,
+                                .clusters = clusterForest};
     // Odrzucanie zaslonietych: przebieg 1 z piramida Hi-Z poprzedniej klatki, przebieg 2 po nieprzezroczystych.
     m_renderer.gpuPhase(GpuPhase::TreeCull);
     m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams,

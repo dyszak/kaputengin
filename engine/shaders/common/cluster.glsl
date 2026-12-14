@@ -133,6 +133,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterStat
     uvec4 counters;                // x klastry rysowane, y trojkaty, z zasloniete po przebiegu 2, w odwiedzone wezly
     uvec4 counters2;               // x instancje w kadrze/cieniach, y klastry w cieniach, z trojkaty w kaskadach,
                                    // w klastry rastra programowego
+    uvec4 generated;               // {grupy X, 1, 1, liczba}: instancje generowane na GPU (1.9b)
+    uvec4 generatedInfo;           // x: indeks pierwszej, y: pojemnosc
     uvec2 items[];                 // [0,Q) [Q,2Q) kolejki; potem kadr (D), cienie (4 x S), przebieg 2 (D), zasloniete (O)
 };
 

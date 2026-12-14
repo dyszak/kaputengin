@@ -283,3 +283,41 @@ z pomijaniem dalszych kaskad (samo pomijanie: 10,08 → 9,89 ms i 7,36 → 6,59 
 - Wygląd (z góry, cienie koron na ziemi): ×2–3 nie do odróżnienia od ×1; ×8 – kanciaste plamy dużych liści
   (dlatego najwyżej 6 na Niskiej).
 - GPU w lesie skacze o ±2 ms między uruchomieniami (fazy nieba/chmur) – porównywać kolumnę „Cienie”.
+
+## 1.9b – las świata w klastrach
+
+Standardowe ujęcia (las z bliska `-3560 30 -3250 90 -2`, z góry `-3560 140 -3960 90 -12`, horyzont
+`-3560 400 -3960 90 -3`), 6 s pomiaru, `--cluster-forest 0` = stare drzewa (siatki LOD + impostory, Hi-Z na
+drzewach), `1` = drzewa geometryczne jako instancje klastrowe generowane na GPU. „Klastry” = wybór + bufor
+widoczności (raster sprzętowy i programowy); trójkąty kadru w tys.
+
+| Ujęcie | Las | FPS | GPU ms | Cienie ms | Drzewa (stare) ms | Klastry ms | Trójkąty kadru |
+|---|---|---|---|---|---|---|---|
+| Epic, las z bliska | stary | 107 | 9.27 | 0.90 | 0.48 | – | – |
+| Epic, las z bliska | klastry | 71 | 13.97 | 4.46 | – | 2.18 | 3071 |
+| Epic, las z bliska, liście w cieniach ×3 | klastry | 74 | 13.49 | 3.67 | – | 2.23 | 3185 |
+| Epic, z góry | stary | 99 | 10.07 | 0.63 | 0.68 | – | – |
+| Epic, z góry | klastry | 92 | 10.89 | 0.98 | – | 1.11 | 3141 |
+| Epic, horyzont | stary | 91 | 10.92 | 0.45 | 0.78 | – | – |
+| Epic, horyzont | klastry | 84 | 11.92 | 1.50 | – | 1.05 | 3057 |
+| High, las z bliska | stary | 188 | 5.29 | 0.32 | 0.23 | – | – |
+| High, las z bliska | klastry | 138 | 7.22 | 0.64 | – | 2.10 | 3161 |
+| High, z góry | stary | 170 | 5.85 | 0.23 | 0.38 | – | – |
+| High, z góry | klastry | 162 | 6.13 | 0.29 | – | 0.86 | 1885 |
+| High, horyzont | stary | 161 | 6.17 | 0.20 | 0.35 | – | – |
+| High, horyzont | klastry | 154 | 6.47 | 0.20 | – | 0.80 | 1776 |
+| Medium, las z bliska | stary | 403 | 2.43 | 0.10 | 0.18 | – | – |
+| Medium, las z bliska | klastry | 326 | 3.03 | 0.14 | – | 0.89 | 989 |
+| Medium, z góry | stary | 388 | 2.55 | 0.09 | 0.05 | – | – |
+| Medium, z góry | klastry | 367 | 2.69 | 0.10 | – | 0.18 | 141 |
+| Low, las z bliska | stary | 894 | 1.06 | 0.09 | 0.13 | – | – |
+| Low, las z bliska | klastry | 699 | 1.40 | 0.08 | – | 0.54 | 471 |
+
+- **Z daleka las klastrowy kosztuje tyle co impostory** (+0,3–1 ms), choć to prawdziwa geometria z liśćmi:
+  hierarchia schodzi do kilku klastrów na drzewo, korzenie zbyt szczegółowych poziomów DAG odpadają już przy
+  instancji (bez tego kolejka węzłów rosła o `levelCount` wpisów na drzewo).
+- **Las z bliska na Epickiej: +4,7 ms, z czego +3,6 ms to cienie** (mapy 4096², ~95 tys. klastrów i 5,5 mln
+  trójkątów w kaskadach). Stary las rzucał cienie uproszczoną siatką kart. Mnożnik liści w cieniach ×3 zamiast ×2:
+  −0,8 ms. Dalsze oszczędności – wirtualne mapy cieni (cache stron statycznego lasu) w późniejszym kroku.
+- Generowanie instancji (etap 3 `tree_cull.comp`) i etap 0 klastrów: < 0,1 ms przy 50–70 tys. instancji.
+- Siatki 32 rodzajów: 0,93 mln trójkątów, ~0,4–0,7 s w `JobSystem` przy starcie (do tego czasu stare drzewa).

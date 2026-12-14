@@ -18,6 +18,9 @@
 //       drzewa - bit w masce komorki; komorka z maska trafia na liste 1.
 //   2 - drugi przebieg (dispatch posredni z listy 1, po zbudowaniu piramidy tej klatki): drzewa z maski
 //       sprawdzane z biezaca piramida (viewProj), odsloniete - do drugiego kompletu kubelkow kadru.
+//   3 - wirtualna geometria (1.9b, TreeRenderer::generateClusterInstances; dispatch posredni z listy 0, etap 0 bez
+//       Hi-Z): drzewa geometryczne (ForestTree::geoKind) w kadrze lub w kaskadach cieni -> instancje klastrowe
+//       (ClusterInstance + Extra) za instancjami CPU; reszte (ciecie hierarchii, Hi-Z, cienie) robi cluster_cull.comp.
 //
 // Kubelki (TreeRenderer): [0, K) pelne wg rodzaju, [K, 2K) uproszczone, 2K impostory, 2K + 1 + c*K + k - cienie
 // kaskady c; od kBuckets - drugi komplet [0, 2K] dla przebiegu 2. Licznik instancji = instanceCount polecenia;
@@ -49,6 +52,8 @@ layout(push_constant) uniform Push {
     vec4 shadow;  // x: zasieg cieni drzew (m, 0 = bez cieni), y: najwyzsze drzewo (m), z: najszersza korona (m)
     uvec4 occ;    // x: Hi-Z z piramida poprzedniej klatki (1), y: etap 0/1/2, z: pojemnosc listy, w: ziarno lasu
     uvec4 caps;   // pojemnosc kubelka: pelne, uproszczone, impostory, cienie
+                  // (etap 3: x pierwsza instancja, y pojemnosc, zw adres ClusterInstanceExtra; draws = instancje,
+                  // commands = naglowek generated w stanie ClusterRenderer, kinds = ClusterTreeKinds)
     uvec2 chunks;
     uvec2 draws;
     uvec2 commands;
@@ -110,6 +115,82 @@ uint bucketBase(uint b) { // jak TreeRenderer.cpp: bucketBase
     if (b < 2u * K) return offset + lod1Base + (b - K) * pc.caps.y;
     if (b == 2u * K) return offset + impostorBase;
     return offset + shadowBase + (b - 2u * K - 1u) * pc.caps.w;
+}
+
+// ---- etap 3: instancje klastrowe (common/cluster.glsl: ClusterInstance, ClusterInstanceExtra) ----
+struct ClusterTreeKind {
+    vec4 sphere; // sfera siatki (uklad siatki)
+    vec4 info;   // x: zasob (bity uint), y: mnoznik zasiegu, z: gatunek (ClusterInstance::params.x)
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterTreeKinds { ClusterTreeKind kinds[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer GenInstances { vec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer GenHeader { uvec4 generated; };
+
+shared uint sGenCount, sGenBase, sGenPresent;
+
+void clusterTrees() {
+    uint t = gl_LocalInvocationIndex;
+    if (t == 0u) {
+        sGenCount = 0u;
+        sGenPresent = 0u;
+    }
+    barrier();
+    CullState st = CullState(pc.state);
+    uvec4 item = st.items[gl_WorkGroupID.x];
+    ForestChunk ch = ForestChunks(pc.chunks).chunks[item.x];
+    uint cx = item.y % ch.cells, cz = item.y / ch.cells;
+    ForestTree tr;
+    int ix = int(cx * kForestCellTrees + t % kForestCellTrees);
+    int iz = int(cz * kForestCellTrees + t / kForestCellTrees);
+    bool emitTree = false;
+    uint slot = 0u;
+    vec3 root = vec3(0.0);
+    vec4 q = vec4(0.0, 0.0, 0.0, 1.0);
+    ClusterTreeKind k;
+    if (forestPlace(ch, pc.occ.w, ix, iz, tr) && tr.presence < pc.lod.w) {
+        atomicAdd(sGenPresent, 1u);
+        k = ClusterTreeKinds(pc.kinds).kinds[min(tr.geoKind, 31u)];
+        root = ch.offset.xyz + tr.local;
+        float ha = tr.rotation * 0.5;
+        q = vec4(0.0, sin(ha), 0.0, cos(ha));
+        vec3 s = k.sphere.xyz * tr.scale;
+        vec3 center = root + s + 2.0 * cross(q.xyz, cross(q.xyz, s) + q.w * s);
+        float radius = k.sphere.w * tr.scale;
+        float dist = max(length(center - pc.camera.xyz) - radius, 0.0);
+        if (dist <= pc.lod.z * k.info.y) {
+            bool view = (item.z & 1u) != 0u && inFrustum(center, radius);
+            bool shadow = false;
+            if ((item.z & 2u) != 0u && dist < pc.shadow.x)
+                for (uint c = 0u; c < kCascades && !shadow; ++c) shadow = inCascade(c, center, radius);
+            emitTree = view || shadow;
+        }
+        if (emitTree) slot = atomicAdd(sGenCount, 1u);
+    }
+    barrier();
+    GenHeader header = GenHeader(pc.commands);
+    if (t == 0u) {
+        uint n = sGenCount;
+        uint base = n > 0u ? atomicAdd(header.generated.w, n) : 0u;
+        uint end = min(base + n, pc.caps.y);
+        if (n > 0u && end > base) atomicMax(header.generated.x, (end + 63u) / 64u);
+        sGenBase = base;
+        if (sGenPresent > 0u) atomicAdd(st.counters.z, sGenPresent);
+        if (n > 0u) atomicAdd(st.counters.y, n);
+    }
+    barrier();
+    uint index = sGenBase + slot;
+    if (!emitTree || index >= pc.caps.y) return;
+    uint i = pc.caps.x + index;
+    uint scaleBits = floatBitsToUint(tr.scale);
+    GenInstances inst = GenInstances(pc.draws);
+    inst.v[i * 4u + 0u] = vec4(root, tr.scale);
+    inst.v[i * 4u + 1u] = q;
+    inst.v[i * 4u + 2u] = uintBitsToFloat(uvec4(floatBitsToUint(k.info.x) & 0x7FFFFFu, scaleBits, scaleBits, scaleBits));
+    inst.v[i * 4u + 3u] = vec4(k.info.z, tr.tint, fract(tr.presence * 97.31 + tr.rotation) * 13.0, pc.lod.z * k.info.y);
+    GenInstances extra = GenInstances(pc.caps.zw);
+    extra.v[i * 3u + 0u] = vec4(root, 0.0); // w = 0: bez bloku parametrow
+    extra.v[i * 3u + 1u] = q;
+    extra.v[i * 3u + 2u] = vec4(vec3(tr.scale), 0.0);
 }
 
 // ---- etap 0: komorki ----
@@ -263,5 +344,6 @@ void trees(uint pass) {
 
 void main() {
     if (pc.occ.y == 0u) cells();
+    else if (pc.occ.y == 3u) clusterTrees();
     else trees(pc.occ.y);
 }

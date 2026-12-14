@@ -1,5 +1,7 @@
 #include "kaput/world/Vegetation.h"
 
+#include "kaput/geometry/TreeGeometry.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -152,6 +154,19 @@ std::optional<TreeInstance> placeTree(std::uint32_t seed, ChunkCoord coord, int 
     }
     const int variant = std::min(static_cast<int>(rnd() * geometry::kTreeVariants), geometry::kTreeVariants - 1);
     t.kind = static_cast<std::uint32_t>(species * geometry::kTreeVariants + variant);
+    // Drzewo geometryczne (1.9b): gatunek z rodzaju i dwoch kolejnych losowan (wczesniejsze bez zmian).
+    const float pick = rnd();
+    const int geoVariant = std::min(static_cast<int>(rnd() * geometry::kTreeTypeVariants), geometry::kTreeTypeVariants - 1);
+    geometry::TreeType type;
+    if (bush) type = geometry::TreeType::Bush;
+    else if (species == static_cast<int>(geometry::TreeSpecies::Conifer))
+        type = pick < 0.4f ? geometry::TreeType::Pine : geometry::TreeType::Spruce;
+    else if (pick < 0.3f) type = geometry::TreeType::Oak;
+    else if (pick < 0.58f) type = geometry::TreeType::Beech;
+    else if (pick < 0.83f) type = geometry::TreeType::Birch;
+    else if (pick < 0.95f) type = geometry::TreeType::Sapling;
+    else type = geometry::TreeType::Dead;
+    t.geoKind = static_cast<std::uint32_t>(static_cast<int>(type) * geometry::kTreeTypeVariants + geoVariant);
     return t;
 }
 

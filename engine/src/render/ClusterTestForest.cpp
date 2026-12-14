@@ -20,25 +20,8 @@ void ClusterTestForest::buildMeshes(SceneRenderer& scene) {
     std::vector<std::future<geometry::ClusterMesh>> jobs;
     for (int kind = 0; kind < kKinds; ++kind)
         jobs.push_back(std::async(std::launch::async, [kind] {
-            const geometry::TreeMesh tree = geometry::generateTreeGeometry(
-                static_cast<geometry::TreeType>(kind / geometry::kTreeTypeVariants), kind % geometry::kTreeTypeVariants);
-            geometry::MeshData mesh;
-            std::vector<glm::vec4> wind;
-            std::vector<std::uint8_t> foliage;
-            mesh.vertices.reserve(tree.vertices.size());
-            wind.reserve(tree.vertices.size());
-            foliage.reserve(tree.vertices.size());
-            for (const geometry::TreeVertex& v : tree.vertices) {
-                mesh.vertices.push_back({v.position, v.normal, v.uv});
-                wind.push_back(v.wind);
-                // liscie i igly z trojkatow: upraszczane jako elementy (co drugi, powiekszony)
-                foliage.push_back(v.wind.w >= static_cast<float>(geometry::TreeSurface::LeafGeometry) ? 1 : 0);
-            }
-            mesh.indices = tree.indices;
-            geometry::ClusterBuildOptions options;
-            options.extra = wind;
-            options.foliage = foliage;
-            return geometry::buildClusterMesh(mesh, options);
+            return geometry::buildTreeClusterMesh(static_cast<geometry::TreeType>(kind / geometry::kTreeTypeVariants),
+                                                  kind % geometry::kTreeTypeVariants);
         }));
     std::size_t triangles = 0, clusterCount = 0;
     for (int kind = 0; kind < kKinds; ++kind) {

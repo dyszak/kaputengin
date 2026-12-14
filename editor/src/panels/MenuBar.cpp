@@ -292,6 +292,10 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria: najpierw zapis, który trójkąt jest widoczny w pikselu, potem\n"
                                   "jedno cieniowanie na piksel (gęste liście nie są cieniowane wiele razy).");
+            ImGui::MenuItem("Las jako wirtualna geometria", nullptr, &custom.clusterForest);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Drzewa świata z prawdziwymi liśćmi i igłami (hierarchia klastrów, wybór na GPU).\n"
+                                  "Wyłączone: stare drzewa (siatki LOD z kartami liści i impostory).");
             ImGui::MenuItem("Party jako wirtualna geometria", nullptr, &custom.partClusters);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Nieruchome Party bez własnego materiału rysowane potokiem klastrów: odrzucanie (kadr,\n"

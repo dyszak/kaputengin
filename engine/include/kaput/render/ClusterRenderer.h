@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <glm/gtc/quaternion.hpp>
 #include <vector>
 
@@ -60,6 +61,7 @@ struct ClusterRenderStats {
     std::size_t occluded = 0;         // klastry zasloniete (Hi-Z, po przebiegu 2)
     std::size_t tiles = 0;            // kafle 16 x 16 cieniowane z bufora widocznosci
     bool visibilityBuffer = false;    // bufor widocznosci aktywny w tej klatce
+    std::size_t generatedInstances = 0; // instancje z generatora GPU (las, 1.9b)
 };
 
 // Wirtualna geometria (ROADMAP 1.7b): zasoby klastrowe (geometry::ClusterMesh) w jednej puli na GPU, instancje
@@ -88,6 +90,16 @@ public:
     void destroyInstance(InstanceId id);
     void clearInstances();
     [[nodiscard]] std::size_t instanceCount() const { return m_live; }
+    // 1.9b: instancje liczone na GPU (las bez danych instancji). Generator dziala w prepare po wyslaniu instancji
+    // CPU, przed etapem 0 wyboru: pisze ClusterInstance (i ClusterInstanceExtra) od indeksu base, najwyzej capacity,
+    // licznik w naglowku generated: {grupy po 64, 1, 1, liczba} (atomicAdd + atomicMax jak kolejki). Statyczne
+    // instancje bez materialu (wektory ruchu tylko z kamery). capacity = 0 / pusty generator - wylaczone.
+    struct GeneratedInstances {
+        VkDeviceAddress instances = 0, extras = 0, header = 0;
+        std::uint32_t base = 0, capacity = 0;
+    };
+    using InstanceGenerator = std::function<void(VkCommandBuffer, const GeneratedInstances&)>;
+    void setInstanceGenerator(std::uint32_t capacity, InstanceGenerator generator);
     // Podglad: 0 = material, 1 = kolor klastra, 2 = kolor poziomu hierarchii, 3 = raster (programowy czerwony,
     // sprzetowy niebieski), 4 = trojkaty, 5 = overdraw (fragmenty na piksel; tylko z buforem widocznosci).
     void setDebugView(int mode) { m_debugView = mode; }
@@ -174,9 +186,16 @@ private:
     GpuBuffer m_vertices, m_indices, m_triangles, m_clusters, m_groups, m_nodes, m_assets, m_state;
     GpuBuffer m_vis, m_tiles; // bufor widocznosci (8 B / piksel), kafle (polecenie + lista)
     VkExtent2D m_visExtent{};
-    std::array<GpuBuffer, Renderer::kFramesInFlight> m_instanceBuffers{};
+    // Instancje na GPU: jeden bufor (instancje CPU [0, m_cpuCapacity), generowane za nimi, potem Extra), kopie
+    // zmienionych slotow z bufora posredniego klatki (mapowany, tylko instancje CPU).
+    GpuBuffer m_instanceBuffer;
+    std::uint32_t m_cpuCapacity = 0, m_totalCapacity = 0;
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_instanceStaging{};
     std::array<void*, Renderer::kFramesInFlight> m_instanceMapped{};
     std::array<std::uint32_t, Renderer::kFramesInFlight> m_instanceCapacity{};
+    InstanceGenerator m_generator;
+    std::uint32_t m_generatedCapacity = 0;
+    bool m_generated = false; // generator wywolany w tej klatce
     std::array<GpuBuffer, Renderer::kFramesInFlight> m_readback{};
     std::array<void*, Renderer::kFramesInFlight> m_readbackMapped{};
     std::array<bool, Renderer::kFramesInFlight> m_readbackValid{};

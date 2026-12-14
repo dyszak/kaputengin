@@ -1,11 +1,13 @@
 #pragma once
 
+#include "kaput/render/ClusterRenderer.h"
 #include "kaput/render/Renderer.h"
 #include "kaput/world/ChunkMesher.h"
 #include "kaput/world/WorldTypes.h"
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -17,6 +19,19 @@ struct TreeParams {
     float density = 1.0f;          // gestosc lasu (scena; 0 = bez drzew)
     float wind = 0.4f;             // wiatr 0..1 (scena)
     float shadowDistance = 0.0f;   // zasieg cieni drzew (m), 0 = bez cieni
+    bool clusters = false;         // 1.9b: drzewa geometryczne jako instancje klastrowe (setClusterKinds,
+                                   // generateClusterInstances); bez wlasnych przebiegow rysowania
+};
+
+// Rodzaj drzewa geometrycznego (geometry::kTreeGeometryKinds, kolejnosc world::TreeInstance::geoKind) w
+// ClusterRenderer: zasob, sfera siatki (uklad siatki), mnoznik zasiegu, numer gatunku dla shaderow.
+struct ClusterTreeKind {
+    std::uint32_t mesh = 0;
+    glm::vec4 sphere{0.0f};
+    float distanceScale = 1.0f;
+    float species = 0.0f;  // ClusterInstance::params.x
+    float top = 0.0f;      // najwyzszy punkt (m, skala 1)
+    float halfWidth = 0.0f; // promien korony w poziomie (m, skala 1)
 };
 
 struct TreeRenderStats {
@@ -72,6 +87,15 @@ public:
     [[nodiscard]] bool active() const { return m_ready; }
     [[nodiscard]] const TreeRenderStats& stats() const { return m_stats; }
 
+    // 1.9b: las w wirtualnej geometrii. setClusterKinds - zasoby drzew geometrycznych dodane do ClusterRenderer
+    // (puste = brak). Z TreeParams::clusters prepare wybiera tylko komorki (bez Hi-Z - odrzucanie zaslonietych
+    // robi ClusterRenderer na klastrach), a generateClusterInstances (generator ClusterRenderer, w jego prepare)
+    // liczy drzewa komorek i pisze instancje klastrowe drzew w kadrze lub w cieniach.
+    void setClusterKinds(std::span<const ClusterTreeKind> kinds);
+    [[nodiscard]] bool hasClusterKinds() const { return m_clusterKinds.buffer != VK_NULL_HANDLE; }
+    void generateClusterInstances(VkCommandBuffer cmd, const ClusterRenderer::GeneratedInstances& target);
+    static constexpr std::uint32_t kClusterInstanceCapacity = 1u << 17;
+
 private:
     struct Entry {
         GpuBuffer data; // siatka lasu ((cells+1)^2 vec4), potem wysokosci komorek (cells^2 vec4)
@@ -110,6 +134,9 @@ private:
     VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
 
     GpuBuffer m_vertices, m_indices, m_kinds;
+    GpuBuffer m_clusterKinds; // tree_cull.comp: ClusterTreeKinds
+    float m_clusterTop = 0.0f, m_clusterCrown = 0.0f;
+    bool m_clusterPending = false; // komorki wybrane w trybie klastrowym, czeka generateClusterInstances
     std::vector<Range> m_ranges; // rodzaj * 2 + lod; na koncu czworokat impostora
     std::vector<KindInfo> m_kindData;
     GpuBuffer m_draws, m_commands, m_state; // m_state: listy komorek (tree_cull.comp: CullState)

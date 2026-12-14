@@ -568,9 +568,43 @@ const char* treeTypeName(TreeType type) {
     return "?";
 }
 
+namespace {
+Rng speciesRng(TreeType type, int variant) {
+    return Rng(static_cast<std::uint32_t>(4099 + static_cast<int>(type) * 7919 + variant * 104729));
+}
+} // namespace
+
+TreeTrunk treeTrunk(TreeType type, int variant) {
+    variant = std::clamp(variant, 0, kTreeTypeVariants - 1);
+    Rng rng = speciesRng(type, variant);
+    const Species s = describe(type, variant, rng); // te same losowania, co generateTreeGeometry
+    if (s.stems > 1) return {};
+    return {s.radius, s.height * s.crownBase};
+}
+
+ClusterMesh buildTreeClusterMesh(TreeType type, int variant) {
+    const TreeMesh tree = generateTreeGeometry(type, variant);
+    MeshData mesh;
+    std::vector<glm::vec4> wind;
+    std::vector<std::uint8_t> foliage;
+    mesh.vertices.reserve(tree.vertices.size());
+    wind.reserve(tree.vertices.size());
+    foliage.reserve(tree.vertices.size());
+    for (const TreeVertex& v : tree.vertices) {
+        mesh.vertices.push_back({v.position, v.normal, v.uv});
+        wind.push_back(v.wind);
+        foliage.push_back(v.wind.w >= static_cast<float>(TreeSurface::LeafGeometry) ? 1 : 0);
+    }
+    mesh.indices = tree.indices;
+    ClusterBuildOptions options;
+    options.extra = wind;
+    options.foliage = foliage;
+    return buildClusterMesh(mesh, options);
+}
+
 TreeMesh generateTreeGeometry(TreeType type, int variant) {
     variant = std::clamp(variant, 0, kTreeTypeVariants - 1);
-    Rng rng(static_cast<std::uint32_t>(4099 + static_cast<int>(type) * 7919 + variant * 104729));
+    Rng rng = speciesRng(type, variant);
     const Species species = describe(type, variant, rng);
     Grower grower(species, rng);
     grower.grow();

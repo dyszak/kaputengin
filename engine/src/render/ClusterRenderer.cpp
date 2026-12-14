@@ -92,8 +92,10 @@ struct StateHeader { // common/cluster.glsl: ClusterState (bez list)
     glm::uvec4 occluded;
     glm::uvec4 counters;
     glm::uvec4 counters2;
+    glm::uvec4 generated;
+    glm::uvec4 generatedInfo;
 };
-static_assert(sizeof(StateHeader) == 608);
+static_assert(sizeof(StateHeader) == 640);
 constexpr std::uint32_t kSoftwareCommand = 10; // common/cluster.glsl: kClusterSoftwareCommand
 constexpr std::uint32_t kShadowBackCommand = 6; // common/cluster.glsl: kClusterShadowBackCommand
 constexpr VkDeviceSize kQueuesOffset = offsetof(StateHeader, queues);
@@ -230,7 +232,8 @@ ClusterRenderer::~ClusterRenderer() {
     for (GpuBuffer* b : {&m_vertices, &m_indices, &m_triangles, &m_clusters, &m_groups, &m_nodes, &m_assets, &m_state,
                          &m_vis, &m_tiles})
         m_renderer.destroyBuffer(*b);
-    for (GpuBuffer& b : m_instanceBuffers) m_renderer.destroyBuffer(b);
+    m_renderer.destroyBuffer(m_instanceBuffer);
+    for (GpuBuffer& b : m_instanceStaging) m_renderer.destroyBuffer(b);
     for (GpuBuffer& b : m_readback) m_renderer.destroyBuffer(b);
 }
 
@@ -312,6 +315,11 @@ std::uint32_t ClusterRenderer::addMesh(geometry::ClusterMesh mesh, bool backface
     m_poolDirty = true;
     m_fullUpload.fill(true); // indeksy zasobow instancji sa obcinane do liczby zasobow
     return static_cast<std::uint32_t>(m_meshes.size() - 1);
+}
+
+void ClusterRenderer::setInstanceGenerator(std::uint32_t capacity, InstanceGenerator generator) {
+    m_generator = std::move(generator);
+    m_generatedCapacity = m_generator ? std::min(capacity, static_cast<std::uint32_t>(kInstanceLimit / 2)) : 0u;
 }
 
 bool ClusterRenderer::canDraw() const {
@@ -467,6 +475,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_lastStats.shadowClusters = h.counters2.y;
         m_lastStats.shadowTriangles = h.counters2.z;
         m_lastStats.softwareClusters = h.counters2.w;
+        m_lastStats.generatedInstances = std::min(h.generated.w, h.generatedInfo.y);
         m_readbackValid[fi] = false;
     }
     if (m_tilesReadback[fi]) {
@@ -486,6 +495,8 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_stats.softwareClusters = m_lastStats.softwareClusters;
     m_stats.occluded = m_lastStats.occluded;
     m_stats.tiles = m_lastStats.tiles;
+    m_stats.generatedInstances = m_lastStats.generatedInstances;
+    m_generated = false;
     m_visibility = false;
     m_wantVisibility = params.visibilityBuffer && m_renderer.context().int64Atomics();
     if (m_samples != m_renderer.sampleCount()) { // zmiana MSAA
@@ -497,19 +508,32 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_poolDirty = false;
         m_poolFrame = m_renderer.frameNumber();
     }
-    if (!m_clusters || m_live == 0 || m_renderer.frameNumber() <= m_poolFrame) return;
+    const bool generate = m_generator && m_generatedCapacity > 0;
+    if (!m_clusters || (m_live == 0 && !generate) || m_renderer.frameNumber() <= m_poolFrame) return;
 
-    // Instancje (wzgledem floating origin); bufor per klatka w locie, rosnie w razie potrzeby. Przepisywane tylko
-    // zmienione sloty - calosc po zmianie origin, powiekszeniu bufora albo wielu zmianach.
+    // Instancje (wzgledem floating origin): bufor posredni per klatka w locie (mapowany), z niego kopie do bufora
+    // instancji na GPU. Przepisywane tylko zmienione sloty - calosc po zmianie origin, powiekszeniu buforow albo
+    // wielu zmianach.
     const auto count = static_cast<std::uint32_t>(m_instances.size());
     bool full = m_fullUpload[fi] || m_uploadOrigin[fi] != floatingOrigin;
-    if (m_instanceCapacity[fi] < count) {
-        m_renderer.destroyBuffer(m_instanceBuffers[fi]);
+    if (m_instanceCapacity[fi] < count || !m_instanceStaging[fi]) {
+        m_renderer.destroyBuffer(m_instanceStaging[fi]);
         const std::uint32_t capacity = std::max(count + count / 2, 1024u);
         // Instancje, za nimi poprzednie transformacje (wektory ruchu, ClusterPrevInstances).
-        m_instanceBuffers[fi] = m_renderer.createMappedBuffer((sizeof(GpuInstance) + sizeof(GpuInstanceExtra)) * capacity,
-                                                              kAddressed, &m_instanceMapped[fi]);
+        m_instanceStaging[fi] = m_renderer.createMappedBuffer((sizeof(GpuInstance) + sizeof(GpuInstanceExtra)) * capacity,
+                                                              VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &m_instanceMapped[fi]);
         m_instanceCapacity[fi] = capacity;
+        full = true;
+    }
+    if (m_cpuCapacity < count || m_totalCapacity != m_cpuCapacity + m_generatedCapacity || !m_instanceBuffer) {
+        m_renderer.destroyBuffer(m_instanceBuffer);
+        m_cpuCapacity = std::max({m_cpuCapacity, count + count / 2, 1024u});
+        m_totalCapacity = m_cpuCapacity + m_generatedCapacity;
+        m_instanceBuffer = m_renderer.createDeviceBuffer((sizeof(GpuInstance) + sizeof(GpuInstanceExtra)) * m_totalCapacity,
+                                                         kAddressed | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        // Pozostale klatki tez musza przepisac calosc (nowy bufor jest pusty).
+        m_fullUpload.fill(true);
+        for (auto& d : m_dirty) d.clear();
         full = true;
     }
     auto* gpu = static_cast<GpuInstance*>(m_instanceMapped[fi]);
@@ -534,34 +558,71 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
                        glm::vec4(pq.x, pq.y, pq.z, pq.w),
                        glm::vec4(in.moving ? glm::max(in.prevScale, glm::vec3(1e-4f)) : s, 0.0f)};
     };
+    std::vector<VkBufferCopy> copies;
+    const VkDeviceSize stagingExtras = sizeof(GpuInstance) * m_instanceCapacity[fi];
+    const VkDeviceSize deviceExtras = sizeof(GpuInstance) * m_totalCapacity;
+    auto copyRange = [&](std::uint32_t first, std::uint32_t n) {
+        if (n == 0) return;
+        copies.push_back({sizeof(GpuInstance) * first, sizeof(GpuInstance) * first, sizeof(GpuInstance) * n});
+        copies.push_back({stagingExtras + sizeof(GpuInstanceExtra) * first, deviceExtras + sizeof(GpuInstanceExtra) * first,
+                          sizeof(GpuInstanceExtra) * n});
+    };
     if (full) {
         for (std::uint32_t i = 0; i < count; ++i) pack(i);
+        copyRange(0, count);
         m_stats.uploadedInstances = count;
     } else {
         for (const InstanceId id : m_dirty[fi])
-            if (id < count) pack(id);
+            if (id < count) {
+                pack(id);
+                copyRange(id, 1);
+            }
         m_stats.uploadedInstances = m_dirty[fi].size();
     }
     m_dirty[fi].clear();
     m_fullUpload[fi] = false;
     m_uploadOrigin[fi] = floatingOrigin;
-    m_renderer.flushMappedBuffer(m_instanceBuffers[fi]);
-    m_frameInstances = m_renderer.bufferAddress(m_instanceBuffers[fi]);
-    m_frameExtras = m_frameInstances + sizeof(GpuInstance) * m_instanceCapacity[fi];
+    m_renderer.flushMappedBuffer(m_instanceStaging[fi]);
+    m_frameInstances = m_renderer.bufferAddress(m_instanceBuffer);
+    m_frameExtras = m_frameInstances + deviceExtras;
 
     // Poprzednia klatka mogla jeszcze czytac listy i polecenia.
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                   0, VK_PIPELINE_STAGE_2_COPY_BIT, 0);
+    if (!copies.empty())
+        vkCmdCopyBuffer(cmd, m_instanceStaging[fi].buffer, m_instanceBuffer.buffer, static_cast<std::uint32_t>(copies.size()),
+                        copies.data());
     StateHeader header{};
     for (glm::uvec4& c : header.commands) c = glm::uvec4(kVerticesPerCluster, 0u, 0u, 0u);
     for (std::uint32_t k = 0; k < 4; ++k) header.commands[kShadowBackCommand + k].w = kShadowCapacity / 2; // 2. polowa
     header.commands[kSoftwareCommand] = glm::uvec4(0u, 1u, 1u, 0u); // dispatch posredni rastra programowego
     for (glm::uvec4& q : header.queues) q = glm::uvec4(0u, 1u, 1u, 0u);
     header.occluded = glm::uvec4(0u, 1u, 1u, 0u);
+    header.generated = glm::uvec4(0u, 1u, 1u, 0u);
+    header.generatedInfo = glm::uvec4(m_cpuCapacity, generate ? m_generatedCapacity : 0u, 0u, 0u);
     vkCmdUpdateBuffer(cmd, m_state.buffer, 0, sizeof(header), &header);
+    // Instancje czytaja takze shadery rysowania (pozniej w klatce).
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kStorageRW);
+                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  kStorageRW);
+
+    // Instancje generowane na GPU (las) - za instancjami CPU.
+    if (generate) {
+        GeneratedInstances target;
+        target.instances = m_frameInstances;
+        target.extras = m_frameExtras;
+        target.header = m_renderer.bufferAddress(m_state) + offsetof(StateHeader, generated);
+        target.base = m_cpuCapacity;
+        target.capacity = m_generatedCapacity;
+        m_generator(cmd, target);
+        m_generated = true;
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                          VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                      VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | kStorageRW);
+    }
 
     // Prog bledu: piksele -> ulamek wysokosci obrazu.
     CullPush push{};
@@ -591,7 +652,13 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
 
     // Etap 0: instancje -> korzenie BVH grup; potem jeden dispatch na poziom drzewa (kolejka s -> s + 1).
     vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, (count + 63) / 64, 1, 1);
+    if (count > 0) vkCmdDispatch(cmd, (count + 63) / 64, 1, 1);
+    if (m_generated) { // instancje generowane: dispatch posredni z naglowka (cfg.y = 1)
+        push.cfg.y = 1;
+        vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        vkCmdDispatchIndirect(cmd, m_state.buffer, offsetof(StateHeader, generated));
+        push.cfg.y = 0;
+    }
     push.cfg.x = 1;
     for (std::uint32_t s = 0; s < m_stages; ++s) {
         memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,

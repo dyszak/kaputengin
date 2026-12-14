@@ -10,6 +10,10 @@ const float kForestCell = 32.0;      // world::kForestCell
 const float kMaxForestDensity = 2.0; // world::kMaxForestDensity
 const uint kTreeVariants = 3u;       // geometry::kTreeVariants
 const uint kSpeciesConifer = 1u, kSpeciesBush = 2u;
+// Drzewa geometryczne (geometry::TreeType, kTreeTypeVariants odmian).
+const uint kTreeTypeVariants = 4u;
+const uint kTypeOak = 0u, kTypeBeech = 1u, kTypeBirch = 2u, kTypePine = 3u, kTypeSpruce = 4u, kTypeBush = 5u,
+           kTypeSapling = 6u, kTypeDead = 7u;
 
 // Chunk w zasiegu (TreeRenderer: GpuChunk, lista na klatke).
 struct ForestChunk {
@@ -80,11 +84,12 @@ struct ForestTree {
     uint kind;      // gatunek * kTreeVariants + odmiana
     float presence; // rosnie, gdy presence < gestosc lasu
     float tint;     // 0..1
+    uint geoKind;   // drzewo geometryczne: TreeType * kTreeTypeVariants + odmiana (world::TreeInstance::geoKind)
 };
 
 // world::placeTree: kandydat (ix, iz) chunka; false = nic tu nie rosnie.
 bool forestPlace(ForestChunk ch, uint seed, int ix, int iz, out ForestTree t) {
-    t = ForestTree(vec3(0.0), 1.0, 0.0, 0u, 0.0, 0.0);
+    t = ForestTree(vec3(0.0), 1.0, 0.0, 0u, 0.0, 0.0, 0u);
     int perChunk = int(ch.cells * kForestCellTrees);
     uint gx = uint(ch.coord.x * perChunk + ix);
     uint gz = uint(ch.coord.y * perChunk + iz);
@@ -118,6 +123,17 @@ bool forestPlace(ForestChunk ch, uint seed, int ix, int iz, out ForestTree t) {
     }
     uint variant = min(uint(forestRnd(h) * float(kTreeVariants)), kTreeVariants - 1u);
     t.kind = species * kTreeVariants + variant;
+    float pick = forestRnd(h);
+    uint geoVariant = min(uint(forestRnd(h) * float(kTreeTypeVariants)), kTreeTypeVariants - 1u);
+    uint type;
+    if (bush) type = kTypeBush;
+    else if (species == kSpeciesConifer) type = pick < 0.4 ? kTypePine : kTypeSpruce;
+    else if (pick < 0.3) type = kTypeOak;
+    else if (pick < 0.58) type = kTypeBeech;
+    else if (pick < 0.83) type = kTypeBirch;
+    else if (pick < 0.95) type = kTypeSapling;
+    else type = kTypeDead;
+    t.geoKind = type * kTreeTypeVariants + geoVariant;
     return true;
 }
 

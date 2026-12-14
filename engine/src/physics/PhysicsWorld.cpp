@@ -25,6 +25,7 @@
 #include "kaput/physics/PhysicsWorld.h"
 
 #include "kaput/core/Log.h"
+#include "kaput/geometry/TreeGeometry.h"
 #include "kaput/world/ChunkMesher.h"
 #include "kaput/world/TerrainGenerator.h"
 #include "kaput/world/Vegetation.h"
@@ -307,17 +308,13 @@ constexpr int kTerrainResolution = 64; // jak LOD 0 w SceneRenderer -> kolizja =
 constexpr double kTerrainKeepSeconds = 5.0;
 constexpr double kTerrainEdgeMargin = 16.0; // m - sasiedni chunk, gdy obiekt jest blisko krawedzi
 
-// Pnie drzew (kolizje): promien i wysokosc do pierwszych galezi z pelnej siatki rodzaju (krzewy - bez kolizji).
-struct TrunkSize {
-    float radius = 0.0f, height = 0.0f;
-};
-const std::array<TrunkSize, geometry::kTreeKinds>& trunkSizes() {
-    static const std::array<TrunkSize, geometry::kTreeKinds> sizes = [] {
-        std::array<TrunkSize, geometry::kTreeKinds> out{};
-        for (int k = 0; k < geometry::kTreeKinds; ++k) {
-            const geometry::TreeMesh mesh = geometry::generateTree(k, 0);
-            out[static_cast<std::size_t>(k)] = {mesh.trunkRadius, mesh.trunkHeight};
-        }
+// Pnie drzew (kolizje): drzewa geometryczne (1.9b) - promien i wysokosc do pierwszych galezi gatunku
+// (krzewy - bez kolizji).
+const std::array<geometry::TreeTrunk, geometry::kTreeGeometryKinds>& trunkSizes() {
+    static const std::array<geometry::TreeTrunk, geometry::kTreeGeometryKinds> sizes = [] {
+        std::array<geometry::TreeTrunk, geometry::kTreeGeometryKinds> out{};
+        for (int k = 0; k < geometry::kTreeGeometryKinds; ++k)
+            out[static_cast<std::size_t>(k)] = geometry::treeTrunk(geometry::treeTypeOf(k), k % geometry::kTreeTypeVariants);
         return out;
     }();
     return sizes;
@@ -552,13 +549,15 @@ struct PhysicsWorld::Impl {
         JPH::StaticCompoundShapeSettings compound;
         int count = 0;
         for (const world::TreeInstance& tree : trees) {
-            if (!world::treePresent(tree, t.forestDensity) || tree.kind >= static_cast<std::uint32_t>(geometry::kTreeKinds))
+            if (!world::treePresent(tree, t.forestDensity) ||
+                tree.geoKind >= static_cast<std::uint32_t>(geometry::kTreeGeometryKinds))
                 continue;
-            const TrunkSize trunk = trunkSizes()[tree.kind];
+            const geometry::TreeTrunk trunk = trunkSizes()[tree.geoKind];
             if (trunk.height <= 0.0f || trunk.radius <= 0.0f) continue;
             const float half = trunk.height * tree.scale * 0.5f;
+            const float radius = trunk.radius * tree.scale; // mlode drzewa - cienkie pnie: mniejsze zaokraglenie Jolt
             compound.AddShape(JPH::Vec3(tree.position.x, tree.position.y + half, tree.position.z), JPH::Quat::sIdentity(),
-                              new JPH::CylinderShapeSettings(half, trunk.radius * tree.scale));
+                              new JPH::CylinderShapeSettings(half, radius, std::min(0.05f, 0.5f * std::min(half, radius))));
             ++count;
         }
         if (count == 0) return {};

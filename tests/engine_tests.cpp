@@ -185,6 +185,10 @@ void trees() {
             CHECK(triangles > 500 && triangles < 80000);
             CHECK(m.boundsMin.y > -0.5f && m.boundsMax.y > 1.0f && m.boundsMax.y < 30.0f);
             CHECK(generateTreeGeometry(t, variant).indices.size() == m.indices.size());
+            // Pien do kolizji (fizyka) bez budowania siatki - jak w siatce.
+            const TreeTrunk trunk = treeTrunk(t, variant);
+            CHECK(trunk.radius == m.trunkRadius && trunk.height == m.trunkHeight);
+            CHECK((t == TreeType::Bush) == (trunk.height == 0.0f));
         }
     // Hierarchia klastrow drzewa z liscmi jako elementami: kazdy poziom wyraznie mniejszy, najgrubszy maly.
     {
@@ -239,6 +243,12 @@ void trees() {
                 ++total;
                 if (world::treePresent(t, 1.0f)) ++present;
                 if (treeSpecies(static_cast<int>(t.kind)) == TreeSpecies::Conifer) ++conifers;
+                // Drzewo geometryczne (1.9b, to samo w common/forest.glsl): gatunek zgodny z rodzajem.
+                CHECK(t.geoKind < static_cast<std::uint32_t>(kTreeGeometryKinds));
+                const TreeType geo = treeTypeOf(static_cast<int>(t.geoKind));
+                const bool needles = geo == TreeType::Pine || geo == TreeType::Spruce;
+                CHECK((treeSpecies(static_cast<int>(t.kind)) == TreeSpecies::Bush) == (geo == TreeType::Bush));
+                CHECK((treeSpecies(static_cast<int>(t.kind)) == TreeSpecies::Conifer) == needles);
             }
         }
     CHECK(total > 500 && present > 100 && present < total && conifers > 0);
@@ -282,7 +292,8 @@ void trees() {
         placed = world::placeTrees(terrain, world::buildChunkMesh(terrain, coord, 0, world::kDefaultChunkSize, 64),
                                    world::kDefaultChunkSize);
         for (const auto& t : placed)
-            if (world::treePresent(t, 1.0f) && treeSpecies(static_cast<int>(t.kind)) != TreeSpecies::Bush) {
+            if (world::treePresent(t, 1.0f) &&
+                treeTrunk(treeTypeOf(static_cast<int>(t.geoKind)), static_cast<int>(t.geoKind) % kTreeTypeVariants).height > 2.0f) {
                 tree = &t;
                 break;
             }

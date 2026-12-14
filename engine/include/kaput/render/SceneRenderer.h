@@ -69,6 +69,10 @@ public:
 
 private:
     void rebuildTerrain(const scene::TerrainSettings& settings);
+    // 1.9b: siatki drzew geometrycznych (JobSystem) -> zasoby ClusterRenderer + generator instancji lasu.
+    // Zwraca, czy las klastrowy jest gotowy.
+    bool updateClusterForest(bool wanted);
+    struct ForestMeshes;
     void gatherLights(scene::Scene& scene, const FlyCamera& camera, const Frustum& frustum, FrameUniforms& uniforms);
 
     Renderer& m_renderer;
@@ -84,6 +88,9 @@ private:
     std::unique_ptr<MeshRenderer> m_meshRenderer;
     std::unique_ptr<EnvironmentRenderer> m_environment;
     std::optional<scene::TerrainSettings> m_appliedTerrain;
+    std::shared_ptr<ForestMeshes> m_forestMeshes; // budowane w watkach (zostaja do zarejestrowania)
+    bool m_forestRegistered = false;
+    bool m_forestGenerator = false;
 
     SceneRenderStats m_stats;
     std::vector<GpuLight> m_lights;

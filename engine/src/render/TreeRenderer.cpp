@@ -253,7 +253,7 @@ TreeRenderer::~TreeRenderer() {
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
     vkDestroyDescriptorPool(dev, m_pool, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_setLayout, nullptr);
-    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_kinds, &m_draws, &m_commands, &m_state}) m_renderer.destroyBuffer(*b);
+    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_kinds, &m_clusterKinds, &m_draws, &m_commands, &m_state}) m_renderer.destroyBuffer(*b);
     for (GpuBuffer& b : m_chunkList) m_renderer.destroyBuffer(b);
     for (GpuBuffer& b : m_readback) m_renderer.destroyBuffer(b);
     destroyAtlas(m_color);
@@ -622,8 +622,10 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
         destroyPipelines();
         createPipelines();
     }
+    m_clusterPending = false;
+    const bool clusters = params.clusters && hasClusterKinds();
     if (m_chunks.empty() || params.distance <= 0.0f || params.density <= 0.0f) return;
-    if (!m_captured) capture(cmd);
+    if (!clusters && !m_captured) capture(cmd);
 
     // Chunki z lasem w zasiegu (najdalszy rodzaj: drzewa, mnoznik 1) i z siatka terenu na GPU.
     const double reach = params.distance + 40.0;
@@ -683,8 +685,9 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     CullPush push{};
     push.camera = glm::vec4(glm::vec3(camera - floatingOrigin), static_cast<float>(count));
     push.lod = glm::vec4(kLod0Distance * detail, kLod1Distance * detail, params.distance, params.density);
-    push.shadow = glm::vec4(params.shadowDistance, m_maxTreeTop, m_maxCrown, 0.0f);
-    push.occ = glm::uvec4(occlusion ? 1u : 0u, 0u, kListCapacity, m_seed);
+    push.shadow = glm::vec4(params.shadowDistance, clusters ? m_clusterTop : m_maxTreeTop,
+                            clusters ? m_clusterCrown : m_maxCrown, 0.0f);
+    push.occ = glm::uvec4(occlusion && !clusters ? 1u : 0u, 0u, kListCapacity, m_seed);
     push.caps = kCaps;
     splitAddress(m_renderer.bufferAddress(m_chunkList[fi]), push.chunks);
     splitAddress(m_renderer.bufferAddress(m_draws), push.draws);
@@ -702,6 +705,12 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
                   VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
                       VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    if (clusters) { // drzewa policzy generateClusterInstances (w ClusterRenderer::prepare)
+        static_assert(sizeof(push) == sizeof(m_cullPush));
+        std::memcpy(m_cullPush.data(), &push, sizeof(push));
+        m_clusterPending = true;
+        return;
+    }
     // Etap 1: drzewa widocznych komorek (grupa na komorke, liczba grup z etapu 0).
     push.occ.y = 1;
     vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
@@ -719,6 +728,47 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     m_tile = glm::vec4(static_cast<float>(std::fmod(floatingOrigin.x, kTilePeriod)),
                        static_cast<float>(std::fmod(floatingOrigin.z, kTilePeriod)), 0.0f, 0.0f);
     m_ready = true;
+}
+
+void TreeRenderer::setClusterKinds(std::span<const ClusterTreeKind> kinds) {
+    m_renderer.destroyBuffer(m_clusterKinds);
+    m_clusterTop = 0.0f;
+    m_clusterCrown = 0.0f;
+    if (kinds.empty()) return;
+    struct GpuKind { // tree_cull.comp: ClusterTreeKind
+        glm::vec4 sphere;
+        glm::vec4 info; // x: zasob (bity uint), y: mnoznik zasiegu, z: gatunek (shadery)
+    };
+    std::vector<GpuKind> data;
+    for (const ClusterTreeKind& k : kinds) {
+        float mesh = 0.0f;
+        std::memcpy(&mesh, &k.mesh, sizeof(mesh));
+        data.push_back({k.sphere, glm::vec4(mesh, k.distanceScale, k.species, 0.0f)});
+        // Obrys komorek: najwieksza skala drzewa z forestPlace (1.25).
+        m_clusterTop = std::max(m_clusterTop, k.top * 1.25f);
+        m_clusterCrown = std::max(m_clusterCrown, k.halfWidth * 1.25f);
+    }
+    m_clusterKinds = m_renderer.createBuffer(data.data(), data.size() * sizeof(GpuKind),
+                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+}
+
+void TreeRenderer::generateClusterInstances(VkCommandBuffer cmd, const ClusterRenderer::GeneratedInstances& target) {
+    if (!m_clusterPending) return;
+    m_clusterPending = false;
+    CullPush push;
+    std::memcpy(&push, m_cullPush.data(), sizeof(push));
+    push.occ.y = 3;
+    splitAddress(target.instances, push.draws);
+    splitAddress(target.header, push.commands);
+    splitAddress(m_renderer.bufferAddress(m_clusterKinds), push.kinds);
+    push.caps = glm::uvec4(target.base, target.capacity, static_cast<std::uint32_t>(target.extras),
+                           static_cast<std::uint32_t>(target.extras >> 32));
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cull);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullLayout, 0, 1, &frameSet, 0, nullptr);
+    vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatchIndirect(cmd, m_state.buffer, 0);
+    copyStats(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 }
 
 void TreeRenderer::copyStats(VkCommandBuffer cmd, VkPipelineStageFlags2 after) {

@@ -48,6 +48,8 @@ struct GraphicsSettings {
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
     float foliageShadowError = 3.0f;    // wirtualna geometria: mnoznik progu cieni dla zasobow z liscmi (drzewa
                                         // geometryczne, 1.9) - liscie w mapie cieni to i tak szum; wiecej = taniej
+    bool clusterForest = true;          // las swiata z drzew geometrycznych w klastrach (1.9b; wymaga wirtualnej
+                                        // geometrii); false = stare drzewa (siatki LOD + impostory)
 };
 
 inline const char* qualityName(GraphicsQuality q) {
