@@ -17,7 +17,7 @@
 //            --grass <m>  (zasieg trawy, 0 = bez trawy)
 //            --ibl 0|1  (oswietlenie z otoczenia)
 //            --scale 0.5..2  (rozdzielczosc sceny; < 1 z TAA = upscaling TAA)
-//            --taa 0|1  (wygladzanie czasowe)
+//            --taa 0|1  (wygladzanie czasowe), --ssao 0|1  (przyslanianie otoczenia)
 //            --trees <m>, --occlusion 0|1  (zasieg lasu, odrzucanie Hi-Z)
 //            --density 0..2  (gestosc lasu)
 //            --cluster-trees <n> [--cluster-radius <m>]  (wirtualna geometria: n drzew z klastrow wokol startu)
@@ -224,6 +224,8 @@ public:
         if (s.clusters.visibilityBuffer)
             ImGui::Text("  kafle cieniowane: %zu, raster programowy: %zu klastrow", s.clusters.tiles,
                         s.clusters.softwareClusters);
+        if (s.clusters.overflow != 0)
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "  PRZEPELNIENIE list klastrow: 0x%x", s.clusters.overflow);
         const GpuTimings& gpu = engine.renderer().gpuTimings();
         if (gpu.available) {
             ImGui::Text("GPU: %.2f ms", gpu.totalMs);
@@ -305,10 +307,16 @@ private:
                 m_frameMs.clear();
                 m_gpuSum = {};
                 m_gpuFrames = 0;
+                m_overflow = 0;
+                m_overflowFrames = 0;
             }
             return;
         }
         m_frameMs.push_back(static_cast<float>(dt * 1000.0));
+        if (const std::uint32_t o = m_sceneRenderer->stats().clusters.overflow; o != 0) {
+            m_overflow |= o;
+            ++m_overflowFrames;
+        }
         const GpuTimings& gpu = engine.renderer().gpuTimingsLast();
         if (gpu.available) {
             for (std::size_t i = 0; i < kGpuPhaseCount; ++i) m_gpuSum.ms[i] += gpu.ms[i];
@@ -343,6 +351,8 @@ private:
                       s.meshes.clusterParts, s.meshes.drawnParts, s.clusters.uploadedInstances, s.meshes.prepareMs,
                       s.meshes.updatedParts, s.meshes.movingClusterParts);
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
+        if (m_overflow != 0)
+            log::warn("  przepelnienie list klastrow: 0x{:x} w {} klatkach (miganie)", m_overflow, m_overflowFrames);
         for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
             log::info("  {:<24} {:.2f} ms", gpuPhaseName(static_cast<GpuPhase>(i)), m_gpuSum.ms[i] / n);
         log::info("{}", line);
@@ -400,6 +410,8 @@ private:
     std::vector<float> m_frameMs;
     GpuTimings m_gpuSum;
     int m_gpuFrames = 0;
+    std::uint32_t m_overflow = 0;
+    int m_overflowFrames = 0;
 };
 
 int main(int argc, char** argv) {
@@ -421,6 +433,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--ibl")) config.graphics.environmentLighting = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--scale")) config.graphics.renderScale = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--taa")) config.graphics.taa = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--ssao")) config.graphics.ssao = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--trees")) config.graphics.treeDistance = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--occlusion")) config.graphics.occlusionCulling = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--bench")) config.window.vsync = false; // pomiar bez limitu klatek

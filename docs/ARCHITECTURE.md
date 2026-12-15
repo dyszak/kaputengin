@@ -201,7 +201,12 @@ Renderer::endFrame                    submit + present
   akceptowany, gdy wystarcza kamerze albo jest mniejszy niż `GraphicsSettings::clusterShadowError` tekseli tej
   kaskady; oba testy monotoniczne w DAG, więc cięcie jest poprawne i nigdy drobniejsze niż w obrazie). Lista kaskady
   ma dwie połowy: najpierw klastry od strony słońca (względem środka zasobu), potem reszta – drugie polecenie
-  pośrednie z `firstInstance` = połowa pojemności. Pipeline cieni bez shadera fragmentów (sama głębia, od 1.9c).
+  pośrednie z `firstInstance` = połowa pojemności; pełna połowa → klaster idzie do drugiej połowy tej kaskady.
+  Pipeline cieni bez shadera fragmentów (sama głębia, od 1.9c). **Pojemności list** (`ClusterRenderer.h`:
+  kolejka węzłów 2¹⁸ na etap, kadr 2¹⁹ – połowa sprzętowo, połowa programowo, kaskada 2¹⁸, zasłonięte 2¹⁸; ~22 MB)
+  mają zapas na gęsty las (gęstość 2, Epicka: ~170 tys. klastrów kadru). Przepełnienie gubi klastry w kolejności
+  wątków, czyli co klatkę inne – miganie; bity przepełnienia (`ClusterState::generatedInfo.z`,
+  `ClusterRenderStats::overflow`, też instancje generatora) pokazują statystyki widoku i log `openworld --bench`.
   Zasoby z liśćmi (`addMesh(..., foliage)`, `ClusterAsset::flags & 2`):
   próg w tekselach × `GraphicsSettings::foliageShadowError` (push `raster.w`; presety 6/4/3/2) oraz pomijanie
   dalszych kaskad – gdy odcinek od klastra wzdłuż −słońca na `kFoliageShadowReach` (40 m w pionie) leży cały bliżej
@@ -292,7 +297,9 @@ Renderer::endFrame                    submit + present
     `Renderer::taaJitter`), `SceneRenderer` dokleja je do `viewProj` i podaje `prevViewProj` (poprzednia macierz
     bez jittera, przeliczona o przesunięcie floating origin) oraz `taaParams`. W `beginOverlayPass` głębia jest
     kopiowana ponownie (z wodą), `taa.frag` przerzutowuje historię (najbliższa głębia 3×3, próbkowanie Catmull-Rom),
-    przycina ją do wariancji sąsiedztwa w YCoCg i miesza (10% bieżącej, więcej przy ruchu); wynik trafia do historii
+    przycina ją do wariancji sąsiedztwa w YCoCg (±1,25σ przy ruchu ≥ 4 px, do ±3σ i połowa wagi bieżącej klatki
+    dla pikseli nieruchomych – subpikselowe gałązki raz trafiają w próbki 3×3, raz nie, a ciasne przycinanie
+    dawało miganie) i miesza (10% bieżącej, więcej przy ruchu); wynik trafia do historii
     (ping-pong) i do wejścia postprocesu (`ScreenEffects::outputView`). Historia zerowana po włączeniu TAA i zmianie
     rozmiaru. Ruch liczony bez jittera (nieruchoma kamera = historia z tego samego piksela).
   - **Wektory ruchu**: ruch kamery wynika z głębi i `prevViewProj`; obiekty ruchome rysują w `beginOverlayPass`, po

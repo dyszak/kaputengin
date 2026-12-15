@@ -72,13 +72,17 @@ uint itemBase(uint list) { // 0 kadr, 1-4 kaskady cieni, 5 przebieg 2, 6 zasloni
     return q2 + 2u * pc.caps.x + 4u * pc.caps.y;
 }
 
-// Dopisanie do listy rysowania (licznik = instanceCount polecenia command, wpisy od base).
-void appendDrawAt(uint command, uint base, uint list, uvec2 item, uint cap, uint triangles) {
+// Dopisanie do listy rysowania (licznik = instanceCount polecenia command, wpisy od base). Pelna lista -> false
+// (z report - bit przepelnienia: klaster wypada, a ktory, zalezy od kolejnosci watkow = miganie).
+bool appendDrawAt(uint command, uint base, uint list, uvec2 item, uint cap, uint triangles, bool report) {
     ClusterState st = ClusterState(pc.state);
     uint slot = atomicAdd(st.commands[command].y, 1u);
     if (slot >= cap) {
         atomicAdd(st.commands[command].y, 0xFFFFFFFFu);
-        return;
+        if (report)
+            atomicOr(st.generatedInfo.z, list == kClusterListMain || list == kClusterListSecond ? kClusterOverflowView
+                                                                                               : kClusterOverflowShadow);
+        return false;
     }
     st.items[base + slot] = item;
     if (list == kClusterListMain || list == kClusterListSecond) {
@@ -87,9 +91,10 @@ void appendDrawAt(uint command, uint base, uint list, uvec2 item, uint cap, uint
     } else {
         atomicAdd(st.counters2.z, triangles); // trojkaty we wszystkich kaskadach
     }
+    return true;
 }
 void appendDraw(uint list, uvec2 item, uint cap, uint triangles) {
-    appendDrawAt(list, itemBase(list), list, item, cap, triangles);
+    appendDrawAt(list, itemBase(list), list, item, cap, triangles, true);
 }
 
 // Raster programowy: druga polowa listy kadru (wpis = polowa + slot, ten sam numer w buforze widocznosci).
@@ -122,6 +127,7 @@ void appendQueue(uint stage, uvec2 item) {
     uint slot = atomicAdd(st.queues[stage].w, 1u);
     if (slot >= pc.cfg.w) {
         atomicAdd(st.queues[stage].w, 0xFFFFFFFFu);
+        atomicOr(st.generatedInfo.z, kClusterOverflowQueue);
         return;
     }
     atomicMax(st.queues[stage].x, slot / 64u + 1u);
@@ -133,6 +139,7 @@ void appendOccluded(uvec2 item) {
     uint slot = atomicAdd(st.occluded.w, 1u);
     if (slot >= pc.caps.z) {
         atomicAdd(st.occluded.w, 0xFFFFFFFFu);
+        atomicOr(st.generatedInfo.z, kClusterOverflowOccluded);
         return;
     }
     atomicMax(st.occluded.x, slot / 64u + 1u);
@@ -212,8 +219,11 @@ void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint 
         bool lodOk = cl.refined < 0 || shadowAccept(cl.lodError, cl.lodSphere, scale, lodErr, k, texels);
         if (!lodOk || shadowAccept(cl.parentError, cl.parentSphere, scale, parentErr, k, texels)) continue;
         uint list = kClusterListShadow + k;
-        appendDrawAt(sunSide ? list : kClusterShadowBackCommand + k, itemBase(list) + (sunSide ? 0u : halfCap), list,
-                     uvec2(instIndex, clusterIndex), halfCap, cl.triangleCount);
+        // Pelna polowa -> druga polowa tej kaskady (kolejnosc gorsza, ale bez dziur w cieniu).
+        uvec2 item = uvec2(instIndex, clusterIndex);
+        uint first = sunSide ? list : kClusterShadowBackCommand + k, second = sunSide ? kClusterShadowBackCommand + k : list;
+        if (!appendDrawAt(first, itemBase(list) + (sunSide ? 0u : halfCap), list, item, halfCap, cl.triangleCount, false))
+            appendDrawAt(second, itemBase(list) + (sunSide ? halfCap : 0u), list, item, halfCap, cl.triangleCount, true);
         if (!counted) atomicAdd(ClusterState(pc.state).counters2.y, 1u);
         counted = true;
     }

@@ -65,6 +65,9 @@ struct ClusterRenderStats {
     std::size_t tiles = 0;            // kafle 16 x 16 cieniowane z bufora widocznosci
     bool visibilityBuffer = false;    // bufor widocznosci aktywny w tej klatce
     std::size_t generatedInstances = 0; // instancje z generatora GPU (las, 1.9b)
+    // Przepelnione listy (bity): 1 kolejka wezlow, 2 klastry kadru, 4 klastry cieni, 8 zasloniete, 16 instancje
+    // generatora. Co wypada, zalezy od kolejnosci watkow - przepelnienie = miganie.
+    std::uint32_t overflow = 0;
 };
 
 // Wirtualna geometria (ROADMAP 1.7b): zasoby klastrowe (geometry::ClusterMesh) w jednej puli na GPU, instancje
@@ -149,10 +152,12 @@ public:
     [[nodiscard]] const ClusterRenderStats& stats() const { return m_stats; }
 
     // Pojemnosci list (wpisy): kolejka wezlow, klastry kadru, cieni (na kaskade), zasloniete.
+    // Pojemnosci list (wpisy po 8 B). Przepelnienie = klastry wypadaja losowo co klatke (miganie), stad zapas:
+    // gesty las (gestosc 2, Epicka, z bliska) to ~170 tys. klastrow kadru i ~270 tys. w kaskadach (1.9c).
     static constexpr std::uint32_t kQueueCapacity = 1u << 18;
-    static constexpr std::uint32_t kDrawCapacity = 1u << 18;
-    static constexpr std::uint32_t kShadowCapacity = 1u << 17; // na kaskade
-    static constexpr std::uint32_t kOccludedCapacity = 1u << 17;
+    static constexpr std::uint32_t kDrawCapacity = 1u << 19;   // polowa raster sprzetowy, polowa programowy
+    static constexpr std::uint32_t kShadowCapacity = 1u << 18; // na kaskade (polowa strona slonca, polowa reszta)
+    static constexpr std::uint32_t kOccludedCapacity = 1u << 18;
     static constexpr std::uint32_t kStages = 24; // common/cluster.glsl: kClusterStages
 
 private:

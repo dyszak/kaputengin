@@ -99,8 +99,12 @@ void main() {
     if (!valid) { outColor = vec4(cur, 1.0); return; }
 
     vec3 hist = toYCoCg(sampleHistory(prevUv));
-    // Przyciecie historii do pudelka kolorow sasiedztwa (w strone sredniej).
-    vec3 lo = mean - sigma * 1.25, hi = mean + sigma * 1.25;
+    // Przyciecie historii do pudelka kolorow sasiedztwa (w strone sredniej). Piksele prawie nieruchome - szersze
+    // pudelko: cienka geometria (galazki, liscie w oddali) raz trafia w probki 3x3, raz nie (jitter), a ciasne
+    // pudelko przycinaloby historie co klatke w inna strone = miganie. Przy ruchu ciasne (bez smug).
+    float still = 1.0 - clamp(length(motion * inSize) / 4.0, 0.0, 1.0);
+    float gamma = mix(1.25, 3.0, still);
+    vec3 lo = mean - sigma * gamma, hi = mean + sigma * gamma;
     vec3 center = (lo + hi) * 0.5, ext = max((hi - lo) * 0.5, vec3(1e-4));
     vec3 offs = hist - center;
     vec3 unit = abs(offs / ext);
@@ -112,6 +116,7 @@ void main() {
     float moved = clamp(length(motion * inSize) / 16.0, 0.0, 1.0);
     float alpha = upscale ? clamp(pc.a.y * 2.0 * confidence, 0.02, 1.0) : pc.a.y;
     alpha = mix(alpha, max(alpha, 0.25 * max(confidence, 0.3)), moved);
+    alpha *= mix(1.0, 0.5, still); // nieruchome: dluzsza historia (subpikselowe galazki usredniaja sie po jitterze)
     float wc = alpha / (1.0 + dot(cur, vec3(0.2126, 0.7152, 0.0722)));
     float wh = (1.0 - alpha) / (1.0 + dot(hist, vec3(0.2126, 0.7152, 0.0722)));
     outColor = vec4(max((cur * wc + hist * wh) / (wc + wh), vec3(0.0)), 1.0);

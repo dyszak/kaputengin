@@ -136,9 +136,12 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterStat
     uvec4 counters2;               // x instancje w kadrze/cieniach, y klastry w cieniach, z trojkaty w kaskadach,
                                    // w klastry rastra programowego
     uvec4 generated;               // {grupy X, 1, 1, liczba}: instancje generowane na GPU (1.9b)
-    uvec4 generatedInfo;           // x: indeks pierwszej, y: pojemnosc
+    uvec4 generatedInfo;           // x: indeks pierwszej, y: pojemnosc, z: przepelnienia (kClusterOverflow*)
     uvec2 items[];                 // [0,Q) [Q,2Q) kolejki; potem kadr (D), cienie (4 x S), przebieg 2 (D), zasloniete (O)
 };
+
+// Przepelnione listy w klatce (bity generatedInfo.z; ClusterRenderStats::overflow - diagnostyka migania).
+const uint kClusterOverflowQueue = 1u, kClusterOverflowView = 2u, kClusterOverflowShadow = 4u, kClusterOverflowOccluded = 8u;
 
 uint clusterHash(uint x) {
     x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;

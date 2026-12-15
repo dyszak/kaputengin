@@ -14,7 +14,7 @@ Każdy krok grafiki z `ROADMAP.md` (pkt 1) dopisuje tu pomiar na tych samych uj�
 - **Tryb pomiaru openworld** (`--bench <s>`): bez VSync, kamera stoi (wejście ignorowane), czeka na wczytanie
   terenu (wszystkie chunki, brak zadań), 3 s rozgrzewki, potem `<s>` sekund pomiaru; wynik w logu (wszystkie etapy)
   i jako wiersz tabeli Markdown dopisany do `--bench-out <plik>` (`--label <tekst>` = pierwsza kolumna). Przełączniki
-  sceny i jakości jak zwykle: `--quality`, `--density`, `--trees`, `--occlusion`, `--grass`…
+  sceny i jakości jak zwykle: `--quality`, `--density`, `--trees`, `--occlusion`, `--taa`, `--ssao`, `--grass`…
 - **Ujęcia** (`--camera x y z yaw pitch`):
   - las z bliska: `-3560 30 -3250 90 -2` (kamera przy ziemi, las zasłania resztę),
   - z góry: `-3560 140 -3960 90 -12` (las po horyzont),
@@ -342,4 +342,23 @@ kolumny „Drzewa”: kolumny po „Cienie” przesunięte o jedną w lewo). „
   i odtworzeniu piksela. Obrysy powiększone o wychylenie (≤ ~0,5 m) prawie nie zmieniają liczby klastrów.
 - Cienie bez shadera fragmentów (sama głębia) – na Epickiej z bliska −0,1 ms mimo wiatru w kaskadach.
 - Różnice „z góry”/„horyzont” na Epickiej są częściowo szumem faz nieba (±2 ms między uruchomieniami).
+
+## 1.9c – miganie lasu przy dużej gęstości
+
+Las przy gęstości 2 (Epicka, kamera w lesie `-3380 50 -3250 90 -3`) migał: znikały całe liście i kawałki gałęzi,
+także w cieniach. Przyczyna: lista klastrów kadru (połowa sprzętowa: 131 tys.) przepełniona – 166 tys. klastrów;
+nadmiar odpadał w kolejności wątków GPU, więc co klatkę inny. Poprawki: większe listy (kadr 2¹⁹, kaskady 2¹⁸,
+zasłonięte 2¹⁸; ~22 MB zamiast ~11 MB), w cieniach przelewanie do drugiej połowy listy kaskady, licznik
+przepełnień w statystykach i w logu `--bench`. Drugie źródło – TAA na gałązkach cieńszych niż piksel (bez TAA obraz
+stoi): dla nieruchomych pikseli szersze przycinanie historii (do ±3σ) i połowa wagi bieżącej klatki.
+
+Pomiar: 40 klatek co ~30 ms (z wiatrem), „błysk” = piksel zmienia jasność o > 40 (cienie: > 30) i wraca w następnej
+klatce (płynny ruch go nie daje).
+
+| Ujęcie | Błyski przed | Błyski po |
+|---|---|---|
+| Drzewo z bliska (gęstość 2) | 32 175 | 3 954 |
+| Dół kadru: liście, cienie na ziemi | 72 889 | 1 594 |
+
+Koszt bez zmian (Epicka z bliska 70 FPS, Wysoka 136 FPS; gęstość 2 w lesie: 39 FPS, cienie 10,9 ms).
 

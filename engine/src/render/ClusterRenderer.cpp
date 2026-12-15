@@ -480,6 +480,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_lastStats.shadowTriangles = h.counters2.z;
         m_lastStats.softwareClusters = h.counters2.w;
         m_lastStats.generatedInstances = std::min(h.generated.w, h.generatedInfo.y);
+        m_lastStats.overflow = h.generatedInfo.z | (h.generated.w > h.generatedInfo.y ? 16u : 0u);
         m_readbackValid[fi] = false;
     }
     if (m_tilesReadback[fi]) {
@@ -500,6 +501,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_stats.occluded = m_lastStats.occluded;
     m_stats.tiles = m_lastStats.tiles;
     m_stats.generatedInstances = m_lastStats.generatedInstances;
+    m_stats.overflow = m_lastStats.overflow;
     m_generated = false;
     m_visibility = false;
     m_wantVisibility = params.visibilityBuffer && m_renderer.context().int64Atomics();
