@@ -55,6 +55,7 @@ void ClusterTestForest::plant(SceneRenderer& scene, const world::WorldPos& cente
         inst.mesh = m_firstMesh + kind;
         inst.rotation = glm::angleAxis(u01(rng) * 6.2831853f, glm::vec3(0.0f, 1.0f, 0.0f));
         inst.scale = glm::vec3(0.85f + 0.3f * u01(rng));
+        inst.wind = true;
         inst.params = glm::vec3(static_cast<float>(geometry::kTreeTypeShaderBase) +
                                     static_cast<float>(kind / geometry::kTreeTypeVariants),
                                 u01(rng), u01(rng) * 13.0f);

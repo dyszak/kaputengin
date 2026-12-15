@@ -20,7 +20,6 @@ add_library(kaput_core STATIC
     src/math/LightClusters.cpp
     src/math/Ray.cpp
     src/geometry/Primitives.cpp
-    src/geometry/TreeGenerator.cpp
     src/geometry/TreeGeometry.cpp
     src/geometry/ClusterMesh.cpp
     src/world/FloatingOrigin.cpp
@@ -47,6 +46,7 @@ kaput_embed_text(kaput_core shaders/common/frame.glsl kFrameGlsl)
 # Wariant klastrowy materialow (1.8b): odtworzenie piksela z bufora widocznosci jak cluster_resolve.frag
 kaput_embed_text(kaput_core shaders/common/cluster.glsl kClusterGlsl)
 kaput_embed_text(kaput_core shaders/common/cluster_resolve.glsl kClusterResolveGlsl)
+kaput_embed_text(kaput_core shaders/common/cluster_wind.glsl kClusterWindGlsl)
 kaput_embed_text(kaput_core shaders/common/cluster_pixel.glsl kClusterPixelGlsl)
 # Vulkan: glebia w zakresie [0, 1] (uzywamy reverse-Z); gtx/* (decompose, quaternion).
 target_compile_definitions(kaput_core PUBLIC GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_ENABLE_EXPERIMENTAL)
@@ -128,23 +128,12 @@ kaput_compile_shaders(kaput
     shaders/cluster_cull.comp
     shaders/cluster.vert
     shaders/cluster.frag
-    shaders/cluster_shadow.frag
     shaders/cluster_vis.frag
     shaders/cluster_classify.comp
     shaders/cluster_raster.comp
     shaders/cluster_resolve.vert
     shaders/cluster_resolve.frag
     shaders/cluster_velocity.frag
-    shaders/tree.vert
-    shaders/tree.frag
-    shaders/tree_shadow.vert
-    shaders/tree_shadow.frag
-    shaders/tree_velocity.vert
-    shaders/tree_velocity.frag
-    shaders/tree_capture.vert
-    shaders/tree_capture.frag
-    shaders/tree_impostor.vert
-    shaders/tree_impostor.frag
 )
 
 # Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.

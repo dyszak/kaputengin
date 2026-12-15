@@ -18,13 +18,12 @@ class Context;
 enum class GpuPhase : std::uint8_t {
     Prepare,     // wysylanie danych, IBL, inne compute przed przebiegami
     GrassCull,   // wybor zdzbel trawy (compute)
-    TreeCull,    // wybor drzew (compute, przebieg 1 Hi-Z)
+    TreeCull,    // wybor komorek lasu (compute)
     ClusterCull, // wybor klastrow wirtualnej geometrii (compute)
     ClusterRaster, // bufor widocznosci klastrow + klasyfikacja kafli
     Shadows,     // kaskady cieni
     Opaque,      // scena nieprzezroczysta (teren i to, czego nie oznaczono osobno)
     Grass,       // trawa
-    Trees,       // drzewa
     Clusters,    // klastry wirtualnej geometrii
     Parts,       // Party
     Sky,         // niebo i chmury

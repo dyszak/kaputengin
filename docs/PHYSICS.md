@@ -56,8 +56,8 @@ gracza i promieni `raycast` (chunk pod obiektem + sąsiedni, gdy obiekt jest < 1
 
 Razem z chunkiem powstaje osobne ciało statyczne z **pniami drzew** (`StaticCompoundShape` z cylindrów): te same
 drzewa co w rendererze (`world::placeTrees` – te same reguły co `forestPlace` na GPU – z siatki chunka, obecne przy `terrain.forestDensity` ze sceny,
-tylko przy `terrain.trees`), promień i wysokość pnia do pierwszych gałęzi z pełnej siatki rodzaju
-(`geometry::generateTree`). Korony i krzewy nie mają kolizji. Pnie zachowują się jak teren (`raycast` daje
+tylko przy `terrain.trees`), promień i wysokość pnia do pierwszych gałęzi drzewa geometrycznego
+(`geometry::treeTrunk`). Korony i krzewy nie mają kolizji. Pnie zachowują się jak teren (`raycast` daje
 `part = 0`).
 
 ## Warstwy kolizji

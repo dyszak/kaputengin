@@ -2,12 +2,12 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
-#define TREE_NO_PUSH
 #include "common/frame.glsl"
 #include "common/terrain.glsl"
 #include "common/tree.glsl"
 #include "common/cluster.glsl"
 #include "common/cluster_resolve.glsl"
+#include "common/cluster_wind.glsl"
 #include "common/cluster_pixel.glsl"
 #include "common/cluster_shade.glsl"
 

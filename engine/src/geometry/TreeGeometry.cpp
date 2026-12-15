@@ -590,9 +590,11 @@ ClusterMesh buildTreeClusterMesh(TreeType type, int variant) {
     mesh.vertices.reserve(tree.vertices.size());
     wind.reserve(tree.vertices.size());
     foliage.reserve(tree.vertices.size());
+    // Wiatr w klastrach (common/cluster_wind.glsl): wind.x = ugiecie pnia w metrach (wysokosc drzewa x h^2).
+    const float height = std::max(tree.boundsMax.y, 0.1f);
     for (const TreeVertex& v : tree.vertices) {
         mesh.vertices.push_back({v.position, v.normal, v.uv});
-        wind.push_back(v.wind);
+        wind.push_back(glm::vec4(v.wind.x * height, v.wind.y, v.wind.z, v.wind.w));
         foliage.push_back(v.wind.w >= static_cast<float>(TreeSurface::LeafGeometry) ? 1 : 0);
     }
     mesh.indices = tree.indices;

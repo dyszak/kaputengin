@@ -4,17 +4,15 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_shader_atomic_int64 : require
-#define TREE_NO_PUSH
 #include "common/frame.glsl"
-#include "common/terrain.glsl"
-#include "common/tree.glsl"
 #include "common/cluster.glsl"
+#include "common/cluster_wind.glsl"
 #include "common/cluster_draw.glsl"
 
 // Raster programowy klastrow (1.7d): grupa = klaster z drugiej polowy listy kadru (male na ekranie - sprzet
 // rasteryzuje drobne trojkaty po 2 x 2 piksele naraz, tu watek = trojkat). Wierzcholki do pamieci wspolnej,
 // trojkat: prostokat obejmujacy, srodki pikseli, funkcje krawedzi (dwustronnie, wlacznie z krawedzia - bez
-// dziur), glebia liniowo w ekranie, UV z korekcja perspektywy do alpha testu lisci. Zapis jak cluster_vis.frag:
+// dziur), glebia liniowo w ekranie. Zapis jak cluster_vis.frag:
 // atomicMax(glebia << 32 | id) - ten sam bufor widocznosci, to samo cieniowanie.
 // params: x = pierwszy wpis (items), y = jego numer na liscie kadru (id w buforze), w = szerokosc bufora.
 
@@ -23,7 +21,6 @@ layout(local_size_x = 128) in;
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer ClusterVisWrite { uint64_t px[]; };
 
 shared vec4 sPos[128];  // piksel x, y, glebia (NDC z), 1 / w
-shared vec4 sAttr[128]; // uv, extra.w (rodzaj powierzchni), extra.z (ziarno)
 
 const int kMaxSpan = 64; // bezpiecznik: dluzszy bok prostokata (nie powinien wystapic przy progu klastra)
 
@@ -38,11 +35,10 @@ void main() {
     vec2 size = frame.viewport.xy;
     if (t < cl.vertexCount) {
         ClusterVertex v = ClusterVertices(pc.vertices).v[ClusterVertexIndices(pc.indices).idx[cl.vertexOffset + t]];
-        vec4 clip = frame.viewProj * vec4(clusterToWorld(inst, v.a.xyz), 1.0);
+        vec4 clip = frame.viewProj * vec4(clusterVertexWorld(inst, v, frame.time.x), 1.0);
         float iw = 1.0 / clip.w;
         vec3 ndc = clip.xyz * iw;
         sPos[t] = vec4((ndc.x * 0.5 + 0.5) * size.x, (0.5 - ndc.y * 0.5) * size.y, ndc.z, iw); // viewport Y w gore
-        sAttr[t] = vec4(v.a.w, v.b.w, v.c.w, v.c.z);
     }
     barrier();
     if (t >= cl.triangleCount) return;
@@ -62,10 +58,6 @@ void main() {
     if (any(greaterThan(a, b))) return; // miedzy srodkami pikseli albo poza ekranem
     b = min(b, a + kMaxSpan - 1);
 
-    vec4 a0 = sAttr[i0];
-    float surface = a0.z < 0.0 ? -1.0 : floor(a0.z + 0.001); // pierwszy wierzcholek - jak flat/provoking
-    float seed = a0.w * 7.0 + inst.params.z;
-    vec2 uv0 = a0.xy, uv1 = sAttr[i1].xy, uv2 = sAttr[i2].xy;
     uint64_t id = uint64_t(clusterVisId(uint(pc.params.y) + local, t));
     uint width = uint(pc.params.w);
     ClusterVisWrite vis = ClusterVisWrite(pc.vis);
@@ -80,11 +72,6 @@ void main() {
             float z = dot(w, vec3(p0.z, p1.z, p2.z));
             if (z <= 0.0) continue;
             if (overdraw) atomicAdd(counts.count[uint(y) * width + uint(x)], 1u);
-            if (treeAlphaTested(surface)) {
-                vec3 pw = w * vec3(p0.w, p1.w, p2.w);
-                vec2 uv = (uv0 * pw.x + uv1 * pw.y + uv2 * pw.z) / (pw.x + pw.y + pw.z);
-                if (!treeLeafCovered(uv, surface, seed)) continue;
-            }
             uint index = uint(y) * width + uint(x);
             uint64_t value = (uint64_t(floatBitsToUint(z)) << 32) | id;
             if (vis.px[index] >= value) continue;

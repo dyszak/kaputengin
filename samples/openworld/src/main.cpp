@@ -18,7 +18,7 @@
 //            --ibl 0|1  (oswietlenie z otoczenia)
 //            --scale 0.5..2  (rozdzielczosc sceny; < 1 z TAA = upscaling TAA)
 //            --taa 0|1  (wygladzanie czasowe)
-//            --trees <m>, --tree-detail <x>, --occlusion 0|1  (zasieg i szczegolowosc lasu, odrzucanie Hi-Z)
+//            --trees <m>, --occlusion 0|1  (zasieg lasu, odrzucanie Hi-Z)
 //            --density 0..2  (gestosc lasu)
 //            --cluster-trees <n> [--cluster-radius <m>]  (wirtualna geometria: n drzew z klastrow wokol startu)
 //            --cluster-debug 0|1|2|3  (podglad klastrow: material / kolor klastra / poziom hierarchii / raster)
@@ -26,7 +26,6 @@
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
 //            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
 //            --foliage-shadow-error <x>  (mnoznik progu cieni dla drzew geometrycznych z liscmi)
-//            --cluster-forest 0|1  (las swiata z drzew geometrycznych w wirtualnej geometrii; 0 = stare drzewa)
 //            --cluster-sw 0|1 --cluster-sw-px <px>  (raster programowy malych klastrow, prog: promien na ekranie)
 //            --parts <n> --part-clusters 0|1 --part-materials 0|1 --moving-parts <n>  (test wielu Partow wokol startu;
 //            Party jako wirtualna geometria; polowa Partow z materialami z biblioteki; n pierwszych krazy)
@@ -213,10 +212,9 @@ public:
         if (s.terrain.grassTiles > 0)
             ImGui::Text("Trawa: %zu kafelkow, do %zu tys. zdzbel", s.terrain.grassTiles, s.terrain.grassBlades / 1000);
         if (s.trees.chunks > 0)
-            ImGui::Text("Drzewa: %zu chunkow, %zu tys. miejsc, %zu komorek, %zu tys. w komorkach, %zu tys. w kadrze, "
-                        "zasloniete (Hi-Z): %zu tys.",
-                        s.trees.chunks, s.trees.trees / 1000, s.trees.cells, s.trees.present / 1000, s.trees.visible / 1000,
-                        s.trees.occluded / 1000);
+            ImGui::Text("Drzewa: %zu chunkow, %zu tys. miejsc, %zu komorek, %zu tys. w komorkach, %zu tys. instancji "
+                        "(kadr i cienie)",
+                        s.trees.chunks, s.trees.trees / 1000, s.trees.cells, s.trees.present / 1000, s.trees.visible / 1000);
         if (s.clusters.instances > 0)
             ImGui::Text("Klastry: %zu/%zu instancji, %zu klastrow, %zu tys. trojkatow, cienie %zu (%zu tys. tr.), zasloniete %zu, "
                         "wezly %zu, %s",
@@ -335,9 +333,9 @@ private:
         const glm::ivec2 ext = engine.window().framebufferSize();
         char line[1024];
         std::snprintf(line, sizeof line,
-                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu |",
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu |",
                       m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
-                      avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows), gpu(GpuPhase::Trees),
+                      avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows),
                       gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
                       s.trees.trees / 1000, s.trees.present / 1000, s.trees.visible / 1000, gpu(GpuPhase::ClusterCull),
                       gpu(GpuPhase::Clusters), s.clusters.clusters, s.clusters.triangles / 1000, gpu(GpuPhase::ClusterRaster),
@@ -424,13 +422,11 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--scale")) config.graphics.renderScale = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--taa")) config.graphics.taa = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--trees")) config.graphics.treeDistance = static_cast<float>(std::atof(argv[i + 1]));
-            else if (!std::strcmp(argv[i], "--tree-detail")) config.graphics.treeDetail = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--occlusion")) config.graphics.occlusionCulling = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--bench")) config.window.vsync = false; // pomiar bez limitu klatek
             else if (!std::strcmp(argv[i], "--cluster-error")) config.graphics.clusterError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--cluster-shadow-error")) config.graphics.clusterShadowError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--foliage-shadow-error")) config.graphics.foliageShadowError = static_cast<float>(std::atof(argv[i + 1]));
-            else if (!std::strcmp(argv[i], "--cluster-forest")) config.graphics.clusterForest = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--cluster-sw")) config.graphics.softwareRaster = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--part-clusters")) config.graphics.partClusters = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--cluster-vis")) config.graphics.visibilityBuffer = std::atoi(argv[i + 1]) != 0;

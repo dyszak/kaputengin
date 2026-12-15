@@ -16,7 +16,6 @@
 #include "shaders/cluster_resolve.frag.h"
 #include "shaders/cluster_velocity.frag.h"
 #include "shaders/cluster_resolve.vert.h"
-#include "shaders/cluster_shadow.frag.h"
 #include "shaders/cluster_vis.frag.h"
 
 namespace kaput {
@@ -49,7 +48,7 @@ struct GpuInstanceExtra { // ClusterInstanceExtra (za instancjami w tym samym bu
 };
 static_assert(sizeof(GpuInstanceExtra) == 48);
 // GpuInstance::info.x (common/cluster.glsl): zasob + flagi; yzw = skala (bity float), posScale.w = najwieksza skala.
-constexpr std::uint32_t kMeshMask = 0x007FFFFFu, kInstanceMoving = 0x00800000u, kInstanceSmallCull = 0x40000000u,
+constexpr std::uint32_t kMeshMask = 0x003FFFFFu, kInstanceWind = 0x00400000u, kInstanceMoving = 0x00800000u, kInstanceSmallCull = 0x40000000u,
                         kInstanceHidden = 0x80000000u;
 constexpr std::uint32_t kVelocityPass = 64; // common/cluster.glsl: kClusterVelocityPass
 constexpr std::size_t kInstanceLimit = 0x0FFFFFFFu;
@@ -247,12 +246,12 @@ void ClusterRenderer::createPipelines() {
     main.colorFormat = m_renderer.sceneColorFormat();
     main.depthFormat = m_renderer.depthFormat();
     main.samples = m_samples;
-    main.cullMode = VK_CULL_MODE_NONE; // karty lisci dwustronne (siatki jednostronne odrzuca stozek normalnych)
+    main.cullMode = VK_CULL_MODE_NONE; // liscie dwustronne (siatki jednostronne odrzuca stozek normalnych)
     m_pipeline = vk::createGraphicsPipeline(dev, main);
 
     vk::GraphicsPipelineDesc shadow;
     shadow.vertexSpirv = kSpv_cluster_vert;
-    shadow.fragmentSpirv = kSpv_cluster_shadow_frag;
+    // Bez shadera fragmentow: sama glebia (liscie z trojkatow, bez alpha testu).
     shadow.layout = m_layout;
     shadow.depthFormat = m_renderer.shadowFormat();
     shadow.cullMode = VK_CULL_MODE_NONE;
@@ -353,6 +352,7 @@ ClusterRenderer::InstanceId ClusterRenderer::createInstance(const ClusterInstanc
     }
     ++m_live;
     if (instance.moving) ++m_moving;
+    if (instance.wind) ++m_windy;
     markDirty(id);
     return id;
 }
@@ -360,6 +360,7 @@ ClusterRenderer::InstanceId ClusterRenderer::createInstance(const ClusterInstanc
 void ClusterRenderer::updateInstance(InstanceId id, const ClusterInstance& instance) {
     if (id >= m_instances.size() || !m_alive[id] || m_instances[id] == instance) return;
     m_moving += std::size_t(instance.moving) - std::size_t(m_instances[id].moving);
+    m_windy += std::size_t(instance.wind) - std::size_t(m_instances[id].wind);
     m_instances[id] = instance;
     markDirty(id);
 }
@@ -370,6 +371,8 @@ void ClusterRenderer::destroyInstance(InstanceId id) {
     m_free.push_back(id);
     --m_live;
     if (m_instances[id].moving) --m_moving;
+    if (m_instances[id].wind) --m_windy;
+    m_instances[id].wind = false;
     m_instances[id].moving = false;
     markDirty(id);
 }
@@ -380,6 +383,7 @@ void ClusterRenderer::clearInstances() {
     m_free.clear();
     m_live = 0;
     m_moving = 0;
+    m_windy = 0;
     for (std::uint32_t f = 0; f < Renderer::kFramesInFlight; ++f) {
         m_dirty[f].clear();
         m_fullUpload[f] = true;
@@ -547,6 +551,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         if (in.smallObjectCulling) info |= kInstanceSmallCull;
         if (!m_alive[i]) info |= kInstanceHidden;
         if (in.moving) info |= kInstanceMoving;
+        if (in.wind) info |= kInstanceWind;
         glm::uvec4 bits(info, 0u, 0u, 0u);
         std::memcpy(&bits.y, &s, sizeof(s));
         gpu[i] = {glm::vec4(glm::vec3(in.position - floatingOrigin), std::max(s.x, std::max(s.y, s.z))),
@@ -847,7 +852,7 @@ void ClusterRenderer::drawMaterialPass(VkCommandBuffer cmd, VkPipelineLayout lay
 bool ClusterRenderer::velocityCapable() const { return m_wantVisibility && m_visPipeline && m_velocityPipeline; }
 
 void ClusterRenderer::renderVelocity(VkCommandBuffer cmd) {
-    if (!m_ready || !m_visibility || !m_velocityPipeline || m_moving == 0) return;
+    if (!m_ready || !m_visibility || !m_velocityPipeline || (m_moving == 0 && !hasWind())) return;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_velocityPipeline);
     const VkDescriptorSet frameSet = m_renderer.frameSet();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_resolveLayout, 0, 1, &frameSet, 0, nullptr);

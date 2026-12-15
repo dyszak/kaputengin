@@ -11,7 +11,7 @@ struct TreeInstance {
     glm::vec3 position{0.0f}; // wzgledem naroznika chunka (y na siatce chunka)
     float scale = 1.0f;
     float rotation = 0.0f;    // wokol Y (rad)
-    std::uint32_t kind = 0;   // geometry::generateTree(kind, ...)
+    std::uint32_t kind = 0;   // gatunek rozmieszczenia * kTreeVariants + odmiana (losowanie placeTree)
     float presence = 0.0f;    // rosnie, gdy presence < gestosc lasu
     float tint = 0.0f;        // 0..1 odcien korony
     std::uint32_t geoKind = 0; // drzewo geometryczne (1.9b): geometry::TreeType * kTreeTypeVariants + odmiana

@@ -4,6 +4,7 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 #include "common/frame.glsl"
 #include "common/cluster.glsl"
+#include "common/cluster_wind.glsl"
 
 // Klastry wirtualnej geometrii (rasteryzacja sprzetowa, bez bufora indeksow): instancja polecenia = wpis listy
 // (instancja, klaster), wierzcholek = trojkat gl_VertexIndex / 3 klastra (128 x 3 wierzcholki na klaster;
@@ -32,7 +33,7 @@ void main() {
     uint local = clusterTriangleByte(ClusterTriangles(pc.triangles), cl.triangleOffset + uint(gl_VertexIndex));
     uint vi = ClusterVertexIndices(pc.indices).idx[cl.vertexOffset + local];
     ClusterVertex v = ClusterVertices(pc.vertices).v[vi];
-    vec3 pos = clusterToWorld(inst, v.a.xyz);
+    vec3 pos = clusterVertexWorld(inst, v, frame.time.x);
     vPos = pos;
     vNormal = clusterNormalToWorld(inst, v.b.xyz);
     vUv = vec2(v.a.w, v.b.w);

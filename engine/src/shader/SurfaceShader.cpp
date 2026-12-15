@@ -3,6 +3,7 @@
 #include "embedded/cluster.glsl.h"
 #include "embedded/cluster_pixel.glsl.h"
 #include "embedded/cluster_resolve.glsl.h"
+#include "embedded/cluster_wind.glsl.h"
 
 #include <algorithm>
 #include <cctype>
@@ -601,6 +602,7 @@ std::string generateClusterSurfaceShader(std::string_view source, const SurfaceI
            "#define KAPUT_FRAGMENT 1\n"
            "#define KAPUT_CLUSTER 1\n";
     out += kFragmentLibrary;
+    out += kClusterWindGlsl;
     out += kClusterPixelGlsl;
     out += "#line 1\n";
     out += userCode(source, info, Stage::Fragment);

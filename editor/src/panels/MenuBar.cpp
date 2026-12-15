@@ -219,24 +219,17 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Źdźbła rzucają cień (na siebie i teren) w bliskich kaskadach cieni.");
             if (ImGui::BeginMenu("Drzewa")) {
-                struct Level {
-                    float distance, detail;
-                    const char* label;
-                };
-                const Level levels[] = {{0.0f, 1.0f, "Wyłączone"},       {500.0f, 0.5f, "Niska (500 m)"},
-                                        {900.0f, 0.75f, "Średnia (900 m)"}, {1500.0f, 1.0f, "Wysoka (1,5 km)"},
-                                        {2500.0f, 1.5f, "Epicka (2,5 km)"}};
-                for (const Level& l : levels) {
-                    const bool current = g.treeDistance == l.distance && (l.distance == 0.0f || g.treeDetail == l.detail);
-                    if (ImGui::MenuItem(l.label, nullptr, current)) {
-                        custom.treeDistance = l.distance;
-                        custom.treeDetail = l.detail;
-                    }
-                }
+                const std::pair<float, const char*> levels[] = {{0.0f, "Wyłączone"},
+                                                                 {500.0f, "Niska (500 m)"},
+                                                                 {900.0f, "Średnia (900 m)"},
+                                                                 {1500.0f, "Wysoka (1,5 km)"},
+                                                                 {2500.0f, "Epicka (2,5 km)"}};
+                for (const auto& [distance, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.treeDistance == distance)) custom.treeDistance = distance;
                 ImGui::EndMenu();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Zasięg drzew i odległość pełnych siatek (dalej uproszczone, potem impostory).\n"
+                ImGui::SetTooltip("Zasięg drzew (wirtualna geometria: szczegółowość dobiera się sama wg odległości).\n"
                                   "Drzewa w scenie włącza Terrain → Drzewa.");
             if (ImGui::BeginMenu("Odrzucanie małych obiektów")) {
                 const std::pair<float, const char*> levels[] = {
@@ -292,10 +285,6 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria: najpierw zapis, który trójkąt jest widoczny w pikselu, potem\n"
                                   "jedno cieniowanie na piksel (gęste liście nie są cieniowane wiele razy).");
-            ImGui::MenuItem("Las jako wirtualna geometria", nullptr, &custom.clusterForest);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Drzewa świata z prawdziwymi liśćmi i igłami (hierarchia klastrów, wybór na GPU).\n"
-                                  "Wyłączone: stare drzewa (siatki LOD z kartami liści i impostory).");
             ImGui::MenuItem("Party jako wirtualna geometria", nullptr, &custom.partClusters);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Nieruchome Party bez własnego materiału rysowane potokiem klastrów: odrzucanie (kadr,\n"

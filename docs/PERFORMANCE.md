@@ -14,7 +14,7 @@ Każdy krok grafiki z `ROADMAP.md` (pkt 1) dopisuje tu pomiar na tych samych uj�
 - **Tryb pomiaru openworld** (`--bench <s>`): bez VSync, kamera stoi (wejście ignorowane), czeka na wczytanie
   terenu (wszystkie chunki, brak zadań), 3 s rozgrzewki, potem `<s>` sekund pomiaru; wynik w logu (wszystkie etapy)
   i jako wiersz tabeli Markdown dopisany do `--bench-out <plik>` (`--label <tekst>` = pierwsza kolumna). Przełączniki
-  sceny i jakości jak zwykle: `--quality`, `--density`, `--trees`, `--tree-detail`, `--occlusion`, `--grass`…
+  sceny i jakości jak zwykle: `--quality`, `--density`, `--trees`, `--occlusion`, `--grass`…
 - **Ujęcia** (`--camera x y z yaw pitch`):
   - las z bliska: `-3560 30 -3250 90 -2` (kamera przy ziemi, las zasłania resztę),
   - z góry: `-3560 140 -3960 90 -12` (las po horyzont),
@@ -321,3 +321,25 @@ widoczności (raster sprzętowy i programowy); trójkąty kadru w tys.
   −0,8 ms. Dalsze oszczędności – wirtualne mapy cieni (cache stron statycznego lasu) w późniejszym kroku.
 - Generowanie instancji (etap 3 `tree_cull.comp`) i etap 0 klastrów: < 0,1 ms przy 50–70 tys. instancji.
 - Siatki 32 rodzajów: 0,93 mln trójkątów, ~0,4–0,7 s w `JobSystem` przy starcie (do tego czasu stare drzewa).
+
+## 1.9c – wiatr w klastrach, bez starego lasu
+
+Te same ujęcia, 6 s pomiaru, wiatr ze sceny openworld. Stary las usunięty (od tej wersji w wierszu benchu nie ma
+kolumny „Drzewa”: kolumny po „Cienie” przesunięte o jedną w lewo). „Klastry” = wybór + bufor widoczności.
+
+| Ujęcie | FPS | GPU ms | Cienie ms | Klastry ms | Trójkąty kadru | 1.9b FPS |
+|---|---|---|---|---|---|---|
+| Epic, las z bliska | 72 | 13.92 | 4.39 | 2.00 | 3254 | 71 |
+| Epic, z góry | 84 | 11.87 | 1.07 | 1.26 | 3151 | 92 |
+| Epic, horyzont | 76 | 13.18 | 1.92 | 1.18 | 3058 | 84 |
+| High, las z bliska | 130 | 7.65 | 0.66 | 2.06 | 3310 | 138 |
+| High, z góry | 145 | 6.84 | 0.35 | 0.95 | 1886 | 162 |
+| Medium, las z bliska | 305 | 3.23 | 0.16 | 0.87 | 1025 | 326 |
+| Low, las z bliska | 661 | 1.47 | 0.10 | 0.57 | 482 | 699 |
+
+- **Wiatr kosztuje +0,1–0,8 ms**: wektory ruchu obejmują teraz każdy piksel drzewa (`cluster_velocity.frag` liczy
+  trzy wierzchołki trójkąta dwa razy), a wierzchołki są przesuwane w `cluster.vert`, rastrze programowym
+  i odtworzeniu piksela. Obrysy powiększone o wychylenie (≤ ~0,5 m) prawie nie zmieniają liczby klastrów.
+- Cienie bez shadera fragmentów (sama głębia) – na Epickiej z bliska −0,1 ms mimo wiatru w kaskadach.
+- Różnice „z góry”/„horyzont” na Epickiej są częściowo szumem faz nieba (±2 ms między uruchomieniami).
+

@@ -27,6 +27,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     mat4 prevViewProj;      // viewProj poprzedniej klatki (bez jittera TAA) w biezacej przestrzeni renderowania
     vec4 taaParams;         // xy = przesuniecie subpikselowe TAA tej klatki (NDC), z = TAA wlaczone, w = numer klatki % 1024
     vec4 envParams;         // x = oswietlenie z otoczenia (IBL) dostepne, y = liczba mipow odbic
+    vec4 windParams;        // x = sila wiatru 0..1 (ustawienie sceny; drzewa, trawa)
 } frame;
 
 // Mapa cieni slonca (warstwa = kaskada). Uzywaj przez shadowFactor().

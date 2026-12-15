@@ -145,23 +145,6 @@ void frustum() {
 
 void trees() {
     using namespace geometry;
-    for (int kind = 0; kind < kTreeKinds; ++kind) {
-        const TreeMesh lod0 = generateTree(kind, 0), lod1 = generateTree(kind, 1);
-        CHECK(!lod0.vertices.empty() && lod0.indices.size() % 3 == 0);
-        CHECK(lod1.indices.size() < lod0.indices.size()); // uproszczone
-        bool inRange = true, finite = true;
-        for (std::uint32_t i : lod0.indices) inRange = inRange && i < lod0.vertices.size();
-        for (const TreeVertex& v : lod0.vertices)
-            finite = finite && std::isfinite(v.position.x + v.position.y + v.position.z + v.normal.x + v.wind.w) &&
-                     v.wind.x >= 0.0f && v.wind.x <= 1.0f;
-        CHECK(inRange && finite);
-        const float height = lod0.boundsMax.y;
-        if (treeSpecies(kind) == TreeSpecies::Bush) CHECK(height > 0.5f && height < 3.0f && lod0.trunkHeight == 0.0f);
-        else CHECK(height > 8.0f && height < 20.0f && lod0.trunkRadius > 0.1f && lod0.trunkHeight > 1.0f);
-        CHECK(lod0.boundsMin.y > -1.0f); // najwyzej koncowki kart lekko pod ziemia
-        CHECK(generateTree(kind, 0).vertices.size() == lod0.vertices.size()); // deterministyczne
-    }
-
     // Drzewa geometryczne (1.9): liscie/igly z trojkatow, rozsadny budzet trojkatow, deterministyczne.
     for (int type = 0; type < kTreeTypeCount; ++type)
         for (int variant = 0; variant < kTreeTypeVariants; ++variant) {
@@ -1687,13 +1670,11 @@ void surfaceEffects() {
     CHECK(!graphicsPreset(GraphicsQuality::Medium).grassShadows && graphicsPreset(GraphicsQuality::High).grassShadows);
     // Odrzucanie malych obiektow: mocniejsze na nizszych presetach.
     CHECK(graphicsPreset(GraphicsQuality::Low).minObjectSize > graphicsPreset(GraphicsQuality::Epic).minObjectSize);
-    // Drzewa: dalej i wiecej pelnych siatek na wyzszych presetach.
+    // Drzewa: dalej na wyzszych presetach.
     CHECK(graphicsPreset(GraphicsQuality::Low).treeDistance < graphicsPreset(GraphicsQuality::Epic).treeDistance);
-    CHECK(graphicsPreset(GraphicsQuality::Low).treeDetail < graphicsPreset(GraphicsQuality::High).treeDetail);
     GraphicsSettings farTrees;
     farTrees.treeDistance = 1e6f;
-    farTrees.treeDetail = 0.0f;
-    CHECK(sanitized(farTrees).treeDistance == 5000.0f && sanitized(farTrees).treeDetail == 0.25f);
+    CHECK(sanitized(farTrees).treeDistance == 5000.0f);
     // Odrzucanie zaslonietych (Hi-Z) tanie - wlaczone we wszystkich presetach i domyslnie.
     CHECK(GraphicsSettings{}.occlusionCulling);
     CHECK(graphicsPreset(GraphicsQuality::Low).clusterError > graphicsPreset(GraphicsQuality::Epic).clusterError);

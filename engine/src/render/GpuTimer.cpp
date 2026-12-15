@@ -14,7 +14,6 @@ const char* gpuPhaseName(GpuPhase phase) {
     case GpuPhase::Shadows: return "Cienie";
     case GpuPhase::Opaque: return "Teren";
     case GpuPhase::Grass: return "Trawa";
-    case GpuPhase::Trees: return "Drzewa";
     case GpuPhase::Clusters: return "Klastry";
     case GpuPhase::Parts: return "Party";
     case GpuPhase::Sky: return "Niebo, chmury";

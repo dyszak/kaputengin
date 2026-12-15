@@ -123,7 +123,7 @@ Renderer::endFrame                    submit + present
   podgląd klastrów / poziomów (`setDebugView`). Pomiary: `PERFORMANCE.md`.
 - **Bufor widoczności klastrów** (1.7c, `ClusterRenderer::rasterize` po `prepare`, `GpuPhase::ClusterRaster`):
   bufor `uint64` na piksel obrazu sceny (`cluster_vis.frag`: przebieg bez załączników, `atomicMax(głębia << 32 |
-  ((wpis listy + 1) << 7 | trójkąt))`, alpha test liści), `cluster_classify.comp` – kafle 16 × 16 z pikselem klastra
+  ((wpis listy + 1) << 7 | trójkąt))`, bez alpha testu), `cluster_classify.comp` – kafle 16 × 16 z pikselem klastra
   → polecenie pośrednie; w przebiegu głównym `cluster_resolve` rysuje te kafle: piksel → trójkąt, barycentryczne
   z promienia kamery (`invViewProj` z jitterem – jak rasteryzacja), materiał (`common/cluster_shade.glsl`, wspólny
   z rysowaniem bezpośrednim), `gl_FragDepth` z bufora. Wymaga `vk::Context::int64Atomics()`
@@ -183,7 +183,7 @@ Renderer::endFrame                    submit + present
   geometria) i openworld.
 - **Drzewa geometryczne** (1.9a, `geometry/TreeGeometry`): gatunek (`TreeType`) × odmiana → `TreeMesh` z korą
   (rurki), liśćmi (`TreeSurface::LeafGeometry`) i igłami (`NeedleGeometry`) z trójkątów – bez alpha testu
-  (`treeAlphaTested` w `common/tree.glsl` tylko dla starych kart 1–2), kolory gatunków w `treeAlbedoGeometric`
+  (karty 1–2 usunięte w 1.9c), kolory gatunków w `treeAlbedoGeometric`
   (numer gatunku w shaderze = `kTreeTypeShaderBase` + `TreeType`). Liście w hierarchii klastrów:
   `ClusterBuildOptions::foliage` (flaga wierzchołka) – spójne składowe = elementy; każdy element ma rangę z haszu
   (P(ranga ≥ k) = 2⁻ᵏ) i kopie powiększone √2ᵏ dopisane do wierzchołków; przy upraszczaniu grupy poziom k → k+1
@@ -194,27 +194,28 @@ Renderer::endFrame                    submit + present
   sfera ma na ekranie promień < `ClusterRenderer::softwareRasterPixels()` (8 px) i leży cała przed bliską
   płaszczyzną, trafia do drugiej połowy listy kadru (`kClusterSoftwareCommand` = dispatch pośredni; pierwsza
   połowa – raster sprzętowy). W `rasterize` po przebiegu sprzętowym: grupa 128 wątków na klaster, wierzchołki
-  → pamięć wspólna, wątek = trójkąt (prostokąt obejmujący, środki pikseli, krawędzie włącznie, dwustronnie,
-  alpha test `treeLeafCovered`), `atomicMax` do bufora widoczności z tym samym id (numer wpisu na liście kadru)
+  → pamięć wspólna, wątek = trójkąt (prostokąt obejmujący, środki pikseli, krawędzie włącznie, dwustronnie),
+  `atomicMax` do bufora widoczności z tym samym id (numer wpisu na liście kadru)
   – cieniowanie i kafle bez zmian. `GraphicsSettings::softwareRaster`; tylko z buforem widoczności.
 - **Cienie klastrów**: każda kaskada ma własne cięcie hierarchii (`cluster_cull.comp: shadowAccept` – błąd
   akceptowany, gdy wystarcza kamerze albo jest mniejszy niż `GraphicsSettings::clusterShadowError` tekseli tej
   kaskady; oba testy monotoniczne w DAG, więc cięcie jest poprawne i nigdy drobniejsze niż w obrazie). Lista kaskady
   ma dwie połowy: najpierw klastry od strony słońca (względem środka zasobu), potem reszta – drugie polecenie
-  pośrednie z `firstInstance` = połowa pojemności. Alpha test kart liści w cieniach i buforze widoczności:
-  `treeLeafCovered` (`common/tree.glsl`). Zasoby z liśćmi (`addMesh(..., foliage)`, `ClusterAsset::flags & 2`):
+  pośrednie z `firstInstance` = połowa pojemności. Pipeline cieni bez shadera fragmentów (sama głębia, od 1.9c).
+  Zasoby z liśćmi (`addMesh(..., foliage)`, `ClusterAsset::flags & 2`):
   próg w tekselach × `GraphicsSettings::foliageShadowError` (push `raster.w`; presety 6/4/3/2) oraz pomijanie
   dalszych kaskad – gdy odcinek od klastra wzdłuż −słońca na `kFoliageShadowReach` (40 m w pionie) leży cały bliżej
   kamery niż granica kaskady k−1, piksele z tym cieniem próbkują kaskady ≤ k−1 (wybór po odległości
   w `kaputSunShadow`), więc kaskady ≥ k go nie dostają. Zastrzeżenie: cień drzewa na urwisku dłuższy niż 40 m
   w pionie może zniknąć w dalszej kaskadzie.
-- **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGenerator`, `world/Vegetation`, shadery `tree*.vert/frag`,
-  `tree_cull.comp`, wspólny kod `shaders/common/tree.glsl`):
-  - **siatki** (`geometry::generateTree(kind, lod)`, CPU, testowane): 9 rodzajów = 3 gatunki (liściaste, iglaste,
-    krzewy) × 3 odmiany; pień i gałęzie to rurki (pierścienie z transportem równoległym), liście i igły – karty,
-    na których kształt rysuje shader (`treeLeafMask`: elipsy liści / dwie warstwy igieł). Normalne kart odchylone
-    od środka korony, w wierzchołku dane wiatru (ugięcie pnia h², gałęzi, faza, rodzaj powierzchni + AO).
-    LOD 0 (pełny) i LOD 1 (uproszczony: mniej gałęzi, większe karty);
+- **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGeometry`, `world/Vegetation`, `tree_cull.comp`,
+  materiał `shaders/common/tree.glsl`, wiatr `shaders/common/cluster_wind.glsl`) – od 1.9c wyłącznie jako
+  wirtualna geometria (bez impostorów, siatek LOD i kart liści z alpha testem):
+  - **siatki** (`geometry::buildTreeClusterMesh(type, variant)`, CPU, testowane): 8 gatunków (`TreeType`: dąb,
+    buk, brzoza, sosna, świerk, krzew, młode, martwe) × 4 odmiany; pień i gałęzie to rurki, liście i igły
+    z trójkątów (`TreeSurface` 3–4). W wierzchołku (`TreeVertex::wind` → `ClusterVertex::c`) dane wiatru:
+    x = wychylenie pnia w metrach (h² × wysokość drzewa), y = gałęzi, z = faza, w = rodzaj powierzchni + AO.
+    Hierarchia uproszczeń z liśćmi jako elementami (`ClusterBuildOptions::foliage`);
   - **rozmieszczenie** – bez danych instancji z CPU. Reguły w `world::placeTree` (C++, testowane, używa fizyka)
     i ich kopia `shaders/common/forest.glsl: forestPlace` (GPU) – zmiana jednego = zmiana drugiego. Kandydaci
     co 4 m (`kTreeSpacing`, do ~625 na ha) z losowym przesunięciem; los z hasha (pcg) ziarna terenu
@@ -226,60 +227,35 @@ Renderer::endFrame                    submit + present
     Każdy kandydat ma `presence`; rośnie, gdy `presence < terrain.forestDensity` (zmiana gęstości bez ponownego
     generowania). Różnice zaokrągleń float CPU/GPU mogą rzadko rozstrzygnąć próg inaczej (drzewo bez pnia
     w fizyce lub odwrotnie);
-  - **wybór na GPU** (`TreeRenderer::prepare`, przed cieniami) – hierarchicznie, `tree_cull.comp` w etapach:
-    TreeRenderer ma per chunk tylko mały bufor: siatkę lasu i zakres wysokości gruntu w **komórkach 32 × 32 m**
-    (`forestCellHeights`), plus adres wierzchołków terenu (`TerrainRenderer::chunkVertices`). Co klatkę lista
-    chunków w zasięgu (`GraphicsSettings::treeDistance`) →
-    etap 0: wątek na komórkę – obrys (grunt + najwyższe drzewo, najszersza korona) sprawdzany z odległością,
-    kadrem, Hi-Z poprzedniej klatki i kaskadami cieni; komórki do przetworzenia idą na listę (stan w buforze,
-    nagłówek = `VkDispatchIndirectCommand`) →
-    etap 1 (`vkCmdDispatchIndirect`, grupa 64 wątków = komórka 8 × 8 kandydatów): drzewo liczone z ziarna,
-    gęstość, zasięg (krzewy ×0,25), kadr, Hi-Z, poziom: pełna siatka do 50 m × `treeDetail`, uproszczona do
-    170 m × `treeDetail`, dalej impostor; w ostatnich 15% każdego zakresu oba sąsiednie poziomy z przeciwnym
-    ditherem (`treeFadeDiscard`, TAA wygładza). Osobno kubełki cieni: uproszczona siatka w każdej kaskadzie,
-    której dotyka drzewo (także spoza kadru), do zasięgu cieni. Kubełki (rodzaj × poziom, impostory, kaskada ×
-    rodzaj) to polecenia `VkDrawIndexedIndirectCommand`; grupa zlicza swoje drzewa w pamięci współdzielonej
-    i rezerwuje miejsce jednym `atomicAdd` na kubełek (nadmiar ponad pojemność `kCaps` jest pomijany).
-    Z `multiDrawIndirect` + `drawIndirectFirstInstance` (`Context::multiDrawIndirect`) jedno wywołanie na pipeline,
-    początek kubełka w `firstInstance`; bez nich – polecenie po poleceniu, początek w push constants.
-    Statystyki (komórki, drzewa w komórkach / w kadrze / zasłonięte) odczytywane z GPU z opóźnieniem klatek
-    w locie;
-  - **impostory**: atlas 2D-array (warstwa na rodzaj, 1024 × 512, mipmapy) – 8 kierunków wokół drzewa
-    w siatce 4 × 2, kolor (alfa = pokrycie) i normalne w przestrzeni drzewa (a = liście/kora), przechwycone
-    w pierwszej klatce z siatek LOD 0 rzutem ortograficznym (`tree_capture.*`). `tree_impostor.vert` obraca
-    czworokąt wokół pionu ku kamerze i miesza dwa najbliższe kierunki; oświetlenie jak siatki, ale bez mapy cieni
-    (płaszczyzna leży w koronie i wpadałaby we własny cień) – tylko cień chmur. Po utracie urządzenia atlas
-    powstaje od nowa (z siatek CPU);
-  - **wiatr** (`treeWind`): pień ugina się z wiatrem i kołysze, gałęzie drgają z własną fazą, liście trzepoczą;
-    siła z tych samych powiewów co trawa (`meadowGust`, `terrain.wind`). Wektory ruchu dla TAA
-    (`renderVelocity`, `tree_velocity.*`) przy wietrze > 0;
-  - **odrzucanie zasłoniętych** (Hi-Z, niżej): komórki i drzewa w kadrze sprawdzane w dwóch przebiegach –
-    w `prepare` obrys (komórki, potem drzewa: prostopadłościan z zapasem na wiatr) z piramidą poprzedniej klatki
-    (`prevViewProj`); zasłonięte nie trafiają do kubełków, tylko na drugą listę (komórka + maska 64 bitów jej
-    drzew; cała zasłonięta komórka = pełna maska; cienie zawsze). Po zbudowaniu piramidy tej klatki
-    `cullOccluded` (`vkCmdDispatchIndirect`, etap 2) sprawdza drzewa z masek z bieżącą piramidą,
-    odsłonięte idą do drugiego kompletu kubełków kadru, które `renderOccluded` rysuje zaraz po
-    `beginTransparentPass` (przed wodą; w kopii sceny i SSAO ich nie ma – tylko w klatce odsłonięcia). Wektory
-    ruchu obejmują oba komplety. Liczba odrzuconych – w statystykach (odczyt z GPU z opóźnieniem klatek w locie);
-  - **koszt**: `treeDistance` / `treeDetail` w presetach (Niska 500 m / 0,5 … Epicka 2,5 km / 1,5); pojemności
-    kubełków stałe (`TreeRenderer.cpp`: `kCaps`), nadmiar instancji jest pomijany;
-  - **las w wirtualnej geometrii** (1.9b, `GraphicsSettings::clusterForest`, domyślnie we wszystkich presetach):
-    każde miejsce ma też drzewo geometryczne (`TreeInstance::geoKind` = `TreeType` × 4 + odmiana, dwa dodatkowe
-    losowania na końcu `placeTree`/`forestPlace` – wcześniejsze bez zmian; liściaste → dąb/buk/brzoza/młode/martwe,
-    iglaste → sosna/świerk, krzewy → krzew). `SceneRenderer::updateClusterForest` buduje 32 siatki
-    (`geometry::buildTreeClusterMesh`) w `JobSystem`, dodaje je do `ClusterRenderer` (`addMesh(..., false, true)` –
-    zasoby z liśćmi) i podaje `TreeRenderer::setClusterKinds` (zasób, sfera, mnożnik zasięgu: krzew ×0,25, młode
-    ×0,5). Do tego czasu (i z wyłączonym przełącznikiem) – stare drzewa. Z `TreeParams::clusters` `prepare` robi
-    tylko etap 0 (komórki, bez Hi-Z), a `ClusterRenderer` w swoim `prepare` woła generator
-    (`setInstanceGenerator`): `TreeRenderer::generateClusterInstances` = etap 3 `tree_cull.comp` – drzewo
-    z ziarna, zasięg, kadr lub kaskady cieni → `ClusterInstance` + `Extra` w buforze instancji klastrów za
-    instancjami CPU (grupa rezerwuje miejsce jednym `atomicAdd`, licznik i liczba grup w nagłówku
-    `ClusterState::generated`, pojemność `kClusterInstanceCapacity` = 131 072). Dalej wszystko jak dla innych
-    instancji klastrowych: etap 0 `cluster_cull.comp` (dispatch pośredni z nagłówka), cięcie hierarchii, Hi-Z
-    w dwóch przebiegach na klastrach, cienie z tej samej hierarchii (`foliageShadowError`). Bufor instancji
-    klastrów jest w pamięci GPU (`createDeviceBuffer`); instancje CPU idą przez mapowany bufor pośredni klatki
-    (kopie zmienionych slotów). Fizyka stawia pnie drzew geometrycznych (`geometry::treeTrunk` – promień
-    i wysokość do pierwszych gałęzi bez budowania siatki). Wiatru w klastrach jeszcze nie ma (1.9c).
+  - **wybór na GPU** – `tree_cull.comp` w dwóch etapach. TreeRenderer ma per chunk tylko mały bufor: siatkę lasu
+    i zakres wysokości gruntu w **komórkach 32 × 32 m** (`forestCellHeights`), plus adres wierzchołków terenu
+    (`TerrainRenderer::chunkVertices`). Co klatkę lista chunków w zasięgu (`GraphicsSettings::treeDistance`) →
+    etap 0 (`TreeRenderer::prepare`, przed `ClusterRenderer::prepare`): wątek na komórkę – obrys (grunt +
+    najwyższe drzewo, najszersza korona) sprawdzany z odległością, kadrem i kaskadami cieni; komórki idą na listę
+    (nagłówek = `VkDispatchIndirectCommand`) → etap 3 (`generateClusterInstances` – generator
+    `ClusterRenderer::setInstanceGenerator`, w jego `prepare`; dispatch pośredni, grupa 64 wątków = komórka
+    8 × 8 kandydatów): drzewo z ziarna (`geoKind` = `TreeType` × 4 + odmiana, dwa ostatnie losowania
+    `placeTree`/`forestPlace`), gęstość, zasięg (krzew ×0,25, młode ×0,5), kadr lub kaskady cieni →
+    `ClusterInstance` (z flagą wiatru) + `Extra` w buforze instancji klastrów za instancjami CPU (grupa rezerwuje
+    miejsce jednym `atomicAdd`, licznik i liczba grup w `ClusterState::generated`, pojemność
+    `kClusterInstanceCapacity` = 131 072). Dalej wszystko jak dla innych instancji klastrowych: etap 0
+    `cluster_cull.comp` (dispatch pośredni z nagłówka), cięcie hierarchii, Hi-Z w dwóch przebiegach na klastrach,
+    cienie z tej samej hierarchii (`foliageShadowError`). `SceneRenderer::updateClusterForest` buduje 32 siatki
+    w `JobSystem` i dodaje je do `ClusterRenderer` (`addMesh(..., false, true)` – zasoby z liśćmi); do tego czasu
+    drzew nie ma. Statystyki (komórki, drzewa w komórkach, instancje) z GPU z opóźnieniem klatek w locie;
+  - **wiatr** (1.9c, `common/cluster_wind.glsl: clusterWindOffset`): instancje z bitem `kClusterInstanceWind`
+    (drzewa lasu, las testowy; `ClusterInstance::wind`) przesuwają wierzchołki w `cluster.vert`, rastrze
+    programowym i odtworzeniu piksela (`cluster_pixel.glsl` – trójkąt liczony tak samo, więc bufor widoczności
+    i cieniowanie się zgadzają). Pień ugina się z wiatrem i kołysze, gałęzie drgają z własną fazą, liście
+    trzepoczą; siła = `FrameUniforms::windParams.x` (`terrain.wind`, 0 bez terenu) × powiewy (szum wartości
+    w świecie, fale idą przez las). Obrysy (instancja, węzły BVH, klastry, drugi przebieg Hi-Z) powiększone
+    o maksymalne wychylenie (`clusterWindReach`). Wektory ruchu: `cluster_classify` oznacza kafle z drzewami na
+    wietrze, `cluster_velocity.frag` liczy poprzednią pozycję trzech wierzchołków trójkąta w chwili
+    `time − dt` i interpoluje barycentrycznie. Cienie bez shadera fragmentów (sama głębia);
+  - **koszt**: `treeDistance` w presetach (Niska 500 m … Epicka 2,5 km); szczegółowość dobiera błąd klastrów
+    (`clusterError`, `clusterShadowError`, `foliageShadowError`); nadmiar instancji ponad pojemność jest pomijany.
+    Fizyka stawia pnie drzew geometrycznych (`geometry::treeTrunk` – promień i wysokość do pierwszych gałęzi bez
+    budowania siatki).
 - **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
   z mapy „pogody” (szum 2D, próg wg `LightingSettings::cloudCover`) i szumu 3D (erozja), raymarching w `sky.frag`
   (`GraphicsSettings::cloudSteps`: 0 = płaska warstwa, 16/32/64; więcej kroków przy horyzoncie), światło: słońce
@@ -363,7 +339,7 @@ Renderery wysokiego poziomu:
 | Klasa | Rola |
 |---|---|
 | `TerrainRenderer` | bufory chunków, frustum culling, teren z warstwami tekstur (splatting), teren do mapy cieni, trawa (GPU-driven, niżej) |
-| `TreeRenderer` | drzewa i krzewy: bufory instancji per chunk, wybór i LOD na GPU, atlas impostorów, cienie, wektory ruchu |
+| `TreeRenderer` | las: siatka lasu per chunk, wybór komórek na GPU, generator instancji klastrowych drzew (wirtualna geometria) |
 | `MeshRenderer` | jedna siatka na prymityw (współdzielona), materiały (kompilacja w tle, pipeline'y, UBO parametrów); klatka: `prepare` → `renderShadow` → `renderOpaque` → `renderTransparent` (+ obrys zaznaczenia) |
 
 **Odrzucanie (culling).** Frustum culling (`math/Frustum`): chunki terenu, kafelki i źdźbła trawy, Party, światła;

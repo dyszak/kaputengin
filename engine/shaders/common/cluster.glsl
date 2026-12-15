@@ -70,12 +70,14 @@ vec3 clusterRotate(vec4 q, vec3 v) {
     vec3 t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
 }
-// info.x: zasob (23 bity) + flagi; info.yzw: skala w osiach (bity float); posScale.w: najwieksza skala.
-const uint kClusterMeshMask = 0x007FFFFFu, kClusterInstanceMoving = 0x00800000u,
+// info.x: zasob (22 bity) + flagi; info.yzw: skala w osiach (bity float); posScale.w: najwieksza skala.
+const uint kClusterMeshMask = 0x003FFFFFu, kClusterInstanceWind = 0x00400000u, kClusterInstanceMoving = 0x00800000u,
            kClusterInstanceSmallCull = 0x40000000u, kClusterInstanceHidden = 0x80000000u;
 uint clusterMesh(ClusterInstance i) { return i.info.x & kClusterMeshMask; }
 // 1.8c: instancja ruszyla sie od poprzedniej klatki - poprzednia transformacja w ClusterPrevInstances (wektory ruchu).
 bool clusterMoving(ClusterInstance i) { return (i.info.x & kClusterInstanceMoving) != 0u; }
+// 1.9c: drzewo na wietrze (common/cluster_wind.glsl) - wierzcholki z TreeVertex::wind w ClusterVertex::c.
+bool clusterWindInstance(ClusterInstance i) { return (i.info.x & kClusterInstanceWind) != 0u; }
 // Bity 24..29: przebieg materialu uzytkownika (1..63, MeshRenderer), 0 = wbudowany (clusterShade).
 uint clusterMaterial(ClusterInstance i) { return (i.info.x >> 24) & 63u; }
 // Przebiegi po kaflach (cluster_resolve.vert): bit maski kafla. Materialy - bity 0..30, wektory ruchu - bit 31.

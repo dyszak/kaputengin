@@ -2,7 +2,7 @@
 
 // Drzewa geometryczne (1.9): prawdziwe liscie i igly z trojkatow (bez kart z alfa), korony z wielu galezi,
 // galezie rekurencyjnie do najmniejszych galazek, osiem gatunkow po kilka odmian. Siatki sa zasobami klastrowymi
-// (geometry/ClusterMesh: hierarchia uproszczen zamiast recznych LOD), wiatr jak w TreeGenerator (TreeVertex::wind).
+// (geometry/ClusterMesh: hierarchia uproszczen zamiast recznych LOD), wiatr w TreeVertex::wind (common/cluster_wind.glsl).
 // Czyste obliczenia (bez GPU), deterministyczne z (gatunek, odmiana) - mozna wolac w watkach.
 
 #include "kaput/geometry/ClusterMesh.h"
@@ -16,7 +16,7 @@ enum class TreeType : std::uint8_t { Oak, Beech, Birch, Pine, Spruce, Bush, Sapl
 inline constexpr int kTreeTypeCount = 8;
 inline constexpr int kTreeTypeVariants = 4;
 // Numer gatunku dla shaderow (ClusterInstance::params.x, common/tree.glsl: treeAlbedo): 0-2 to stare drzewa
-// z kart (TreeGenerator), od kTreeTypeShaderBase gatunki geometryczne w kolejnosci TreeType.
+// z kart (dawny TreeGenerator), od kTreeTypeShaderBase gatunki geometryczne w kolejnosci TreeType.
 inline constexpr int kTreeTypeShaderBase = 3;
 // Rodzaj drzewa geometrycznego = gatunek * kTreeTypeVariants + odmiana (world::TreeInstance::geoKind, zasoby
 // klastrowe lasu w tej kolejnosci).
@@ -36,7 +36,7 @@ struct TreeTrunk {
 };
 [[nodiscard]] TreeTrunk treeTrunk(TreeType type, int variant);
 
-// Zasob klastrowy drzewa: siatka + wiatr jako ClusterMesh::extra, liscie/igly jako elementy
+// Zasob klastrowy drzewa: siatka + wiatr jako ClusterMesh::extra (wind.x w metrach: x wysokosc drzewa), liscie/igly jako elementy
 // (ClusterBuildOptions::foliage). Kilkadziesiat ms - w watkach.
 [[nodiscard]] ClusterMesh buildTreeClusterMesh(TreeType type, int variant);
 

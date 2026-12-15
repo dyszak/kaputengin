@@ -127,8 +127,7 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   geometrii: 0,5–4 px), **Szczegółowość geometrii w cieniach** (próg błędu wirtualnej geometrii w mapach cieni: 1–4 teksele kaskady),
   **Szczegółowość liści w cieniach** (mnożnik tego progu dla drzew z liśćmi z trójkątów: 1–8×; liście w mapie cieni
   rozmywa filtr, więc ×2–3 wygląda tak samo, a jest dużo taniej),
-  **Bufor widoczności** (wirtualna geometria cieniowana raz na piksel), **Las jako wirtualna geometria** (drzewa
-  świata z liśćmi i igłami z trójkątów; wyłączone – stare drzewa z kart i impostorów), **Party jako wirtualna geometria**
+  **Bufor widoczności** (wirtualna geometria cieniowana raz na piksel), **Party jako wirtualna geometria**
   (nieruchome Party w potoku klastrów – także z materiałem bez `vertex()`, gdy włączony bufor widoczności), **Raster programowy** (drobne klastry
   rasteryzowane w compute) (wtedy jakość = Własna). Zmiana od razu; to
   ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew

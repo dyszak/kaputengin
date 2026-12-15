@@ -1,7 +1,7 @@
 // Odtworzenie piksela z bufora widocznosci (1.7c/1.8b): cluster_resolve.frag i materialy uzytkownika w klastrach
 // (shader generowany w locie, kaput/shader). Piksel -> wpis listy + trojkat; atrybuty barycentrycznie z promienia
 // kamery przez srodek piksela (bez interpolacji sprzetowej), glebia z bufora.
-// Wymaga: frame.glsl, cluster.glsl, cluster_resolve.glsl (pc).
+// Wymaga: frame.glsl, cluster.glsl, cluster_resolve.glsl (pc), cluster_wind.glsl.
 
 struct ClusterPixel {
     uint item;    // wpis listy kadru (od pc.params.x)
@@ -16,6 +16,7 @@ struct ClusterPixel {
     vec4 extra;
     vec3 local;   // uklad siatki
     vec3 localNormal;
+    vec3 bary;    // wspolrzedne barycentryczne w trojkacie (wierzcholki: clusterPixelVertex(cl, tri * 3 + i))
 };
 
 ClusterVertex clusterPixelVertex(MeshCluster cl, uint corner) {
@@ -36,9 +37,10 @@ bool clusterResolvePixel(out ClusterPixel px) {
     ClusterVertex v0 = clusterPixelVertex(px.cl, px.tri * 3u);
     ClusterVertex v1 = clusterPixelVertex(px.cl, px.tri * 3u + 1u);
     ClusterVertex v2 = clusterPixelVertex(px.cl, px.tri * 3u + 2u);
-    vec3 p0 = clusterToWorld(px.inst, v0.a.xyz);
-    vec3 e1 = clusterToWorld(px.inst, v1.a.xyz) - p0;
-    vec3 e2 = clusterToWorld(px.inst, v2.a.xyz) - p0;
+    // Pozycje jak przy rasteryzacji (z wiatrem drzew, cluster_wind.glsl).
+    vec3 p0 = clusterVertexWorld(px.inst, v0, frame.time.x);
+    vec3 e1 = clusterVertexWorld(px.inst, v1, frame.time.x) - p0;
+    vec3 e2 = clusterVertexWorld(px.inst, v2, frame.time.x) - p0;
 
     // Promien kamery przez srodek piksela (ta sama macierz z jitterem co rasteryzacja) -> barycentryczne.
     vec3 cam = frame.cameraPos.xyz;
@@ -50,6 +52,7 @@ bool clusterResolvePixel(out ClusterPixel px) {
     float b1 = clamp(dot(tv, pv) * invDet, 0.0, 1.0);
     float b2 = clamp(dot(dir, cross(tv, e1)) * invDet, 0.0, 1.0 - b1);
     vec3 b = vec3(1.0 - b1 - b2, b1, b2);
+    px.bary = b;
 
     px.pos = p0 + e1 * b.y + e2 * b.z;
     px.localNormal = normalize(v0.b.xyz * b.x + v1.b.xyz * b.y + v2.b.xyz * b.z);

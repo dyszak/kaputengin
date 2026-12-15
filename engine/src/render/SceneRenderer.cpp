@@ -42,7 +42,7 @@ struct SceneRenderer::ForestMeshes {
 
 bool SceneRenderer::updateClusterForest(bool wanted) {
     if (wanted && !m_forestMeshes && !m_forestRegistered) {
-        // Siatki gatunkow (z hierarchia klastrow) w watkach - kilkadziesiat ms kazda; do tego czasu stare drzewa.
+        // Siatki gatunkow (z hierarchia klastrow) w watkach - kilkadziesiat ms kazda; do tego czasu bez drzew.
         m_forestMeshes = std::make_shared<ForestMeshes>();
         for (int kind = 0; kind < geometry::kTreeGeometryKinds; ++kind)
             m_jobs.submit([state = m_forestMeshes, kind] {
@@ -189,6 +189,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                      wrapCloud(origin.z - m_cloudWind.y), 1.0f);
     m_lastTime = now;
     uniforms.origin = glm::vec4(glm::vec3(m_origin.origin()), 0.0f);
+    uniforms.windParams = glm::vec4(terrain.enabled ? std::clamp(terrain.wind, 0.0f, 1.0f) : 0.0f, 0.0f, 0.0f, 0.0f);
 
     // Cienie: slonce nad horyzontem i wlaczone w Lighting; zasieg skalowany ustawieniem jakosci.
     const float shadowDistance = lighting.shadowDistance * m_renderer.graphics().shadowDistanceScale;
@@ -258,19 +259,14 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_terrainRenderer->prepareGrass(cmd, frustum, m_origin.origin(), camera.position,
                                     grass ? grassParams : GrassParams{.distance = 0.0f}, m_grassBenders);
     const bool grassShadows = grass && grassParams.shadows;
-    // Drzewa: wybor i poziomy szczegolowosci na GPU (compute), jak trawa.
+    // Drzewa: komorki lasu na GPU (compute), drzewa jako instancje klastrowe (generator w ClusterRenderer::prepare).
     const bool trees = terrain.enabled && terrain.trees && !options.wireframe;
-    const bool clusterForest = updateClusterForest(trees && m_renderer.graphics().clusterForest);
-    const TreeParams treeParams{.distance = trees ? m_renderer.graphics().treeDistance : 0.0f,
-                                .detail = m_renderer.graphics().treeDetail,
+    const bool forest = updateClusterForest(trees);
+    const TreeParams treeParams{.distance = forest ? m_renderer.graphics().treeDistance : 0.0f,
                                 .density = terrain.forestDensity,
-                                .wind = terrain.wind,
-                                .shadowDistance = shadows ? shadowDistance : 0.0f,
-                                .clusters = clusterForest};
-    // Odrzucanie zaslonietych: przebieg 1 z piramida Hi-Z poprzedniej klatki, przebieg 2 po nieprzezroczystych.
+                                .shadowDistance = shadows ? shadowDistance : 0.0f};
     m_renderer.gpuPhase(GpuPhase::TreeCull);
-    m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams,
-                            sceneCopy && m_renderer.hizHistoryValid());
+    m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams);
     // Wirtualna geometria: ciecie hierarchii klastrow i odrzucanie na GPU (dwa przebiegi Hi-Z, jak drzewa).
     m_renderer.gpuPhase(GpuPhase::ClusterCull);
     const ClusterParams clusterParams{.errorPixels = m_renderer.graphics().clusterError,
@@ -285,18 +281,14 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                sceneCopy && m_renderer.hizHistoryValid());
     m_renderer.gpuPhase(GpuPhase::ClusterRaster);
     m_clusterRenderer->rasterize(cmd);
-    if (m_treeRenderer->occlusionActive() || m_clusterRenderer->occlusionActive())
-        m_renderer.setOcclusionPass([this](VkCommandBuffer occlusionCmd) {
-            m_treeRenderer->cullOccluded(occlusionCmd);
-            m_clusterRenderer->cullOccluded(occlusionCmd);
-        });
+    if (m_clusterRenderer->occlusionActive())
+        m_renderer.setOcclusionPass([this](VkCommandBuffer occlusionCmd) { m_clusterRenderer->cullOccluded(occlusionCmd); });
     if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
             m_terrainRenderer->renderShadow(cmd, c, cascades.casterFrustum[c], m_origin.origin());
             m_meshRenderer->renderShadow(cmd, c, cascades.casterFrustum[c]);
             if (grassShadows && c < 2) m_terrainRenderer->renderGrassShadow(cmd, c, grassParams);
-            m_treeRenderer->renderShadow(cmd, c);
             m_clusterRenderer->renderShadow(cmd, c);
             m_renderer.endShadowPass();
         }
@@ -308,8 +300,6 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                               terrain.grass ? terrain.wind : -1.0f);
     m_renderer.gpuPhase(GpuPhase::Grass);
     if (grass) m_terrainRenderer->renderGrass(frame, grassParams);
-    m_renderer.gpuPhase(GpuPhase::Trees);
-    m_treeRenderer->render(cmd);
     m_renderer.gpuPhase(GpuPhase::Clusters);
     m_clusterRenderer->render(cmd);
     m_renderer.gpuPhase(GpuPhase::Parts);
@@ -317,7 +307,6 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_renderer.gpuPhase(GpuPhase::Sky);
     m_environment->renderSky(cmd, uniforms.invViewProj);
     if (sceneCopy) m_renderer.beginTransparentPass();
-    m_treeRenderer->renderOccluded(cmd); // drzewa odsloniete w tej klatce (przebieg 2 Hi-Z)
     m_clusterRenderer->renderOccluded(cmd);
     if (water && !options.wireframe) {
         const double radius = std::max(2, terrain.viewDistance) * world::kDefaultChunkSize;
@@ -326,13 +315,12 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     }
     m_meshRenderer->renderTransparent(cmd);
 
-    // Wektory ruchu dla TAA: ruchome Party i trawa na wietrze (reszta sceny - ruch kamery z glebi).
+    // Wektory ruchu dla TAA: ruchome Party, trawa i drzewa na wietrze (reszta sceny - ruch kamery z glebi).
     const bool grassMotion = grass && grassParams.wind > 0.001f;
-    const bool treeMotion = m_treeRenderer->active() && treeParams.wind > 0.001f;
-    if (taa && (grassMotion || treeMotion || m_meshRenderer->hasMoving() || m_clusterRenderer->hasMoving())) {
-        m_renderer.setVelocityPass([this, grassMotion, treeMotion, grassParams](VkCommandBuffer velocityCmd) {
+    if (taa && (grassMotion || m_meshRenderer->hasMoving() || m_clusterRenderer->hasMoving() ||
+                (uniforms.windParams.x > 0.001f && m_clusterRenderer->hasWind()))) {
+        m_renderer.setVelocityPass([this, grassMotion, grassParams](VkCommandBuffer velocityCmd) {
             if (grassMotion) m_terrainRenderer->renderGrassVelocity(velocityCmd, grassParams);
-            if (treeMotion) m_treeRenderer->renderVelocity(velocityCmd);
             m_meshRenderer->renderVelocity(velocityCmd);
             m_clusterRenderer->renderVelocity(velocityCmd);
         });

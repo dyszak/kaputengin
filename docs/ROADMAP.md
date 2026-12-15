@@ -209,8 +209,12 @@
        budowane w `JobSystem`, cienie z tej samej hierarchii, pnie w fizyce z drzew geometrycznych
        (`GraphicsSettings::clusterForest`, menu Widok). Korzenie poziomów DAG odrzucane już w etapie instancji.
        Z daleka koszt jak impostory (+0,3–1 ms), las z bliska na Epickiej +4,7 ms (głównie cienie).
-     - [ ] 1.9c **Wiatr w klastrach, koniec impostorów** – deformacja w `cluster.vert`/rastrze programowym
-       (obrys powiększony o wychylenie), wektory ruchu; usunięcie impostorów, siatek LOD i kart z `TreeRenderer`.
+     - [x] 1.9c **Wiatr w klastrach, koniec impostorów** – deformacja w `cluster.vert`, rastrze programowym
+       i odtworzeniu piksela (`common/cluster_wind.glsl`, bit `kClusterInstanceWind`, siła w
+       `FrameUniforms::windParams`), obrysy powiększone o wychylenie (instancje, węzły, klastry, Hi-Z), wektory
+       ruchu (poprzednia chwila na wierzchołkach trójkąta). Usunięte: stary las (siatki LOD, karty liści z alpha
+       testem, impostory, atlas, `tree*.vert/frag`, `TreeGenerator`), `treeDetail`, `clusterForest`,
+       `GpuPhase::Trees`; cienie klastrów bez shadera fragmentów. Koszt wiatru +0,1–0,8 ms (wektory ruchu lasu).
    - [ ] 1.10 **Woksele dla daleka** – każdy zasób (rodzaj drzewa, model) wypiekany do rzadkich wokseli (pokrycie,
      kolor, normalna, szorstkość) w kilku rozdzielczościach; najwyższe poziomy hierarchii to woksele zamiast
      trójkątów (przejście, gdy trójkąty klastra są mniejsze od piksela), rysowane do tego samego visibility buffera

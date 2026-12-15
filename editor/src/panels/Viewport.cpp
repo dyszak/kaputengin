@@ -194,10 +194,9 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
                     ImGui::Text("  %-22s %6.2f ms", gpuPhaseName(static_cast<GpuPhase>(i)), gpu.ms[i]);
         }
         if (s.trees.chunks > 0)
-            ImGui::Text("Drzewa: %zu chunków, %zu tys. miejsc, %zu komórek, %zu tys. w komórkach, %zu tys. w kadrze, "
-                        "zasłonięte (Hi-Z): %zu tys.",
-                        s.trees.chunks, s.trees.trees / 1000, s.trees.cells, s.trees.present / 1000, s.trees.visible / 1000,
-                        s.trees.occluded / 1000);
+            ImGui::Text("Drzewa: %zu chunków, %zu tys. miejsc, %zu komórek, %zu tys. w komórkach, %zu tys. instancji "
+                        "(kadr i cienie)",
+                        s.trees.chunks, s.trees.trees / 1000, s.trees.cells, s.trees.present / 1000, s.trees.visible / 1000);
         if (ctx.physics) {
             const auto& ps = ctx.physics->stats();
             ImGui::Text("Fizyka: %zu ciał (%zu ruchome, %zu aktywne), teren %zu, %.2f ms", ps.bodies,

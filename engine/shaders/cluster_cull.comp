@@ -4,6 +4,7 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 #include "common/frame.glsl"
 #include "common/cluster.glsl"
+#include "common/cluster_wind.glsl"
 
 // Wybor klastrow wirtualnej geometrii (ClusterRenderer). Etapy (pc.cfg.x):
 //   0 - instancje: watek na instancje (pc.cfg.y = 0: instancje CPU, 1: generowane na GPU - dispatch posredni
@@ -153,7 +154,7 @@ void instances() {
     if ((inst.info.x & kClusterInstanceHidden) != 0u) return; // wolny slot
     ClusterAsset asset = ClusterAssets(pc.assets).assets[clusterMesh(inst)];
     vec3 c = clusterToWorld(inst, asset.bounds.xyz);
-    float r = asset.bounds.w * inst.posScale.w;
+    float r = asset.bounds.w * inst.posScale.w + clusterWindReach(inst, asset.bounds.y + asset.bounds.w);
     // Odrzucanie z odleglosci (math/DistanceCulling.h, ze sfera zamiast AABB): ani kadr, ani cienie.
     float dist = max(length(c - pc.camera.xyz) - r, 0.0);
     if (inst.params.w > 0.0 && dist > inst.params.w) return;
@@ -183,7 +184,7 @@ void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint 
                  float znear) {
     MeshCluster cl = MeshClusters(pc.clusters).clusters[clusterIndex];
     vec3 c = clusterToWorld(inst, cl.bounds.xyz);
-    float r = cl.bounds.w * inst.posScale.w;
+    float r = cl.bounds.w * inst.posScale.w + clusterWindReach(inst, asset.bounds.y + asset.bounds.w); // + wiatr
     float scale = inst.posScale.w;
     float aniso = clusterAnisotropy(inst);
     float lodErr = cl.refined < 0 ? 0.0 : clusterProjectedError(cl.lodSphere, cl.lodError, camLocal, pc.view.x, znear) * aniso;
@@ -249,7 +250,7 @@ void nodes() {
         return;
     // Wezel poza kadrem i cieniami - cale poddrzewo (sfera obejmuje geometrie grup).
     vec3 c = clusterToWorld(inst, node.sphere.xyz);
-    float r = node.sphere.w * inst.posScale.w;
+    float r = node.sphere.w * inst.posScale.w + clusterWindReach(inst, asset.bounds.y + asset.bounds.w);
     if (!sphereInFrustum(c, r) && cascadeMask(c, r) == 0u) return;
     if (node.group < 0) {
         for (uint k = 0u; k < node.childCount; ++k) appendQueue(s + 1u, uvec2(item.x, node.childOffset + k));
@@ -268,6 +269,10 @@ void secondPass() {
     MeshCluster cl = MeshClusters(pc.clusters).clusters[item.y];
     vec3 c = clusterToWorld(inst, cl.bounds.xyz);
     float r = cl.bounds.w * inst.posScale.w;
+    if (clusterWindInstance(inst)) {
+        ClusterAsset asset = ClusterAssets(pc.assets).assets[clusterMesh(inst)];
+        r += clusterWindReach(inst, asset.bounds.y + asset.bounds.w);
+    }
     if (sphereOccluded(c, r, frame.viewProj)) {
         atomicAdd(st.counters.z, 1u);
         return;

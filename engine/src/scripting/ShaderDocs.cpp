@@ -259,6 +259,9 @@ const ApiEntry kShaderEntries[] = {
      "(np. do szumu zmieniającego się w czasie - TAA go wygładzi).", ""},
     {"frame", "envParams", K::Field, "vec4", "", "frame.envParams: vec4",
      "x = 1, gdy oświetlenie z otoczenia (IBL) jest dostępne, y = liczba mipów odbić.", ""},
+    {"frame", "windParams", K::Field, "vec4", "", "frame.windParams: vec4",
+     "x = siła wiatru 0..1 (ustawienie terenu sceny, ta sama co dla trawy i drzew). Czas: frame.time.x.",
+     "vec3 p = s.position + vec3(0.8, 0.0, 0.6) * sin(frame.time.x * 2.0) * frame.windParams.x * 0.1;"},
     {"frame", "environment", K::Function, "", "vec3", "vec3 environment(vec3 direction, float roughness)",
      "Światło otoczenia (niebo z chmurami, ziemia poniżej) przychodzące z kierunku - rozmyte jak w odbiciu od "
      "powierzchni o danej chropowatości (0 = lustro). Bez IBL: gradient nieba. Już wliczone w shade().",

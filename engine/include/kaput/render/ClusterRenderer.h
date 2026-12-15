@@ -32,6 +32,9 @@ struct ClusterInstance {
     // 1.8d: blok parametrow materialu tylko dla tej instancji (drawMaterialPass: paramBlocks + (n - 1) * 256 B),
     // 0 = parametry materialu (set 1).
     std::uint32_t paramBlock = 0;
+    // 1.9c: drzewo na wietrze - wierzcholki z danymi TreeVertex::wind (geometry::buildTreeClusterMesh) ugina wiatr
+    // (FrameUniforms::windParams, common/cluster_wind.glsl); sfery odrzucania powiekszone o wychylenie, wektory ruchu.
+    bool wind = false;
 
     friend bool operator==(const ClusterInstance&, const ClusterInstance&) = default;
 };
@@ -134,6 +137,8 @@ public:
     // obiekty rysuj klasycznie.
     [[nodiscard]] bool velocityCapable() const;
     [[nodiscard]] bool hasMoving() const { return m_moving > 0; }
+    // Instancje na wietrze (ClusterInstance::wind albo generator - las): wektory ruchu przy wietrze > 0.
+    [[nodiscard]] bool hasWind() const { return m_windy > 0 || m_generatedCapacity > 0; }
     void renderVelocity(VkCommandBuffer cmd);
     void cullOccluded(VkCommandBuffer cmd);
     void renderOccluded(VkCommandBuffer cmd);
@@ -177,6 +182,7 @@ private:
     std::vector<InstanceId> m_free;
     std::size_t m_live = 0;
     std::size_t m_moving = 0; // zywe instancje z ClusterInstance::moving
+    std::size_t m_windy = 0;  // zywe instancje z ClusterInstance::wind
     std::array<std::vector<InstanceId>, Renderer::kFramesInFlight> m_dirty{}; // zmienione sloty na bufor klatki
     std::array<bool, Renderer::kFramesInFlight> m_fullUpload{};
     std::array<world::WorldPos, Renderer::kFramesInFlight> m_uploadOrigin{};
