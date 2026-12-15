@@ -13,4 +13,5 @@ layout(push_constant) uniform Push {
     vec4 params; // x: pierwszy wpis listy kadru, y: szerokosc bufora widocznosci, z: tryb podgladu,
                  // w: pierwszy wpis rastra programowego na liscie kadru
     uvec2 paramBlocks; // przebiegi materialow: bloki parametrow Partow (kClusterParamBlockSize B na blok)
+    uvec2 voxels;      // 1.10: pula wokseli (VoxelPool)
 } pc;

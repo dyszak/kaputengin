@@ -10,6 +10,9 @@
 //   0 - instancje: watek na instancje (pc.cfg.y = 0: instancje CPU, 1: generowane na GPU - dispatch posredni
 //       z naglowka generated); sfera zasobu w kadrze lub w kaskadach cieni -> korzenie BVH grup (po jednym na
 //       poziom DAG, bez poziomow w calosci za szczegolowych - ten sam test, co w etapie 1) do kolejki 0.
+//       1.10: instancja daleko (woksel najdrobniejszego poziomu <= prog na ekranie) -> paczki cegielek najgrubszego
+//       poziomu wokseli nie wiekszych niz prog do listy wokseli (cluster_voxel.comp); trojkaty tylko do cieni
+//       (korzenie z kClusterNoView, etap 1 pomija kadr).
 //   1 - wezly (pc.cfg.y = numer etapu s, dispatch posredni z naglowka kolejki s): blad rzutowany wezla <= prog ->
 //       poddrzewo pominiete (za szczegolowe); wezel wewnetrzny -> dzieci do kolejki s + 1; lisc (grupa) ->
 //       klastry grupy, ktorych wlasny blad <= prog (ciecie DAG jak geometry::selectClusters). Klaster: kadr,
@@ -148,6 +151,69 @@ void appendOccluded(uvec2 item) {
 
 bool sphereOccluded(vec3 c, float r, mat4 viewProj) { return kaputHiZOccluded(c - vec3(r), c + vec3(r), viewProj); }
 
+// Woksele zamiast trojkatow w kadrze (1.10): prog = rozmiar woksela na ekranie (ulamek wysokosci), najblizszy punkt
+// sfery instancji. Najgrubszy poziom nie wiekszy niz prog; prostokat ekranu siatki poziomu -> wpisy po
+// kVoxelEntryPixels pikseli (wpis = 2 elementy: (instancja, poziom puli), (x | y << 16, pierwszy piksel | (w - 1) << 16
+// | (h - 1) << 24)). Bez cofania licznika przy przepelnieniu: zakresy ponizej udanych sa zawsze zapisane (licznik
+// tylko rosnie), liczba wpisow = koniec ostatniego udanego zakresu.
+const uint kVoxelMaxRect = 256u; // wiekszy prostokat (blisko) - trojkaty
+bool emitVoxels(uint i, ClusterInstance inst, ClusterAsset asset, vec3 c, float r) {
+    ClusterState st = ClusterState(pc.state);
+    uint levelCount = asset.voxels >> 24;
+    if (st.voxelInfo.z == 0u || levelCount == 0u || clusterMaterial(inst) != 0u || clusterMoving(inst)) return false;
+    float d = length(c - pc.camera.xyz) - r;
+    if (d < max(pc.view.y, 0.05) * 4.0) return false;
+    // Zasloniete wg piramidy poprzedniej klatki -> trojkaty: klastry przejda Hi-Z i przebieg 2 (odsloniete w tej
+    // klatce dorysuje renderOccluded), zamiast promieni przez cale drzewo.
+    if (pc.cfg.z == 1u && sphereOccluded(c, r, frame.prevViewProj)) return false;
+    float frac = uintBitsToFloat(st.voxelInfo.y);
+    float pixelScale = inst.posScale.w * pc.view.x * 0.5 / d;
+    VoxelPool pool = VoxelPool(st.voxelPool.xy);
+    uint first = asset.voxels & 0xFFFFFFu;
+    uint l = st.voxelInfo.z - 1u; // najdrobniejszy dozwolony poziom (drzewo najwyzej ~64 / 2^l wokseli na ekranie)
+    if (l >= levelCount || pool.levels[first + l].origin.w * pixelScale > frac) return false;
+    while (l + 1u < levelCount && pool.levels[first + l + 1u].origin.w * pixelScale <= frac) ++l;
+    VoxelLevel level = pool.levels[first + l];
+    // Prostokat ciasnego pudelka wokseli poziomu (8 naroznikow) w pikselach, srodki pikseli jak raster.
+    vec2 size = frame.viewport.xy;
+    vec2 smin = vec2(1e9), smax = vec2(-1e9);
+    vec3 boxLo = level.origin.xyz + voxelBoxLo(level) * level.origin.w, boxHi = level.origin.xyz + voxelBoxHi(level) * level.origin.w;
+    for (uint k = 0u; k < 8u; ++k) {
+        vec3 corner = mix(boxLo, boxHi, vec3(k & 1u, (k >> 1) & 1u, (k >> 2) & 1u));
+        vec4 clip = frame.viewProj * vec4(clusterToWorld(inst, corner), 1.0);
+        if (clip.w <= 1e-3) return false;
+        vec2 ndc = clip.xy / clip.w;
+        vec2 s = vec2((ndc.x * 0.5 + 0.5) * size.x, (0.5 - ndc.y * 0.5) * size.y);
+        smin = min(smin, s);
+        smax = max(smax, s);
+    }
+    ivec2 a = max(ivec2(ceil(smin - 0.5)), ivec2(0));
+    ivec2 b = min(ivec2(floor(smax - 0.5)), ivec2(size) - 1);
+    if (any(greaterThan(a, b))) return true; // miedzy srodkami pikseli albo poza ekranem
+    uvec2 rect = uvec2(b - a) + 1u;
+    if (rect.x > kVoxelMaxRect || rect.y > kVoxelMaxRect) return false;
+    uint pixels = rect.x * rect.y;
+    uint entries = (pixels + kVoxelEntryPixels - 1u) / kVoxelEntryPixels;
+    uint slot = atomicAdd(st.voxelDispatch.w, entries);
+    if (slot + entries > st.voxelInfo.x) {
+        atomicOr(st.generatedInfo.z, kClusterOverflowVoxels);
+        return false; // trojkaty
+    }
+    uint base = st.voxelPool.w + slot * 2u;
+    uint origin = uint(a.x) | (uint(a.y) << 16);
+    uint dims = ((rect.x - 1u) << 16) | ((rect.y - 1u) << 24);
+    for (uint e = 0u; e < entries; ++e) {
+        st.items[base + e * 2u] = uvec2(i, first + l);
+        st.items[base + e * 2u + 1u] = uvec2(origin, (e * kVoxelEntryPixels) | dims);
+    }
+    uint end = slot + entries;
+    atomicMax(st.voxelPool.z, end);
+    atomicMax(st.voxelDispatch.x, min(end, 65535u));
+    atomicMax(st.voxelDispatch.y, (end + 65534u) / 65535u);
+    atomicAdd(st.voxelInfo.w, 1u);
+    return true;
+}
+
 void instances() {
     uint i = gl_GlobalInvocationID.x;
     if (pc.cfg.y == 1u) {
@@ -166,15 +232,22 @@ void instances() {
     float dist = max(length(c - pc.camera.xyz) - r, 0.0);
     if (inst.params.w > 0.0 && dist > inst.params.w) return;
     if ((inst.info.x & kClusterInstanceSmallCull) != 0u && r * pc.view.x < pc.raster.z * dist) return;
-    if (!sphereInFrustum(c, r) && cascadeMask(c, r) == 0u) return;
+    bool inView = sphereInFrustum(c, r);
+    uint shadows = cascadeMask(c, r);
+    if (!inView && shadows == 0u) return;
     atomicAdd(ClusterState(pc.state).counters2.x, 1u);
+    uint flags = 0u;
+    if (inView && emitVoxels(i, inst, asset, c, r)) {
+        if (shadows == 0u) return;
+        flags = kClusterNoView; // trojkaty tylko do cieni
+    }
     vec3 camLocal = clusterToLocal(inst, pc.camera.xyz);
     float znear = pc.view.y / inst.posScale.w;
     float aniso = clusterAnisotropy(inst);
     for (uint l = 0u; l < asset.levelCount; ++l) {
         ClusterNode root = ClusterNodes(pc.nodes).nodes[asset.rootNode + l];
         if (clusterProjectedError(root.sphere, root.error, camLocal, pc.view.x, znear) * aniso <= pc.camera.w) continue;
-        appendQueue(0u, uvec2(i, asset.rootNode + l));
+        appendQueue(0u, uvec2(i | flags, asset.rootNode + l));
     }
 }
 
@@ -187,7 +260,7 @@ bool shadowAccept(float error, vec4 sphere, float scale, float camErr, uint k, f
 }
 
 // Klaster z grupy odwiedzonej przy przejsciu (bledy rodzicow powyzej progu kamery).
-void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint clusterIndex, vec3 camLocal,
+void emitCluster(uint instIndex, bool noView, ClusterInstance inst, ClusterAsset asset, uint clusterIndex, vec3 camLocal,
                  float znear) {
     MeshCluster cl = MeshClusters(pc.clusters).clusters[clusterIndex];
     vec3 c = clusterToWorld(inst, cl.bounds.xyz);
@@ -227,7 +300,7 @@ void emitCluster(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint 
         if (!counted) atomicAdd(ClusterState(pc.state).counters2.y, 1u);
         counted = true;
     }
-    if (lodErr > pc.camera.w) return; // za grube dla kamery (tylko w cieniach)
+    if (noView || lodErr > pc.camera.w) return; // woksele w kadrze / za grube dla kamery (tylko w cieniach)
     if (!sphereInFrustum(c, r)) return;
     if ((asset.flags & 1u) != 0u && cl.cone.w < 1.0 && aniso < 1.001) { // stozek nie przezywa niejednorodnej skali // tyl klastra (wszystkie trojkaty odwrocone)
         vec3 axis = clusterRotate(inst.rotation, cl.cone.xyz);
@@ -251,7 +324,9 @@ void nodes() {
     if (idx >= min(st.queues[s].w, pc.cfg.w)) return;
     uvec2 item = st.items[(s & 1u) * pc.cfg.w + idx];
     atomicAdd(st.counters.w, 1u);
-    ClusterInstance inst = ClusterInstances(pc.instances).inst[item.x];
+    uint instIndex = item.x & kClusterInstanceMask;
+    bool noView = (item.x & kClusterNoView) != 0u;
+    ClusterInstance inst = ClusterInstances(pc.instances).inst[instIndex];
     ClusterAsset asset = ClusterAssets(pc.assets).assets[clusterMesh(inst)];
     ClusterNode node = ClusterNodes(pc.nodes).nodes[item.y];
     vec3 camLocal = clusterToLocal(inst, pc.camera.xyz);
@@ -261,13 +336,13 @@ void nodes() {
     // Wezel poza kadrem i cieniami - cale poddrzewo (sfera obejmuje geometrie grup).
     vec3 c = clusterToWorld(inst, node.sphere.xyz);
     float r = node.sphere.w * inst.posScale.w + clusterWindReach(inst, asset.bounds.y + asset.bounds.w);
-    if (!sphereInFrustum(c, r) && cascadeMask(c, r) == 0u) return;
+    if ((noView || !sphereInFrustum(c, r)) && cascadeMask(c, r) == 0u) return;
     if (node.group < 0) {
         for (uint k = 0u; k < node.childCount; ++k) appendQueue(s + 1u, uvec2(item.x, node.childOffset + k));
         return;
     }
     ClusterGroup g = ClusterGroups(pc.groups).groups[uint(node.group)];
-    for (uint k = 0u; k < g.clusterCount; ++k) emitCluster(item.x, inst, asset, g.clusterOffset + k, camLocal, znear);
+    for (uint k = 0u; k < g.clusterCount; ++k) emitCluster(instIndex, noView, inst, asset, g.clusterOffset + k, camLocal, znear);
 }
 
 void secondPass() {

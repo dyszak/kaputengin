@@ -17,7 +17,8 @@ layout(location = 0) out vec2 outVelocity;
 
 void main() {
     ClusterPixel px;
-    if (!clusterResolvePixel(px) || !(clusterMoving(px.inst) || clusterWindInstance(px.inst))) discard;
+    // Woksele (1.10): bez wiatru, tylko ruch kamery (jak tlo).
+    if (!clusterResolvePixel(px) || px.voxel || !(clusterMoving(px.inst) || clusterWindInstance(px.inst))) discard;
     float scene = texelFetch(kaputSceneDepth, ivec2(gl_FragCoord.xy), 0).r;
     if (px.depth < scene * 0.997 - 1e-7) discard; // zasloniety (Part klasyczny, woda)
     ClusterInstanceExtra prev = ClusterInstanceExtras(pc.groups).inst[px.entry.x & kClusterInstanceMask];

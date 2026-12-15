@@ -4,6 +4,7 @@
 
 #include "kaput/core/Log.h"
 #include "kaput/geometry/TreeGeometry.h"
+#include "kaput/geometry/VoxelMesh.h"
 #include "kaput/math/ShadowCascades.h"
 
 #include <algorithm>
@@ -36,6 +37,7 @@ SceneRenderer::~SceneRenderer() {
 
 struct SceneRenderer::ForestMeshes {
     std::array<geometry::ClusterMesh, geometry::kTreeGeometryKinds> meshes;
+    std::array<geometry::VoxelMesh, geometry::kTreeGeometryKinds> voxels; // 1.10: woksele dla daleka
     std::atomic<int> done{0};
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 };
@@ -46,14 +48,15 @@ bool SceneRenderer::updateClusterForest(bool wanted) {
         m_forestMeshes = std::make_shared<ForestMeshes>();
         for (int kind = 0; kind < geometry::kTreeGeometryKinds; ++kind)
             m_jobs.submit([state = m_forestMeshes, kind] {
-                state->meshes[static_cast<std::size_t>(kind)] =
-                    geometry::buildTreeClusterMesh(geometry::treeTypeOf(kind), kind % geometry::kTreeTypeVariants);
+                const auto k = static_cast<std::size_t>(kind);
+                state->meshes[k] = geometry::buildTreeClusterMesh(geometry::treeTypeOf(kind), kind % geometry::kTreeTypeVariants);
+                state->voxels[k] = geometry::buildVoxelMesh(state->meshes[k]);
                 state->done.fetch_add(1, std::memory_order_release);
             });
     }
     if (m_forestMeshes && m_forestMeshes->done.load(std::memory_order_acquire) == geometry::kTreeGeometryKinds) {
         std::vector<ClusterTreeKind> kinds;
-        std::size_t triangles = 0;
+        std::size_t triangles = 0, voxelBytes = 0;
         for (int kind = 0; kind < geometry::kTreeGeometryKinds; ++kind) {
             geometry::ClusterMesh& mesh = m_forestMeshes->meshes[static_cast<std::size_t>(kind)];
             const geometry::TreeType type = geometry::treeTypeOf(kind);
@@ -65,13 +68,16 @@ bool SceneRenderer::updateClusterForest(bool wanted) {
             // Krzewy i mlode drzewa - krotszy zasieg (jak stare krzewy).
             k.distanceScale = type == geometry::TreeType::Bush ? 0.25f : type == geometry::TreeType::Sapling ? 0.5f : 1.0f;
             k.species = static_cast<float>(geometry::kTreeTypeShaderBase + static_cast<int>(type));
-            k.mesh = m_clusterRenderer->addMesh(std::move(mesh), false, true);
+            voxelBytes += m_forestMeshes->voxels[static_cast<std::size_t>(kind)].bytes();
+            k.mesh = m_clusterRenderer->addMesh(std::move(mesh), false, true,
+                                                std::move(m_forestMeshes->voxels[static_cast<std::size_t>(kind)]));
             kinds.push_back(k);
         }
         m_treeRenderer->setClusterKinds(kinds);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
                                                                     m_forestMeshes->start).count();
-        log::info("Las w wirtualnej geometrii: {} rodzajow drzew, {} trojkatow, {:.0f} ms", kinds.size(), triangles, ms);
+        log::info("Las w wirtualnej geometrii: {} rodzajow drzew, {} trojkatow, woksele {} KB, {:.0f} ms", kinds.size(),
+                  triangles, voxelBytes / 1024, ms);
         m_forestMeshes.reset();
         m_forestRegistered = true;
     }
@@ -279,7 +285,9 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                       .foliageShadowError = m_renderer.graphics().foliageShadowError,
                                       .visibilityBuffer = m_renderer.graphics().visibilityBuffer,
                                       .softwareRaster = m_renderer.graphics().softwareRaster,
-                                      .minObjectSize = m_renderer.graphics().minObjectSize};
+                                      .minObjectSize = m_renderer.graphics().minObjectSize,
+                                      .voxels = m_renderer.graphics().farVoxels,
+                                      .voxelPixels = m_renderer.graphics().voxelPixels};
     m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, camera.projection(aspect)[1][1],
                                std::max(camera.nearPlane, 0.01f), static_cast<float>(sceneExtent.height), clusterParams,
                                sceneCopy && m_renderer.hizHistoryValid());

@@ -262,6 +262,30 @@ Renderer::endFrame                    submit + present
     o maksymalne wychylenie (`clusterWindReach`). Wektory ruchu: `cluster_classify` oznacza kafle z drzewami na
     wietrze, `cluster_velocity.frag` liczy poprzednią pozycję trzech wierzchołków trójkąta w chwili
     `time − dt` i interpoluje barycentrycznie. Cienie bez shadera fragmentów (sama głębia);
+  - **woksele dla daleka** (1.10a): `geometry/VoxelMesh` (`kaput_core`, test `voxels`) wypieka zasób klastrowy
+    z geometrii oryginalnej (klastry `refined < 0`, dane drzew z `ClusterMesh::extra`) do 5 poziomów (64 woksele
+    wzdłuż najdłuższej osi, potem 32…4): próbki powierzchni → pole, normalna, pokrycie w osiach, AO, rodzaj
+    powierzchni; poziomy grubsze składają dzieci (krycie wzdłuż osi `1 − (1 − a)(1 − b)`, kolumny średnio).
+    Woksel (32 bity, `encodeVoxel`): normalna oktaedrycznie (średnia liści + elipsoida korony z rozrzutu liści +
+    gradient gęstości – korona ma bryłę i światło z góry), krycie, AO, powierzchnia (liście ×1,5 przy wyborze).
+    Woksel zostaje z prawdopodobieństwem = krycie (skrót współrzędnych) jako pełna komórka – oczekiwane pokrycie
+    jak w źródle, a marsz promienia czyta tylko maski. Układ: poziomy (`VoxelLevel`: narożnik, rozmiar woksela,
+    siatka cegiełek, ciasne pudełko obecnych wokseli), siatka cegiełek (indeks albo pusto), cegiełki 4³ (maska
+    64 bity, przesunięcie danych, pozycja), woksele. `addMesh(..., voxels)` (las świata i testowy – wypiekanie
+    w tych samych zadaniach co siatka); `rebuildPool` skleja pule (`VoxelPool`: nagłówek z przesunięciami sekcji,
+    `ClusterAsset::voxels` = pierwszy poziom | liczba << 24). Etap 0 `cluster_cull.comp` (`emitVoxels`): instancja
+    w kadrze, bez materiału i ruchu, poziom ≥ `ClusterParams::voxelMinLevel` (2 – drzewo ≲ 16 wokseli na ekranie;
+    bliżej trójkąty są tańsze) z wokselem ≤ `voxelPixels` px, nie zasłonięta wg Hi-Z poprzedniej klatki → najgrubszy
+    taki poziom, prostokąt ciasnego pudełka na ekranie (≤ 256 px) → wpisy po 64 piksele na liście wokseli (dwa
+    elementy `items`, `ClusterState::voxelDispatch/voxelInfo/voxelPool`, dispatch 2D); korzenie BVH idą wtedy
+    tylko do cieni (bit `kClusterNoView` – etap 1 pomija kadr). `cluster_voxel.comp` (w `rasterize` po rastrze
+    programowym, `GpuPhase::ClusterVoxels`): wątek = piksel, promień z jitterem jak raster, wczesne odrzucenie
+    wg głębi w buforze, `voxelMarch` (`common/cluster.glsl`: DDA po cegiełkach z pomijaniem pustych, w cegiełce
+    po komórkach; referencja CPU `voxelRaycast`) → `atomicMax(głębia | bit 31 | wpis + 1)`. Odtworzenie piksela
+    (`cluster_pixel.glsl: clusterResolveVoxel`, pula w `ResolvePush::voxels`) powtarza marsz → woksel; pozycja
+    z głębi, `extra.w` = powierzchnia + AO jak wierzchołki drzew, `uv.x` = skrót woksela (kolor liścia),
+    `ClusterPixel::voxel`. Klasyfikacja: bit materiału 0, bez wektorów ruchu (woksele bez wiatru – tylko ruch
+    kamery); podgląd: pomarańczowe. Przełącznik `GraphicsSettings::farVoxels` + `voxelPixels` (Średnia–Epicka);
   - **koszt**: `treeDistance` w presetach (Niska 500 m … Epicka 2,5 km); szczegółowość dobiera błąd klastrów
     (`clusterError`, `clusterShadowError`, `foliageShadowError`); nadmiar instancji ponad pojemność jest pomijany.
     Fizyka stawia pnie drzew geometrycznych (`geometry::treeTrunk` – promień i wysokość do pierwszych gałęzi bez

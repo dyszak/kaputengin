@@ -17,6 +17,7 @@
 #include "shaders/cluster_velocity.frag.h"
 #include "shaders/cluster_resolve.vert.h"
 #include "shaders/cluster_vis.frag.h"
+#include "shaders/cluster_voxel.comp.h"
 
 namespace kaput {
 
@@ -31,7 +32,7 @@ struct GpuVertex { // common/cluster.glsl: ClusterVertex
 };
 struct GpuAsset { // ClusterAsset
     glm::vec4 bounds;
-    std::uint32_t rootNode, levelCount, flags, pad;
+    std::uint32_t rootNode, levelCount, flags, voxels; // voxels: pierwszy poziom puli | liczba poziomow << 24
 };
 static_assert(sizeof(GpuAsset) == 32);
 struct GpuInstance { // ClusterInstance
@@ -79,9 +80,17 @@ struct ResolvePush { // common/cluster_resolve.glsl: Push
     std::uint32_t tiles[2], vis[2], state[2], instances[2], clusters[2], vertices[2], indices[2], triangles[2], groups[2];
     std::uint32_t material[2]; // x: przebieg materialu (0 = wbudowane cieniowanie); std430: vec4 params od 80 B
     glm::vec4 params;
-    std::uint32_t paramBlocks[2], pad[2];
+    std::uint32_t paramBlocks[2], voxels[2];
 };
 static_assert(sizeof(ResolvePush) == ClusterRenderer::kResolvePushSize && offsetof(ResolvePush, params) == 80);
+struct VoxelPush { // cluster_voxel.comp: Push
+    std::uint32_t state[2], instances[2], vis[2], pool[2];
+    glm::vec4 params;
+};
+static_assert(sizeof(VoxelPush) == 48);
+struct VoxelPoolHeader { // common/cluster.glsl: VoxelPool (przed poziomami)
+    glm::uvec4 sections; // bajty: siatka, cegielki, woksele; liczba poziomow
+};
 constexpr std::uint32_t kTileSize = 16; // common/cluster.glsl: kClusterTileSize
 constexpr int kDebugOverdraw = 5;       // common/cluster.glsl: kClusterDebugOverdraw
 
@@ -93,8 +102,11 @@ struct StateHeader { // common/cluster.glsl: ClusterState (bez list)
     glm::uvec4 counters2;
     glm::uvec4 generated;
     glm::uvec4 generatedInfo;
+    glm::uvec4 voxelDispatch;
+    glm::uvec4 voxelInfo;
+    glm::uvec4 voxelPool;
 };
-static_assert(sizeof(StateHeader) == 640);
+static_assert(sizeof(StateHeader) == 688);
 constexpr std::uint32_t kSoftwareCommand = 10; // common/cluster.glsl: kClusterSoftwareCommand
 constexpr std::uint32_t kShadowBackCommand = 6; // common/cluster.glsl: kClusterShadowBackCommand
 constexpr VkDeviceSize kQueuesOffset = offsetof(StateHeader, queues);
@@ -205,10 +217,30 @@ ClusterRenderer::ClusterRenderer(Renderer& renderer) : m_renderer(renderer) {
         };
         KAPUT_VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &rasterInfo, nullptr, &m_rasterPipeline));
         vkDestroyShaderModule(dev, rasterModule, nullptr);
+
+        const VkPushConstantRange voxelRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(VoxelPush)};
+        const VkPipelineLayoutCreateInfo voxelLayoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                                         .setLayoutCount = 1,
+                                                         .pSetLayouts = &frameLayout,
+                                                         .pushConstantRangeCount = 1,
+                                                         .pPushConstantRanges = &voxelRange};
+        KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &voxelLayoutInfo, nullptr, &m_voxelLayout));
+        const VkShaderModule voxelModule = vk::createShaderModule(dev, kSpv_cluster_voxel_comp);
+        const VkComputePipelineCreateInfo voxelInfo{
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                      .module = voxelModule,
+                      .pName = "main"},
+            .layout = m_voxelLayout,
+        };
+        KAPUT_VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &voxelInfo, nullptr, &m_voxelPipeline));
+        vkDestroyShaderModule(dev, voxelModule, nullptr);
     }
     createPipelines();
 
-    const VkDeviceSize items = 2ull * kQueueCapacity + 2ull * kDrawCapacity + 4ull * kShadowCapacity + kOccludedCapacity;
+    const VkDeviceSize items =
+        2ull * kQueueCapacity + 2ull * kDrawCapacity + 4ull * kShadowCapacity + kOccludedCapacity + 2ull * kVoxelCapacity;
     m_state = renderer.createDeviceBuffer(sizeof(StateHeader) + items * sizeof(glm::uvec2),
                                           kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                                               VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -224,12 +256,14 @@ ClusterRenderer::~ClusterRenderer() {
     vkDestroyPipeline(dev, m_classify, nullptr);
     if (m_rasterPipeline) vkDestroyPipeline(dev, m_rasterPipeline, nullptr);
     if (m_rasterLayout) vkDestroyPipelineLayout(dev, m_rasterLayout, nullptr);
+    if (m_voxelPipeline) vkDestroyPipeline(dev, m_voxelPipeline, nullptr);
+    if (m_voxelLayout) vkDestroyPipelineLayout(dev, m_voxelLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_cullLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_classifyLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_resolveLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
     for (GpuBuffer* b : {&m_vertices, &m_indices, &m_triangles, &m_clusters, &m_groups, &m_nodes, &m_assets, &m_state,
-                         &m_vis, &m_tiles})
+                         &m_vis, &m_tiles, &m_voxelPool})
         m_renderer.destroyBuffer(*b);
     m_renderer.destroyBuffer(m_instanceBuffer);
     for (GpuBuffer& b : m_instanceStaging) m_renderer.destroyBuffer(b);
@@ -304,10 +338,12 @@ void ClusterRenderer::destroyPipelines() {
     }
 }
 
-std::uint32_t ClusterRenderer::addMesh(geometry::ClusterMesh mesh, bool backfaceCulling, bool foliage) {
+std::uint32_t ClusterRenderer::addMesh(geometry::ClusterMesh mesh, bool backfaceCulling, bool foliage,
+                                       geometry::VoxelMesh voxels) {
     Mesh m;
     m.height = bvhHeight(mesh);
     m.data = std::move(mesh);
+    m.voxels = std::move(voxels);
     m.backface = backfaceCulling;
     m.foliage = foliage;
     m_meshes.push_back(std::move(m));
@@ -399,6 +435,10 @@ void ClusterRenderer::rebuildPool() {
     std::vector<geometry::ClusterGroup> groups;
     std::vector<geometry::ClusterNode> nodes;
     std::vector<GpuAsset> assets;
+    // Woksele (1.10): poziomy z globalnymi przesunieciami, siatki, cegielki (dataOffset globalny), woksele.
+    std::vector<geometry::VoxelLevel> voxelLevels;
+    std::vector<std::uint32_t> voxelGrid, voxelData;
+    std::vector<geometry::VoxelBrick> voxelBricks;
     m_stages = 0;
     for (const Mesh& mesh : m_meshes) {
         const geometry::ClusterMesh& m = mesh.data;
@@ -431,14 +471,48 @@ void ClusterRenderer::rebuildPool() {
             else n.childOffset += nodeBase;
             nodes.push_back(n);
         }
-        assets.push_back({m.bounds, nodeBase, m.levelCount, (mesh.backface ? 1u : 0u) | (mesh.foliage ? 2u : 0u), 0u});
+        std::uint32_t voxelInfo = 0;
+        if (!mesh.voxels.empty() && voxelLevels.size() < 0xFFFFFFu) {
+            const geometry::VoxelMesh& vm = mesh.voxels;
+            voxelInfo = static_cast<std::uint32_t>(voxelLevels.size()) | (static_cast<std::uint32_t>(vm.levels.size()) << 24);
+            const auto gridBase = static_cast<std::uint32_t>(voxelGrid.size());
+            const auto brickBase = static_cast<std::uint32_t>(voxelBricks.size());
+            const auto dataBase = static_cast<std::uint32_t>(voxelData.size());
+            for (geometry::VoxelLevel l : vm.levels) {
+                l.gridOffset += gridBase;
+                l.brickOffset += brickBase;
+                voxelLevels.push_back(l);
+            }
+            for (std::uint32_t g : vm.grid) voxelGrid.push_back(g); // indeksy cegielek wzgledem poziomu
+            for (geometry::VoxelBrick b : vm.bricks) {
+                b.dataOffset += dataBase;
+                voxelBricks.push_back(b);
+            }
+            voxelData.insert(voxelData.end(), vm.voxels.begin(), vm.voxels.end());
+        }
+        assets.push_back({m.bounds, nodeBase, m.levelCount, (mesh.backface ? 1u : 0u) | (mesh.foliage ? 2u : 0u), voxelInfo});
         m_stages = std::max(m_stages, mesh.height);
     }
     m_stages = std::min(m_stages, kStages - 1);
     triangles.resize((triangles.size() + 3) & ~std::size_t(3), 0);
-    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_triangles, &m_clusters, &m_groups, &m_nodes, &m_assets})
+    for (GpuBuffer* b : {&m_vertices, &m_indices, &m_triangles, &m_clusters, &m_groups, &m_nodes, &m_assets, &m_voxelPool})
         m_renderer.destroyBuffer(*b);
     if (clusters.empty()) return;
+    if (!voxelLevels.empty()) {
+        auto align16 = [](std::size_t v) { return (v + 15) & ~std::size_t(15); };
+        const std::size_t levelsEnd = sizeof(VoxelPoolHeader) + voxelLevels.size() * sizeof(geometry::VoxelLevel);
+        const std::size_t gridAt = align16(levelsEnd);
+        const std::size_t bricksAt = align16(gridAt + voxelGrid.size() * sizeof(std::uint32_t));
+        const std::size_t dataAt = align16(bricksAt + voxelBricks.size() * sizeof(geometry::VoxelBrick));
+        std::vector<std::uint8_t> pool(align16(dataAt + voxelData.size() * sizeof(std::uint32_t)), 0);
+        const VoxelPoolHeader header{glm::uvec4(gridAt, bricksAt, dataAt, voxelLevels.size())};
+        std::memcpy(pool.data(), &header, sizeof(header));
+        std::memcpy(pool.data() + sizeof(header), voxelLevels.data(), voxelLevels.size() * sizeof(geometry::VoxelLevel));
+        std::memcpy(pool.data() + gridAt, voxelGrid.data(), voxelGrid.size() * sizeof(std::uint32_t));
+        std::memcpy(pool.data() + bricksAt, voxelBricks.data(), voxelBricks.size() * sizeof(geometry::VoxelBrick));
+        std::memcpy(pool.data() + dataAt, voxelData.data(), voxelData.size() * sizeof(std::uint32_t));
+        m_voxelPool = m_renderer.createBuffer(pool.data(), pool.size(), kAddressed);
+    }
     auto upload = [&](const auto& v) {
         return m_renderer.createBuffer(v.data(), v.size() * sizeof(v[0]), kAddressed);
     };
@@ -456,7 +530,8 @@ std::uint32_t ClusterRenderer::itemBase(std::uint32_t list) const { // jak clust
     if (list == 0) return q2;
     if (list <= 4) return q2 + kDrawCapacity + (list - 1) * kShadowCapacity;
     if (list == 5) return q2 + kDrawCapacity + 4 * kShadowCapacity;
-    return q2 + 2 * kDrawCapacity + 4 * kShadowCapacity;
+    if (list == 6) return q2 + 2 * kDrawCapacity + 4 * kShadowCapacity;
+    return q2 + 2 * kDrawCapacity + 4 * kShadowCapacity + kOccludedCapacity; // 7: wpisy wokseli (po 2 elementy)
 }
 
 void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const world::WorldPos& camera,
@@ -480,6 +555,8 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_lastStats.shadowTriangles = h.counters2.z;
         m_lastStats.softwareClusters = h.counters2.w;
         m_lastStats.generatedInstances = std::min(h.generated.w, h.generatedInfo.y);
+        m_lastStats.voxelInstances = h.voxelInfo.w;
+        m_lastStats.voxelPixels = std::size_t(h.voxelPool.z) * 64; // wpisy po 64 piksele
         m_lastStats.overflow = h.generatedInfo.z | (h.generated.w > h.generatedInfo.y ? 16u : 0u);
         m_readbackValid[fi] = false;
     }
@@ -501,6 +578,8 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_stats.occluded = m_lastStats.occluded;
     m_stats.tiles = m_lastStats.tiles;
     m_stats.generatedInstances = m_lastStats.generatedInstances;
+    m_stats.voxelInstances = m_lastStats.voxelInstances;
+    m_stats.voxelPixels = m_lastStats.voxelPixels;
     m_stats.overflow = m_lastStats.overflow;
     m_generated = false;
     m_visibility = false;
@@ -608,6 +687,22 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     header.occluded = glm::uvec4(0u, 1u, 1u, 0u);
     header.generated = glm::uvec4(0u, 1u, 1u, 0u);
     header.generatedInfo = glm::uvec4(m_cpuCapacity, generate ? m_generatedCapacity : 0u, 0u, 0u);
+    // Woksele (1.10) tylko z buforem widocznosci (rasterize - te same warunki co raster programowy).
+    const VkExtent2D sceneExt = m_renderer.sceneExtent();
+    m_voxels = params.voxels && m_wantVisibility && m_visPipeline && m_resolvePipeline && m_voxelPipeline && m_voxelPool &&
+               sceneExt.width > 0 && sceneExt.height > 0;
+    const float voxelThreshold = std::max(params.voxelPixels, 0.05f) / std::max(screenHeight, 1.0f);
+    std::uint32_t voxelThresholdBits = 0;
+    std::memcpy(&voxelThresholdBits, &voxelThreshold, sizeof(voxelThresholdBits));
+    header.voxelDispatch = glm::uvec4(0u, 0u, 1u, 0u); // x, y = atomicMax w etapie 0 (pusta lista - zero grup)
+    header.voxelInfo = glm::uvec4(kVoxelCapacity, voxelThresholdBits, m_voxels ? 1u + params.voxelMinLevel : 0u, 0u);
+    if (m_voxelPool) {
+        const VkDeviceAddress pool = m_renderer.bufferAddress(m_voxelPool);
+        header.voxelPool = glm::uvec4(static_cast<std::uint32_t>(pool & 0xffffffffu), static_cast<std::uint32_t>(pool >> 32), 0u,
+                                      itemBase(7));
+    } else {
+        header.voxelPool = glm::uvec4(0u, 0u, 0u, itemBase(7));
+    }
     vkCmdUpdateBuffer(cmd, m_state.buffer, 0, sizeof(header), &header);
     // Instancje czytaja takze shadery rysowania (pozniej w klatce).
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -810,6 +905,25 @@ void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kStorageRW);
     }
 
+    // Woksele dalekich instancji (1.10): wpisy pikseli z etapu 0, marsz promieni przez cegielki do tego samego bufora.
+    if (m_voxels) {
+        m_renderer.gpuPhase(GpuPhase::ClusterVoxels);
+        VoxelPush voxel{};
+        splitAddress(m_renderer.bufferAddress(m_state), voxel.state);
+        splitAddress(m_frameInstances, voxel.instances);
+        splitAddress(m_renderer.bufferAddress(m_vis), voxel.vis);
+        splitAddress(m_renderer.bufferAddress(m_voxelPool), voxel.pool);
+        voxel.params = glm::vec4(static_cast<float>(ext.width), 0.0f, 0.0f, 0.0f);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_voxelPipeline);
+        const VkDescriptorSet frameSet = m_renderer.frameSet();
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_voxelLayout, 0, 1, &frameSet, 0, nullptr);
+        vkCmdPushConstants(cmd, m_voxelLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(voxel), &voxel);
+        vkCmdDispatchIndirect(cmd, m_state.buffer, offsetof(StateHeader, voxelDispatch));
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kStorageRW);
+        m_renderer.gpuPhase(GpuPhase::ClusterRaster);
+    }
+
     // Kafle z klastrami -> polecenie posrednie cieniowania.
     ClassifyPush classify{};
     splitAddress(m_renderer.bufferAddress(m_vis), classify.vis);
@@ -876,6 +990,7 @@ void ClusterRenderer::drawResolve(VkCommandBuffer cmd, VkPipelineLayout layout, 
     // Przebiegi materialow i wektorow ruchu nie czytaja grup - w ich miejscu dodatkowe dane instancji.
     splitAddress(material == 0 ? m_renderer.bufferAddress(m_groups) : m_frameExtras, push.groups);
     splitAddress(paramBlocks, push.paramBlocks);
+    if (m_voxelPool) splitAddress(m_renderer.bufferAddress(m_voxelPool), push.voxels);
     push.params = glm::vec4(static_cast<float>(itemBase(0)), static_cast<float>(m_visExtent.width),
                             static_cast<float>(m_debugView), static_cast<float>(kDrawCapacity / 2));
     vkCmdPushConstants(cmd, layout, kDrawStages, 0, sizeof(push), &push);

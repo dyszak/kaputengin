@@ -1,0 +1,59 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+#include "common/frame.glsl"
+#include "common/cluster.glsl"
+
+// Woksele dla daleka (ROADMAP 1.10): grupa = wpis listy wokseli (64 piksele prostokata dalekiej instancji, etap 0
+// cluster_cull.comp), watek = piksel. Promien kamery przez srodek piksela (ta sama macierz z jitterem co
+// rasteryzacja) maszeruje przez rzadka siatke cegielek poziomu (voxelMarch: puste cegielki pomijane, pierwsze
+// trafienie konczy). Piksel z blizsza geometria juz w buforze - bez marszu. Zapis jak raster programowy:
+// atomicMax(glebia << 32 | clusterVisVoxelId(wpis)); woksel trafienia odtwarza cluster_pixel.glsl (ten sam marsz).
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Push {
+    uvec2 state;
+    uvec2 instances;
+    uvec2 vis;
+    uvec2 pool;
+    vec4 params; // x: szerokosc bufora widocznosci
+} pc;
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer ClusterVisWrite { uint64_t px[]; };
+
+void main() {
+    ClusterState st = ClusterState(pc.state);
+    uint entry = gl_WorkGroupID.x + gl_WorkGroupID.y * 65535u;
+    if (entry >= st.voxelPool.z) return;
+    uvec2 head = st.items[st.voxelPool.w + entry * 2u];
+    uvec2 rect = st.items[st.voxelPool.w + entry * 2u + 1u];
+    uint w = ((rect.y >> 16) & 255u) + 1u, h = (rect.y >> 24) + 1u;
+    uint index = (rect.y & 0xFFFFu) + gl_LocalInvocationIndex;
+    if (index >= w * h) return;
+    uvec2 pixel = uvec2(rect.x & 0xFFFFu, rect.x >> 16) + uvec2(index % w, index / w);
+
+    ClusterInstance inst = ClusterInstances(pc.instances).inst[head.x & kClusterInstanceMask];
+    vec3 cam = frame.cameraPos.xyz;
+    vec3 dir = kaputUnproject((vec2(pixel) + 0.5) * frame.viewport.zw, 1.0) - cam;
+    VoxelLevel level = VoxelPool(pc.pool).levels[head.y];
+    vec3 g0, gd, inv;
+    float t0, t1;
+    if (!voxelRayBox(level, inst, cam, dir, g0, gd, inv, t0, t1)) return;
+    uint px = pixel.y * uint(pc.params.x) + pixel.x;
+    ClusterVisWrite vis = ClusterVisWrite(pc.vis);
+    // Blizsza geometria juz w pikselu (reverse-Z: wieksza glebia = blizej) - bez marszu.
+    vec4 entryClip = frame.viewProj * vec4(cam + dir * t0, 1.0);
+    if (uintBitsToFloat(uint(vis.px[px] >> 32)) >= entryClip.z / entryClip.w) return;
+
+    float t;
+    uint brick, bit;
+    if (!voxelMarch(pc.pool, inst, head.y, cam, dir, t, brick, bit)) return;
+    vec4 clip = frame.viewProj * vec4(cam + dir * t, 1.0);
+    float z = clip.z / clip.w;
+    if (z <= 0.0) return;
+    atomicMax(vis.px[px], (uint64_t(floatBitsToUint(z)) << 32) | uint64_t(clusterVisVoxelId(entry)));
+}

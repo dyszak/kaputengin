@@ -294,6 +294,20 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Wirtualna geometria: drobne, odległe klastry rasteryzowane w compute (karta graficzna\n"
                                   "rysuje małe trójkąty nieefektywnie). Działa razem z buforem widoczności.");
+            ImGui::MenuItem("Woksele dla daleka", nullptr, &custom.farVoxels);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Dalekie drzewa rysowane z wypieczonych wokseli (bryła korony, światło z każdej strony)\n"
+                                  "zamiast trójkątów mniejszych od piksela. Działa razem z buforem widoczności.");
+            if (ImGui::BeginMenu("Próg wokseli")) {
+                const std::pair<float, const char*> levels[] = {
+                    {0.5f, "0,5 px (dalej)"}, {1.0f, "1 px"}, {1.5f, "1,5 px"}, {2.0f, "2 px"}, {4.0f, "4 px (bliżej)"}};
+                for (const auto& [px, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.voxelPixels == px)) custom.voxelPixels = px;
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Od jakiej odległości drzewo staje się wokselami: gdy najdrobniejszy woksel ma na ekranie\n"
+                                  "najwyżej tyle pikseli. Większy próg = woksele bliżej (mniej szczegółów).");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

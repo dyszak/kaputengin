@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kaput/geometry/ClusterMesh.h"
+#include "kaput/geometry/VoxelMesh.h"
 #include "kaput/render/Renderer.h"
 #include "kaput/world/WorldTypes.h"
 
@@ -48,6 +49,11 @@ struct ClusterParams {
     bool softwareRaster = true;   // 1.7d: male klastry rasteryzowane compute'em (tylko z buforem widocznosci)
     float minObjectSize = 0.0f;   // 1.8: odrzucanie malych instancji (ClusterInstance::smallObjectCulling), ulamek
                                   // wysokosci ekranu jak GraphicsSettings::minObjectSize; 0 = wylaczone
+    bool voxels = true;           // 1.10: dalekie instancje zasobow z wokselami - woksele zamiast trojkatow w kadrze
+                                  // (tylko z buforem widocznosci)
+    float voxelPixels = 1.0f;     // prog: woksel na ekranie <= tyle px (poziom o najwiekszych takich wokselach)
+    std::uint32_t voxelMinLevel = 2; // najdrobniejszy poziom wokseli - przejscie dopiero, gdy ten poziom spelnia prog
+                                     // (blizej woksele kosztuja wiecej niz trojkaty: promienie ~ piksele^2)
 };
 
 struct ClusterRenderStats {
@@ -65,8 +71,11 @@ struct ClusterRenderStats {
     std::size_t tiles = 0;            // kafle 16 x 16 cieniowane z bufora widocznosci
     bool visibilityBuffer = false;    // bufor widocznosci aktywny w tej klatce
     std::size_t generatedInstances = 0; // instancje z generatora GPU (las, 1.9b)
+    std::size_t voxelInstances = 0;   // 1.10: instancje rysowane wokselami (kadr)
+    std::size_t voxelPixels = 0;      // piksele ich prostokatow (promienie, wpisy po 64)
     // Przepelnione listy (bity): 1 kolejka wezlow, 2 klastry kadru, 4 klastry cieni, 8 zasloniete, 16 instancje
-    // generatora. Co wypada, zalezy od kolejnosci watkow - przepelnienie = miganie.
+    // generatora, 32 wpisy wokseli (instancja zostaje przy trojkatach). Co wypada, zalezy od kolejnosci watkow -
+    // przepelnienie = miganie.
     std::uint32_t overflow = 0;
 };
 
@@ -86,7 +95,9 @@ public:
 
     // Zasob (siatka z hierarchia); backfaceCulling = siatka jednostronna (odrzucanie stozkiem normalnych).
     // foliage: zasob z liscmi (drzewa geometryczne) - w cieniach grubsze ciecie (ClusterParams::foliageShadowError).
-    std::uint32_t addMesh(geometry::ClusterMesh mesh, bool backfaceCulling = true, bool foliage = false);
+    // voxels (1.10, geometry::buildVoxelMesh): woksele zasobu dla daleka (puste = zawsze trojkaty).
+    std::uint32_t addMesh(geometry::ClusterMesh mesh, bool backfaceCulling = true, bool foliage = false,
+                          geometry::VoxelMesh voxels = {});
     // Instancje w slotach (1.8): bufor GPU dostaje tylko zmienione sloty (calosc po przesunieciu floating origin
     // albo przy wielu zmianach). Usuniety slot jest ukryty i wraca do puli.
     using InstanceId = std::uint32_t;
@@ -158,11 +169,13 @@ public:
     static constexpr std::uint32_t kDrawCapacity = 1u << 19;   // polowa raster sprzetowy, polowa programowy
     static constexpr std::uint32_t kShadowCapacity = 1u << 18; // na kaskade (polowa strona slonca, polowa reszta)
     static constexpr std::uint32_t kOccludedCapacity = 1u << 18;
+    static constexpr std::uint32_t kVoxelCapacity = 1u << 18; // wpisy wokseli (64 piksele dalekiej instancji kazdy)
     static constexpr std::uint32_t kStages = 24; // common/cluster.glsl: kClusterStages
 
 private:
     struct Mesh {
         geometry::ClusterMesh data;
+        geometry::VoxelMesh voxels;
         bool backface = true;
         bool foliage = false;
         std::uint32_t height = 1; // wysokosc BVH grup (etapy przejscia)
@@ -195,6 +208,7 @@ private:
     std::uint64_t m_poolFrame = 0; // klatka wyslania puli (gotowa od nastepnej)
     std::uint32_t m_stages = 0;
     GpuBuffer m_vertices, m_indices, m_triangles, m_clusters, m_groups, m_nodes, m_assets, m_state;
+    GpuBuffer m_voxelPool; // 1.10: woksele wszystkich zasobow (common/cluster.glsl: VoxelPool), pusty = bez wokseli
     GpuBuffer m_vis, m_tiles; // bufor widocznosci (8 B / piksel), kafle (polecenie + lista)
     VkExtent2D m_visExtent{};
     // Instancje na GPU: jeden bufor (instancje CPU [0, m_cpuCapacity), generowane za nimi, potem Extra), kopie
@@ -215,6 +229,8 @@ private:
     VkPipelineLayout m_layout = VK_NULL_HANDLE, m_cullLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_classifyLayout = VK_NULL_HANDLE, m_resolveLayout = VK_NULL_HANDLE, m_rasterLayout = VK_NULL_HANDLE;
     VkPipeline m_rasterPipeline = VK_NULL_HANDLE; // raster programowy (compute, nie zalezy od MSAA)
+    VkPipelineLayout m_voxelLayout = VK_NULL_HANDLE;
+    VkPipeline m_voxelPipeline = VK_NULL_HANDLE;  // raymarching cegielek wokseli (1.10)
     VkPipeline m_cull = VK_NULL_HANDLE, m_pipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE;
     VkPipeline m_visPipeline = VK_NULL_HANDLE, m_classify = VK_NULL_HANDLE, m_resolvePipeline = VK_NULL_HANDLE;
     VkPipeline m_velocityPipeline = VK_NULL_HANDLE;
@@ -224,6 +240,7 @@ private:
     bool m_ready = false, m_occlusion = false, m_shadows = false;
     bool m_wantVisibility = false, m_visibility = false; // prepare: zadany; rasterize: aktywny w tej klatce
     bool m_software = false; // prepare: male klastry na liscie rastra programowego
+    bool m_voxels = false;   // prepare: dalekie instancje wokselami (rasterize musi wykonac raymarching)
     float m_softwarePixels = 8.0f; // dobrany pomiarem (PERFORMANCE.md, 1.7d)
     int m_debugView = 0;
     ClusterRenderStats m_stats, m_lastStats;

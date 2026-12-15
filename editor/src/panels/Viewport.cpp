@@ -184,6 +184,8 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
             ImGui::Text("  cienie: %zu klastrów, %zu tys. trójkątów; zasłonięte (Hi-Z): %zu; %s", c.shadowClusters,
                         c.shadowTriangles / 1000, c.occluded,
                         c.visibilityBuffer ? "bufor widoczności" : "rysowanie bezpośrednie");
+            if (c.voxelInstances > 0)
+                ImGui::Text("  woksele (daleko): %zu instancji, %zu tys. promieni", c.voxelInstances, c.voxelPixels / 1000);
             if (c.overflow != 0)
                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "  Przepełnienie list klastrów: 0x%x", c.overflow);
         }

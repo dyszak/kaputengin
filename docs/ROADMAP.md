@@ -219,6 +219,18 @@
      kolor, normalna, szorstkość) w kilku rozdzielczościach; najwyższe poziomy hierarchii to woksele zamiast
      trójkątów (przejście, gdy trójkąty klastra są mniejsze od piksela), rysowane do tego samego visibility buffera
      (raymarching cegiełek w compute). Korona z daleka ma objętość i dobre światło z każdego kąta, także z góry.
+     - [x] 1.10a **Woksele drzew** – `geometry/VoxelMesh` (wypiekanie z geometrii oryginalnej w `JobSystem`: 5 poziomów
+       64→4 wokseli, cegiełki 4³ z maską, woksel 32 bity – normalna z liści + elipsoidy korony + gradientu
+       gęstości, AO, rodzaj powierzchni; woksel zostaje z prawdopodobieństwem = krycie jako pełna komórka), pula
+       wokseli w `ClusterRenderer`, etap 0 `cluster_cull.comp` wybiera daleką instancję (poziom ≥ 2 z wokselem
+       ≤ `voxelPixels` px) → wpisy po 64 piksele prostokąta; `cluster_voxel.comp` – promień na piksel przez rzadką
+       siatkę cegiełek do bufora widoczności, odtworzenie piksela powtarza marsz; cienie nadal z trójkątów.
+       `GraphicsSettings::farVoxels`/`voxelPixels` (Średnia–Epicka), `GpuPhase::ClusterVoxels`. Pełniejsze korony
+       z daleka przy koszcie jak trójkąty (−0,4…+0,3 ms; Wysoka, horyzont: 23 tys. drzew wokselami).
+     - [ ] 1.10b **Woksele taniej i szerzej** – odrzucanie Hi-Z wpisów (prostokąt 64 px, nie sfera instancji), dane
+       poziomu w pamięci współdzielonej, przejście per węzeł hierarchii zamiast per instancja (bliżej, bez skoku),
+       woksele w cieniach dalekich kaskad; woksele dla modeli i Partów (zasoby bez danych drzew – kolor instancji),
+       szorstkość/kolor w wokselu.
    - [ ] 1.11 **Proxy bez danych instancji** – najdalszy las (od ~1–2 km) to jedna reprezentacja na komórkę:
      woksele komórki (pokrycie i kolor lasu) liczone na GPU z rozmieszczenia (1.6), bez ani jednej instancji;
      koszt jak teren, niezależny od liczby drzew. Ciągłe przejście proxy ↔ drzewa przez błąd w pikselach.

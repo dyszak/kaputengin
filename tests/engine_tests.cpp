@@ -6,6 +6,7 @@
 #include <kaput/geometry/Primitives.h>
 #include <kaput/geometry/TreeGenerator.h>
 #include <kaput/geometry/TreeGeometry.h>
+#include <kaput/geometry/VoxelMesh.h>
 #include <kaput/math/DistanceCulling.h>
 #include <kaput/math/Frustum.h>
 #include <kaput/math/LightClusters.h>
@@ -521,6 +522,94 @@ void picking() {
 }
 
 // Wirtualna geometria (1.7a): klastry, hierarchia uproszczen, ciecie bez dziur, cache binarny.
+// Woksele dla daleka (1.10): kodowanie, szescian (sciany kryja, wnetrze puste), drzewo (poziomy, rozmiar, trafienia).
+void voxels() {
+    using namespace geometry;
+    for (const glm::vec3 n : {glm::vec3(0, 1, 0), glm::vec3(0, 0, -1), glm::normalize(glm::vec3(1, -2, 3))}) {
+        VoxelSample s;
+        s.normal = n;
+        s.opacity = 0.6f;
+        s.ao = 0.4f;
+        s.surface = 3;
+        const VoxelSample d = decodeVoxel(encodeVoxel(s));
+        CHECK(glm::dot(d.normal, n) > 0.995f && std::abs(d.opacity - 0.6f) < 0.01f && std::abs(d.ao - 0.4f) < 0.04f &&
+              d.surface == 3);
+    }
+    {
+        const ClusterMesh box = buildClusterMesh(makeBlock());
+        const VoxelMesh v = buildVoxelMesh(box, {.resolution = 8, .levels = 2});
+        CHECK(v.levels.size() == 2);
+        CHECK(std::abs(v.levels[1].origin.w - 2.0f * v.levels[0].origin.w) < 1e-6f);
+        const auto hit = voxelRaycast(v, 0, {0.0f, 0.0f, -5.0f}, {0.0f, 0.0f, 1.0f});
+        CHECK(hit && std::abs(hit->t - 4.5f) < 0.07f); // srodek woksela ze sciana z = -0.5
+        if (hit) {
+            const auto bits = voxelAt(v, 0, hit->voxel);
+            CHECK(bits && decodeVoxel(*bits).opacity > 0.9f && decodeVoxel(*bits).normal.z < -0.9f);
+        }
+        const auto coarse = voxelRaycast(v, 1, {0.0f, 0.0f, -5.0f}, {0.0f, 0.0f, 1.0f});
+        CHECK(coarse && std::abs(coarse->t - 4.5f) < 0.2f);
+        CHECK(!voxelRaycast(v, 0, {0.0f, 2.0f, -5.0f}, {0.0f, 0.0f, 1.0f})); // obok
+        CHECK(!voxelAt(v, 0, glm::ivec3(4, 4, 4)));                       // wnetrze puste
+        const auto side = voxelRaycast(v, 0, {5.0f, 0.1f, 0.2f}, {-2.0f, 0.0f, 0.0f}); // kierunek nienormowany
+        CHECK(side && std::abs(side->t - 2.25f) < 0.04f);
+    }
+    {
+        const ClusterMesh tree = buildTreeClusterMesh(TreeType::Oak, 0);
+        const VoxelMesh v = buildVoxelMesh(tree);
+        const VoxelMesh again = buildVoxelMesh(tree);
+        CHECK(v.voxels == again.voxels && v.bricks.size() == again.bricks.size());
+        CHECK(v.levels.size() == 5 && v.voxels.size() > 1000 && v.bytes() < 8u * 1024 * 1024);
+        for (std::size_t l = 1; l < v.levels.size(); ++l) CHECK(v.levels[l].brickCount < v.levels[l - 1].brickCount);
+        CHECK(v.levels[0].dims.x <= 17 && v.levels[0].dims.y <= 17 && v.levels[0].dims.z <= 17);
+        std::size_t leaves = 0, bark = 0;
+        for (std::uint32_t bits : v.voxels) {
+            const std::uint32_t s = decodeVoxel(bits).surface;
+            leaves += s == 3 ? 1 : 0;
+            bark += s == 0 ? 1 : 0;
+        }
+        CHECK(leaves > bark && bark > 0);
+        // Korona z gory i z boku pokryta; liscie w gornej czesci korony maja normalne ku gorze (swiatlo z gory).
+        const glm::vec3 c(tree.bounds);
+        for (std::uint32_t l = 0; l < v.levels.size(); ++l) {
+            int hits = 0;
+            for (int i = -2; i <= 2; ++i)
+                for (int j = -2; j <= 2; ++j) {
+                    const glm::vec3 o = c + glm::vec3(static_cast<float>(i), 0.0f, static_cast<float>(j)) * (tree.bounds.w * 0.12f);
+                    hits += voxelRaycast(v, l, o + glm::vec3(0.0f, 100.0f, 0.0f), {0.0f, -1.0f, 0.0f}) ? 1 : 0;
+                }
+            CHECK(hits >= 15); // woksele zostaja z prawdopodobienstwem = krycie (rzadki srodek korony debu)
+            int side = 0;
+            for (int i = -2; i <= 2; ++i)
+                for (int j = -2; j <= 2; ++j) {
+                    const glm::vec3 o = c + glm::vec3(-100.0f, tree.bounds.w * (0.2f + 0.12f * static_cast<float>(i)),
+                                                      tree.bounds.w * 0.12f * static_cast<float>(j));
+                    side += voxelRaycast(v, l, o, {1.0f, 0.0f, 0.0f}) ? 1 : 0;
+                }
+            if (std::getenv("KAPUT_TREE_STATS")) std::printf("level %u: %d/25 hits from side\n", l, side);
+            CHECK(side >= 15);
+            const VoxelLevel& level = v.levels[l];
+            float up = 0.0f;
+            int count = 0;
+            for (int z = 0; z < static_cast<int>(level.dims.z * 4); ++z)
+                for (int y = 0; y < static_cast<int>(level.dims.y * 4); ++y)
+                    for (int x = 0; x < static_cast<int>(level.dims.x * 4); ++x) {
+                        const float py = level.origin.y + (static_cast<float>(y) + 0.5f) * level.origin.w;
+                        if (py < c.y + tree.bounds.w * 0.3f) continue;
+                        const auto bits = voxelAt(v, l, {x, y, z});
+                        if (!bits || decodeVoxel(*bits).surface != 3) continue;
+                        up += decodeVoxel(*bits).normal.y;
+                        ++count;
+                    }
+            if (std::getenv("KAPUT_TREE_STATS")) std::printf("level %u: %d/25 hits from above, top leaves %d normal.y %.2f\n", l, hits, count, up / static_cast<float>(std::max(count, 1)));
+            if (l <= 2) CHECK(count > 0);
+            if (count >= 3) CHECK(up / static_cast<float>(count) > 0.4f);
+        }
+        if (std::getenv("KAPUT_TREE_STATS"))
+            std::printf("oak voxels: %zu levels, %zu bricks, %zu voxels, %zu KB\n", v.levels.size(), v.bricks.size(),
+                        v.voxels.size(), v.bytes() / 1024);
+    }
+}
+
 void clusterMesh() {
     using namespace kaput::geometry;
     const MeshData sphere = makeSphere(256, 128); // ~65 tys. trojkatow, szew UV i bieguny
@@ -1690,6 +1779,13 @@ void surfaceEffects() {
     CHECK(graphicsPreset(GraphicsQuality::Low).clusterError > graphicsPreset(GraphicsQuality::Epic).clusterError);
     CHECK(graphicsPreset(GraphicsQuality::Epic).clusterError <= 1.0f);
     CHECK(graphicsPreset(GraphicsQuality::Low).visibilityBuffer && graphicsPreset(GraphicsQuality::Epic).visibilityBuffer);
+    // Woksele dla daleka (1.10): od Sredniej (koszt jak trojkaty); Niska bez - las konczy sie przed progiem wokseli.
+    CHECK(GraphicsSettings{}.farVoxels && !graphicsPreset(GraphicsQuality::Low).farVoxels &&
+          graphicsPreset(GraphicsQuality::Medium).farVoxels && graphicsPreset(GraphicsQuality::Epic).farVoxels);
+    CHECK(graphicsPreset(GraphicsQuality::Low).voxelPixels > graphicsPreset(GraphicsQuality::Epic).voxelPixels);
+    GraphicsSettings tinyVoxels;
+    tinyVoxels.voxelPixels = 0.0f;
+    CHECK(sanitized(tinyVoxels).voxelPixels == 0.25f);
     CHECK(graphicsPreset(GraphicsQuality::Low).clusterShadowError > graphicsPreset(GraphicsQuality::Epic).clusterShadowError);
     CHECK(graphicsPreset(GraphicsQuality::Epic).clusterShadowError >= 1.0f);
     CHECK(graphicsPreset(GraphicsQuality::Low).softwareRaster && graphicsPreset(GraphicsQuality::Epic).softwareRaster);
@@ -1718,7 +1814,7 @@ int main() {
         {"frustum", frustum},               {"distanceCulling", distanceCulling}, {"trees", trees},
         {"streaming", streaming},
         {"sceneHierarchy", sceneHierarchy}, {"sceneChanges", sceneChanges}, {"sceneSerialization", sceneSerialization},
-        {"picking", picking},               {"primitives", primitives},     {"clusterMesh", clusterMesh},
+        {"picking", picking},               {"primitives", primitives},     {"clusterMesh", clusterMesh}, {"voxels", voxels},
         {"surfaceEffects", surfaceEffects}, {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
         {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},
         {"deleteDuringPlay", deleteDuringPlay},     {"sceneSettingsSerialization", sceneSettingsSerialization},

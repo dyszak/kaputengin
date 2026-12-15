@@ -22,6 +22,7 @@ add_library(kaput_core STATIC
     src/geometry/Primitives.cpp
     src/geometry/TreeGeometry.cpp
     src/geometry/ClusterMesh.cpp
+    src/geometry/VoxelMesh.cpp
     src/world/FloatingOrigin.cpp
     src/world/TerrainGenerator.cpp
     src/world/ChunkMesher.cpp
@@ -134,6 +135,7 @@ kaput_compile_shaders(kaput
     shaders/cluster_resolve.vert
     shaders/cluster_resolve.frag
     shaders/cluster_velocity.frag
+    shaders/cluster_voxel.comp
 )
 
 # Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.

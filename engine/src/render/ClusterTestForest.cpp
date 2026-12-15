@@ -2,6 +2,7 @@
 
 #include "kaput/core/Log.h"
 #include "kaput/geometry/TreeGeometry.h"
+#include "kaput/geometry/VoxelMesh.h"
 #include "kaput/render/SceneRenderer.h"
 
 #include <chrono>
@@ -17,18 +18,23 @@ void ClusterTestForest::buildMeshes(SceneRenderer& scene) {
     const auto start = std::chrono::steady_clock::now();
     ClusterRenderer& clusters = scene.clusters();
     // Drzewa geometryczne (1.9): generowanie i hierarchia klastrow w watkach (czyste CPU), zasoby GPU w glownym.
-    std::vector<std::future<geometry::ClusterMesh>> jobs;
+    using Built = std::pair<geometry::ClusterMesh, geometry::VoxelMesh>;
+    std::vector<std::future<Built>> jobs;
     for (int kind = 0; kind < kKinds; ++kind)
         jobs.push_back(std::async(std::launch::async, [kind] {
-            return geometry::buildTreeClusterMesh(static_cast<geometry::TreeType>(kind / geometry::kTreeTypeVariants),
-                                                  kind % geometry::kTreeTypeVariants);
+            Built b;
+            b.first = geometry::buildTreeClusterMesh(static_cast<geometry::TreeType>(kind / geometry::kTreeTypeVariants),
+                                                     kind % geometry::kTreeTypeVariants);
+            b.second = geometry::buildVoxelMesh(b.first); // 1.10: woksele dla daleka
+            return b;
         }));
     std::size_t triangles = 0, clusterCount = 0;
     for (int kind = 0; kind < kKinds; ++kind) {
-        geometry::ClusterMesh cm = jobs[static_cast<std::size_t>(kind)].get();
+        auto [cm, voxels] = jobs[static_cast<std::size_t>(kind)].get();
         triangles += cm.sourceTriangles;
         clusterCount += cm.clusters.size();
-        const std::uint32_t id = clusters.addMesh(std::move(cm), false, true); // liscie dwustronne, grubsze w cieniach
+        // Liscie dwustronne, grubsze w cieniach; daleko woksele.
+        const std::uint32_t id = clusters.addMesh(std::move(cm), false, true, std::move(voxels));
         if (kind == 0) m_firstMesh = id;
     }
     m_meshes = true;

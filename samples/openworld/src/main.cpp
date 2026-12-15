@@ -222,8 +222,8 @@ public:
                         s.clusters.shadowClusters, s.clusters.shadowTriangles / 1000, s.clusters.occluded, s.clusters.nodes,
                         s.clusters.visibilityBuffer ? "bufor widocznosci" : "rysowanie bezposrednie");
         if (s.clusters.visibilityBuffer)
-            ImGui::Text("  kafle cieniowane: %zu, raster programowy: %zu klastrow", s.clusters.tiles,
-                        s.clusters.softwareClusters);
+            ImGui::Text("  kafle cieniowane: %zu, raster programowy: %zu klastrow, woksele: %zu instancji, %zu tys. promieni",
+                        s.clusters.tiles, s.clusters.softwareClusters, s.clusters.voxelInstances, s.clusters.voxelPixels / 1000);
         if (s.clusters.overflow != 0)
             ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "  PRZEPELNIENIE list klastrow: 0x%x", s.clusters.overflow);
         const GpuTimings& gpu = engine.renderer().gpuTimings();
@@ -341,7 +341,7 @@ private:
         const glm::ivec2 ext = engine.window().framebufferSize();
         char line[1024];
         std::snprintf(line, sizeof line,
-                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu |",
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu |",
                       m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
                       avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows),
                       gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
@@ -349,7 +349,8 @@ private:
                       gpu(GpuPhase::Clusters), s.clusters.clusters, s.clusters.triangles / 1000, gpu(GpuPhase::ClusterRaster),
                       s.clusters.shadowTriangles / 1000, s.clusters.softwareClusters, gpu(GpuPhase::Parts),
                       s.meshes.clusterParts, s.meshes.drawnParts, s.clusters.uploadedInstances, s.meshes.prepareMs,
-                      s.meshes.updatedParts, s.meshes.movingClusterParts);
+                      s.meshes.updatedParts, s.meshes.movingClusterParts, gpu(GpuPhase::ClusterVoxels),
+                      s.clusters.voxelInstances, s.clusters.voxelPixels / 1000);
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
         if (m_overflow != 0)
             log::warn("  przepelnienie list klastrow: 0x{:x} w {} klatkach (miganie)", m_overflow, m_overflowFrames);
@@ -443,6 +444,8 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--cluster-sw")) config.graphics.softwareRaster = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--part-clusters")) config.graphics.partClusters = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--cluster-vis")) config.graphics.visibilityBuffer = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--voxels")) config.graphics.farVoxels = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--voxel-px")) config.graphics.voxelPixels = static_cast<float>(std::atof(argv[i + 1]));
         Engine engine(config);
         OpenWorldSample app;
         for (int i = 1; i + 5 < argc; ++i) {

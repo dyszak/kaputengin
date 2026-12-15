@@ -372,3 +372,28 @@ uproszczenia w mapie cieni. Średnia jasność koron (skraj lasu, słońce z bok
 pniach i wierzchołkach koron (dolna, odwrócona od słońca część korony słusznie ciemniejsza); bez cieni drzew: 72.
 Koszt bez zmian (Epicka z bliska 71 FPS, Wysoka 141 FPS).
 
+## 1.10a – woksele dla daleka
+
+Te same ujęcia, 6 s pomiaru, 1600×900. Wiersz benchu ma na końcu trzy nowe kolumny: czas `GpuPhase::ClusterVoxels`
+(„Klastry - woksele”), liczba instancji rysowanych wokselami i tysiące promieni (piksele wpisów wokseli).
+
+| Ujęcie | Woksele: FPS | GPU ms | Woksele ms | Instancje | Promienie (tys.) | Trójkąty: FPS | GPU ms |
+|---|---|---|---|---|---|---|---|
+| Epic, las z bliska | 73 | 13.72 | 0.03 | 972 | 146 | 72 | 13.85 |
+| Epic, z góry | 90 | 11.06 | 0.61 | 48 276 | 6 608 | 91 | 10.99 |
+| Epic, horyzont | 77 | 12.99 | 1.05 | 49 291 | 7 193 | 75 | 13.36 |
+| High, las z bliska | 136 | 7.34 | 0.03 | 852 | 124 | 137 | 7.28 |
+| High, z góry | 164 | 6.10 | 0.47 | 21 935 | 4 415 | 163 | 6.14 |
+| High, horyzont | 139 | 7.19 | 0.87 | 22 546 | 5 013 | 146 | 6.86 |
+
+- **Koszt jak trójkąty** (−0,4…+0,3 ms): to, co zabierają woksele, oddaje raster i wybór klastrów (w horyzoncie
+  na Wysokiej 46 → 5 tys. klastrów kadru). Z daleka korony są pełniejsze i mają bryłę (światło z góry i z boku).
+- **Marsz tylko po maskach**: pierwsza wersja (woksel = pudełko o boku √krycie przesunięte w komórce, odczyt
+  danych w każdej komórce) kosztowała 1,74 ms na Wysokiej w horyzoncie; wypiekanie z losowaniem wokseli wg krycia
+  (pełne komórki) → 0,83 ms. Sam setup wpisów (prostokąty, test głębi) = 0,25 ms.
+- **Próg przejścia**: poziom ≥ 2 (`ClusterParams::voxelMinLevel`). Z poziomem 0 woksele obejmowały drzewa bliżej
+  (24 tys. instancji, 7,2 mln promieni) i kosztowały 2,4 ms; z poziomem 3 tylko 3 tys. drzew na samym horyzoncie.
+  Promieni jest 4–10× więcej niż pikseli lasu (prostokąty drzew zachodzą na siebie) – do zrobienia w 1.10b
+  (Hi-Z wpisów, przejście per węzeł).
+- Presety: Średnia (`voxelPixels` 1,5 px; z góry 366 → 388 FPS, 2,7 tys. drzew wokselami), Wysoka i Epicka (1 px).
+  Niska bez – las kończy się (500 m) zanim drzewa przejdą na woksele (7 instancji, +0,05 ms).

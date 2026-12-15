@@ -28,7 +28,9 @@ void main() {
     uvec2 p = gl_GlobalInvocationID.xy;
     if (p.x < pc.size.x && p.y < pc.size.y) {
         uint v = ClusterVisRead(pc.vis).px[p.y * pc.size.x + p.x].x;
-        if (v != 0u) {
+        if (clusterVisIsVoxel(v)) {
+            atomicOr(tileMask, clusterMaterialBit(0u)); // woksele (1.10): wbudowany material, bez wektorow ruchu
+        } else if (v != 0u) {
             uint item = (v >> kClusterVisTriangleBits) - 1u;
             uvec2 entry = ClusterState(pc.state).items[pc.listBase + item];
             ClusterInstance inst = ClusterInstances(pc.instances).inst[entry.x & kClusterInstanceMask];

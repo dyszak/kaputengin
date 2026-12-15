@@ -17,6 +17,7 @@ struct ClusterPixel {
     vec3 local;   // uklad siatki
     vec3 localNormal;
     vec3 bary;    // wspolrzedne barycentryczne w trojkacie (wierzcholki: clusterPixelVertex(cl, tri * 3 + i))
+    bool voxel;   // 1.10: piksel woksela (entry = wpis paczki cegielek, tri = woksel, cl = klaster 0 - bez znaczenia)
 };
 
 ClusterVertex clusterPixelVertex(MeshCluster cl, uint corner) {
@@ -24,10 +25,52 @@ ClusterVertex clusterPixelVertex(MeshCluster cl, uint corner) {
     return ClusterVertices(pc.vertices).v[ClusterVertexIndices(pc.indices).idx[cl.vertexOffset + local]];
 }
 
+// Woksel (1.10, cluster_voxel.comp): ten sam marsz promienia co przy zapisie -> woksel trafienia; pozycja z glebi,
+// normalna i powierzchnia z danych woksela; uv.x = skrot woksela (kolor liscia jak treeLeafIndex), extra.w =
+// powierzchnia + AO * 0.9 jak wierzcholki drzew.
+void clusterResolveVoxel(uvec2 v, inout ClusterPixel px) {
+    ClusterState st = ClusterState(pc.state);
+    uint entry = (v.x & ~kClusterVisVoxel) - 1u;
+    px.voxel = true;
+    px.item = entry;
+    px.depth = uintBitsToFloat(v.y);
+    px.entry = st.items[st.voxelPool.w + entry * 2u];
+    px.inst = ClusterInstances(pc.instances).inst[px.entry.x & kClusterInstanceMask];
+    px.cl = MeshClusters(pc.clusters).clusters[0];
+    vec3 cam = frame.cameraPos.xyz;
+    vec3 dir = kaputUnproject(gl_FragCoord.xy * frame.viewport.zw, 1.0) - cam;
+    float t;
+    uint brickIndex, bit;
+    uint bits = 0u;
+    if (voxelMarch(pc.voxels, px.inst, px.entry.y, cam, dir, t, brickIndex, bit)) {
+        VoxelBrick brick = voxelBricks(pc.voxels).bricks[brickIndex];
+        bits = voxelData(pc.voxels).voxels[voxelDataIndex(brick, bit)];
+    } else { // rozbieznosc numeryczna na brzegu bryly - liscie zwrocone do kamery
+        brickIndex = 0u;
+        bit = 0u;
+        bits = 0xFF000000u | (3u << 28);
+    }
+    px.tri = bit;
+    px.pos = kaputUnproject(gl_FragCoord.xy * frame.viewport.zw, px.depth);
+    px.local = clusterToLocal(px.inst, px.pos);
+    px.localNormal = voxelNormal(bits);
+    px.normal = normalize(clusterNormalToWorld(px.inst, px.localNormal));
+    if (bits == (0xFF000000u | (3u << 28))) px.normal = normalize(-dir);
+    uint surface = voxelSurface(bits);
+    px.extra = vec4(0.0, 0.0, 0.0, surface == 15u ? -1.0 : float(surface) + voxelAo(bits) * 0.9);
+    px.uv = vec2((float(clusterHash(brickIndex * 64u + bit) & 63u) + 0.5) / 64.0, 0.5);
+    px.bary = vec3(1.0, 0.0, 0.0);
+}
+
 bool clusterResolvePixel(out ClusterPixel px) {
     uvec2 p = uvec2(gl_FragCoord.xy);
     uvec2 v = ClusterVisRead(pc.vis).px[p.y * uint(pc.params.y) + p.x];
     if (v.x == 0u) return false;
+    if (clusterVisIsVoxel(v.x)) {
+        clusterResolveVoxel(v, px);
+        return true;
+    }
+    px.voxel = false;
     px.item = (v.x >> kClusterVisTriangleBits) - 1u;
     px.tri = v.x & ((1u << kClusterVisTriangleBits) - 1u);
     px.depth = uintBitsToFloat(v.y);

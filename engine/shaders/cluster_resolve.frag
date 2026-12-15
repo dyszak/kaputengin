@@ -23,8 +23,9 @@ void main() {
     if (pc.params.z < 0.5 && clusterMaterial(px.inst) != 0u) discard;
     uvec2 p = uvec2(gl_FragCoord.xy);
     vec4 info = clusterInfo(px.inst, px.entry.y, px.cl, px.extra, pc.params.z, ClusterGroups(pc.groups));
-    if (clusterDebugMode(pc.params.z, 3.0) && px.item >= uint(pc.params.w)) info.w = float(kClusterDebugSoftware);
+    if (clusterDebugMode(pc.params.z, 3.0) && !px.voxel && px.item >= uint(pc.params.w)) info.w = float(kClusterDebugSoftware);
     if (clusterDebugMode(pc.params.z, kClusterDebugTriangles)) info.w = float(clusterTriangleDebug(px.entry.y, px.tri));
+    if (px.voxel && pc.params.z > 0.5) info.w = float(kClusterDebugVoxel); // woksele (1.10): pomaranczowe
     if (clusterDebugMode(pc.params.z, kClusterDebugOverdraw)) {
         uint pixels = uint(pc.params.y) * uint(frame.viewport.y);
         info.w = float(clusterOverdrawDebug(ClusterOverdraw(clusterAddressOffset(pc.vis, pixels * 8u)).count[p.y * uint(pc.params.y) + p.x]));
