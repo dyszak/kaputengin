@@ -3,6 +3,9 @@
 // ClusterInstance::params). mode: 1 = kolor klastra,
 // 2 = kolor poziomu hierarchii. Wymaga frame/terrain/tree.glsl.
 
+// Cien drzewa: probka przesunieta ku sloncu o blad uproszczenia drzew w mapie cieni (frame.foliageParams.x).
+float treeShadow(vec3 pos, vec3 n) { return kaputSunShadowOffset(pos, n, frame.foliageParams.x) * cloudShadow(pos); }
+
 float clusterSurface(vec4 extra) { return extra.w < 0.0 ? -1.0 : floor(extra.w + 0.001); }
 
 // Kolor wyjsciowy (kaputOutput); pos = przestrzen renderowania, n = normalna zwrocona do kamery.
@@ -19,11 +22,12 @@ vec4 clusterShade(vec3 pos, vec3 n, vec2 uv, vec4 extra, vec4 info, float mode) 
         lit = toLinear(shade(info.xyz, n, pos, 0.8, 0.0)); // jak domyslny wyglad Partu (mesh.frag)
     } else if (surface < 0.5) {
         float ao = clamp(fract(extra.w) / 0.9, 0.0, 1.0);
-        lit = toLinear(shade(treeAlbedo(info.x, surface, uv, info.y, leaf), n, pos, 0.85, 0.0)) * ao;
+        lit = toLinear(shadeShadowed(treeAlbedo(info.x, surface, uv, info.y, leaf), n, pos, 0.85, 0.0,
+                                     dot(n, frame.sunDir.xyz) > 0.0 ? treeShadow(pos, n) : 0.0)) * ao;
     } else {
         float ao = clamp(fract(extra.w) / 0.9, 0.0, 1.0);
         vec3 c = treeAlbedo(info.x, surface, uv, info.y, leaf);
-        lit = treeShadeLeaves(c, n, pos, ao, treeNeedles(surface) ? 0.7 : 0.8, shadowFactor(pos, n));
+        lit = treeShadeLeaves(c, n, pos, ao, treeNeedles(surface) ? 0.7 : 0.8, treeShadow(pos, n));
     }
     return kaputOutput(applyFog(toGamma(lit), pos), 1.0);
 }

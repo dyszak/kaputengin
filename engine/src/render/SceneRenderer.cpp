@@ -190,6 +190,10 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_lastTime = now;
     uniforms.origin = glm::vec4(glm::vec3(m_origin.origin()), 0.0f);
     uniforms.windParams = glm::vec4(terrain.enabled ? std::clamp(terrain.wind, 0.0f, 1.0f) : 0.0f, 0.0f, 0.0f, 0.0f);
+    // Drzewa w mapie cieni sa uproszczone do clusterShadowError * foliageShadowError tekseli (liscie powiekszone) -
+    // probka cienia ich powierzchni przesunieta ku sloncu o tyle, inaczej drzewo zacienia samo siebie.
+    uniforms.foliageParams = glm::vec4(m_renderer.graphics().clusterShadowError * m_renderer.graphics().foliageShadowError,
+                                       0.0f, 0.0f, 0.0f);
 
     // Cienie: slonce nad horyzontem i wlaczone w Lighting; zasieg skalowany ustawieniem jakosci.
     const float shadowDistance = lighting.shadowDistance * m_renderer.graphics().shadowDistanceScale;

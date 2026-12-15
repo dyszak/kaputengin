@@ -164,6 +164,16 @@ void trees() {
                 std::printf("%s %d: %zu tri, %zu vert, h %.1f, w %.1f\n", treeTypeName(t), variant, triangles,
                             m.vertices.size(), m.boundsMax.y, m.boundsMax.x - m.boundsMin.x);
             CHECK(inRange && finite && !cards && m.indices.size() % 3 == 0);
+            // Kolejnosc wierzcholkow zgodna z normalnymi (shadery klastrow odwracaja normalna tylu trojkata).
+            std::size_t reversed = 0;
+            for (std::size_t i = 0; inRange && i + 2 < m.indices.size(); i += 3) {
+                const TreeVertex& a = m.vertices[m.indices[i]];
+                const TreeVertex& b = m.vertices[m.indices[i + 1]];
+                const TreeVertex& c = m.vertices[m.indices[i + 2]];
+                const glm::vec3 g = glm::cross(b.position - a.position, c.position - a.position);
+                if (glm::dot(g, a.normal + b.normal + c.normal) < 0.0f) ++reversed;
+            }
+            CHECK(reversed == 0);
             CHECK(foliage == (t != TreeType::Dead));
             CHECK(triangles > 500 && triangles < 80000);
             CHECK(m.boundsMin.y > -0.5f && m.boundsMax.y > 1.0f && m.boundsMax.y < 30.0f);

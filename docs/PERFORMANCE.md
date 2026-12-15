@@ -362,3 +362,13 @@ klatce (płynny ruch go nie daje).
 
 Koszt bez zmian (Epicka z bliska 70 FPS, Wysoka 136 FPS; gęstość 2 w lesie: 39 FPS, cienie 10,9 ms).
 
+## 1.9c – oświetlenie drzew
+
+Pnie i korony były stale ciemne: siatki drzew miały odwróconą kolejność wierzchołków, a shadery klastrów odwracają
+normalną trójkąta widzianego od tyłu – każda widoczna powierzchnia drzewa dostawała normalną od kamery (podgląd
+widoczności słońca: przy słońcu za kamerą wszystkie pnie „odwrócone od słońca”). Poprawka: kolejność zgodna
+z normalnymi (test), liście bez odwracania (normalna korony), cień drzew próbkowany bliżej słońca o błąd ich
+uproszczenia w mapie cieni. Średnia jasność koron (skraj lasu, słońce z boku): 50,9 → 50,3–53,7 przy jaśniejszych
+pniach i wierzchołkach koron (dolna, odwrócona od słońca część korony słusznie ciemniejsza); bez cieni drzew: 72.
+Koszt bez zmian (Epicka z bliska 71 FPS, Wysoka 141 FPS).
+

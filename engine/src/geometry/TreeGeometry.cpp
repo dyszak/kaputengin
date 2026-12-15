@@ -549,6 +549,17 @@ private:
             }
             v.wind.w = static_cast<float>(surface) + std::clamp(ao, 0.0f, 1.0f) * 0.9f;
         }
+        // Kolejnosc wierzcholkow zgodna z normalnymi (jak Party, Primitives fixWinding): shadery klastrow odwracaja
+        // normalna trojkata widzianego od tylu (gl_FrontFacing, cluster_pixel.glsl) - odwrotna kolejnosc dawala
+        // normalne odwrocone od kamery (pnie i korony stale w cieniu).
+        for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+            const TreeVertex& a = mesh.vertices[mesh.indices[i]];
+            const TreeVertex& b = mesh.vertices[mesh.indices[i + 1]];
+            const TreeVertex& c = mesh.vertices[mesh.indices[i + 2]];
+            const glm::vec3 geometric = glm::cross(b.position - a.position, c.position - a.position);
+            if (glm::dot(geometric, a.normal + b.normal + c.normal) < 0.0f)
+                std::swap(mesh.indices[i + 1], mesh.indices[i + 2]);
+        }
     }
 };
 

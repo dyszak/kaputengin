@@ -184,7 +184,12 @@ Renderer::endFrame                    submit + present
 - **Drzewa geometryczne** (1.9a, `geometry/TreeGeometry`): gatunek (`TreeType`) × odmiana → `TreeMesh` z korą
   (rurki), liśćmi (`TreeSurface::LeafGeometry`) i igłami (`NeedleGeometry`) z trójkątów – bez alpha testu
   (karty 1–2 usunięte w 1.9c), kolory gatunków w `treeAlbedoGeometric`
-  (numer gatunku w shaderze = `kTreeTypeShaderBase` + `TreeType`). Liście w hierarchii klastrów:
+  (numer gatunku w shaderze = `kTreeTypeShaderBase` + `TreeType`). Kolejność wierzchołków zgodna z normalnymi (jak
+  Party; test `trees`): shadery klastrów odwracają normalną tyłu trójkąta (`gl_FrontFacing`, `cluster_pixel.glsl`) –
+  poza liśćmi (`extra.w` ≥ 1), których normalna jest wygładzona na zewnątrz korony (bryła). Cień powierzchni drzew
+  (`treeShadow` w `cluster_shade.glsl`) próbkowany o `FrameUniforms::foliageParams.x` =
+  `clusterShadowError × foliageShadowError` tekseli bliżej słońca (`kaputSunShadowOffset`) – drzewo w mapie cieni
+  jest zgrubniejsze niż w kadrze i bez tego zacieniałoby samo siebie. Liście w hierarchii klastrów:
   `ClusterBuildOptions::foliage` (flaga wierzchołka) – spójne składowe = elementy; każdy element ma rangę z haszu
   (P(ranga ≥ k) = 2⁻ᵏ) i kopie powiększone √2ᵏ dopisane do wierzchołków; przy upraszczaniu grupy poziom k → k+1
   zostają elementy z rangą > k (kopie poziomu k+1), błąd = rozmiar powiększonego elementu × `foliageErrorScale`

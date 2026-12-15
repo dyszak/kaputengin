@@ -146,7 +146,7 @@ zgodności), `applyFog(color, renderPos)`, struktura `frame` (`frame.cameraPos`,
 `frame.time`, `frame.origin`, `frame.shadowMatrices`, `frame.cascadeSplits`, `frame.cascadeTexel`,
 `frame.shadowParams`, `frame.viewport`, `frame.clusterGrid`, `frame.clusterDepth`, `frame.cameraForward`,
 `frame.invViewProj`, `frame.sceneParams`, `frame.cloudParams`, `frame.cloudOrigin`, `frame.prevViewProj`,
-`frame.taaParams`, `frame.envParams`, `frame.windParams` – x = siła wiatru 0..1 ze sceny, np. kołysanie własnych roślin), `kaputPointLights`, `kaputBrdf`, `kaputOutput`, `normalMap`, `bumpNormal`,
+`frame.taaParams`, `frame.envParams`, `frame.windParams` – x = siła wiatru 0..1 ze sceny, np. kołysanie własnych roślin, `frame.foliageParams` – x = przesunięcie próbki cienia drzew ku słońcu w tekselach), `kaputPointLights`, `kaputBrdf`, `kaputOutput`, `normalMap`, `bumpNormal`,
 `perturbNormal`, `sceneColor`, `sceneDepth`, `scenePosition`, `screenUv`, `sceneAvailable`,
 `kaputScreenReflection`, `kaputClouds` (chmury w kierunku – np. do odbić), `cloudShadow` (wliczony w `shadowFactor`),
 `environment(dir, roughness)` i `environmentDiffuse(normal)` (oświetlenie z otoczenia – niebo z chmurami, już wliczone
@@ -185,7 +185,7 @@ zob. [SCENE_FORMAT.md](SCENE_FORMAT.md)). Ścieżki tekstur zapisują się tak, 
 
 | Zasób | Gdzie | Zawartość |
 |---|---|---|
-| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward`, `invViewProj`, `sceneParams`, `cloudParams`, `cloudOrigin`, `prevViewProj`, `taaParams`, `envParams`, `windParams` |
+| set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward`, `invViewProj`, `sceneParams`, `cloudParams`, `cloudOrigin`, `prevViewProj`, `taaParams`, `envParams`, `windParams`, `foliageParams` |
 | set 0, binding 1 | `kaputShadowMap` | mapa cieni słońca (`sampler2DArrayShadow`, warstwa = kaskada) – używaj przez `shadowFactor` |
 | set 0, binding 2–4 | SSBO świateł | lampy (`KaputLight`), klastry (offset, liczba), lista indeksów – używaj przez `kaputPointLights` |
 | set 0, binding 5–6 | `kaputSceneColor`, `kaputSceneDepth` | kopia sceny przed przezroczystymi: kolor HDR z mipmapami i głębia reverse-Z – używaj przez `sceneColor` / `sceneDepth` |

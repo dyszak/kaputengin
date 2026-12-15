@@ -57,12 +57,14 @@ bool clusterResolvePixel(out ClusterPixel px) {
     px.pos = p0 + e1 * b.y + e2 * b.z;
     px.localNormal = normalize(v0.b.xyz * b.x + v1.b.xyz * b.y + v2.b.xyz * b.z);
     px.normal = normalize(clusterNormalToWorld(px.inst, px.localNormal));
-    if (dot(cross(e1, e2), tv) < 0.0) { // tyl (karty lisci dwustronne) - jak gl_FrontFacing
+    px.extra = v0.c * b.x + v1.c * b.y + v2.c * b.z;
+    // Tyl trojkata (jak gl_FrontFacing; kolejnosc wierzcholkow zgodna z normalnymi): normalna ku kamerze. Bez lisci
+    // drzew (extra.w >= 1): ich normalna jest wygladzona na zewnatrz korony (bryla) i zostaje.
+    if (px.extra.w < 1.0 && dot(cross(e1, e2), tv) < 0.0) {
         px.normal = -px.normal;
         px.localNormal = -px.localNormal;
     }
     px.uv = vec2(v0.a.w, v0.b.w) * b.x + vec2(v1.a.w, v1.b.w) * b.y + vec2(v2.a.w, v2.b.w) * b.z;
-    px.extra = v0.c * b.x + v1.c * b.y + v2.c * b.z;
     px.local = v0.a.xyz * b.x + v1.a.xyz * b.y + v2.a.xyz * b.z;
     return true;
 }

@@ -28,6 +28,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 taaParams;         // xy = przesuniecie subpikselowe TAA tej klatki (NDC), z = TAA wlaczone, w = numer klatki % 1024
     vec4 envParams;         // x = oswietlenie z otoczenia (IBL) dostepne, y = liczba mipow odbic
     vec4 windParams;        // x = sila wiatru 0..1 (ustawienie sceny; drzewa, trawa)
+    vec4 foliageParams;     // x = przesuniecie probki cienia drzew ku sloncu (teksele) - kaputSunShadowOffset
 } frame;
 
 // Mapa cieni slonca (warstwa = kaskada). Uzywaj przez shadowFactor().
@@ -323,7 +324,10 @@ float cloudShadow(vec3 renderPos) {
 }
 
 // Cien z mapy cieni slonca (bez chmur). Uzywaj shadowFactor.
-float kaputSunShadow(vec3 renderPos, vec3 normal) {
+// towardSunTexels: dodatkowe przesuniecie probki ku sloncu (w tekselach kaskady) - dla obiektow, ktore w mapie
+// cieni sa zgrubniejsze niz na ekranie (drzewa z hierarchii klastrow: frame.foliageParams.x), inaczej rzucaja cien
+// same na siebie.
+float kaputSunShadowOffset(vec3 renderPos, vec3 normal, float towardSunTexels) {
     if (frame.shadowParams.x < 0.5) return 1.0;
     float d = length(renderPos - frame.cameraPos.xyz);
     if (d >= frame.shadowParams.z) return 1.0;
@@ -334,7 +338,8 @@ float kaputSunShadow(vec3 renderPos, vec3 normal) {
     vec3 n = normalize(normal);
     float ndl = clamp(dot(n, normalize(frame.sunDir.xyz)), 0.0, 1.0);
     // Przesuniecie wzdluz normalnej (o teksele) usuwa "tradzik cieni" bez odklejania cienia od obiektu.
-    vec3 p = renderPos + n * frame.cascadeTexel[c] * (1.0 + 2.0 * (1.0 - ndl));
+    vec3 p = renderPos + n * frame.cascadeTexel[c] * (1.0 + 2.0 * (1.0 - ndl)) +
+             normalize(frame.sunDir.xyz) * (frame.cascadeTexel[c] * towardSunTexels);
     vec4 s = frame.shadowMatrices[c] * vec4(p, 1.0);
     vec2 uv = s.xy * 0.5 + 0.5;
     float ts = frame.shadowParams.y;
@@ -346,6 +351,8 @@ float kaputSunShadow(vec3 renderPos, vec3 normal) {
     float fade = smoothstep(0.8, 1.0, d / frame.shadowParams.z);
     return mix(1.0, mix(lit, 1.0, fade), frame.shadowParams.w);
 }
+
+float kaputSunShadow(vec3 renderPos, vec3 normal) { return kaputSunShadowOffset(renderPos, normal, 0.0); }
 
 // 1 = w pelnym sloncu, 0 = w cieniu (mapa cieni + cienie chmur). renderPos = pozycja renderowania, normal = normalna.
 float shadowFactor(vec3 renderPos, vec3 normal) { return kaputSunShadow(renderPos, normal) * cloudShadow(renderPos); }

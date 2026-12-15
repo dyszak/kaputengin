@@ -79,10 +79,12 @@ struct FrameUniforms {
     glm::vec4 taaParams{0.0f};     // xy = jitter tej klatki (NDC), z = TAA wlaczone (0/1), w = numer klatki % 1024
     glm::vec4 envParams{0.0f};     // x = oswietlenie z otoczenia (IBL) gotowe, y = mipy odbic (uzupelnia Renderer)
     glm::vec4 windParams{0.0f};    // x = sila wiatru 0..1 (scena: terrain.wind; drzewa w klastrach, 1.9c)
+    glm::vec4 foliageParams{0.0f}; // x = przesuniecie probki cienia drzew ku sloncu (teksele; blad uproszczenia
+                                   // drzew w mapie cieni: clusterShadowError * foliageShadowError)
     // Kolejne pola dopisuj NA KONCU (i w shaders/common/frame.glsl) - to stabilne API dla
     // wlasnych shaderow uzytkownika (docs/SHADERS.md).
 };
-static_assert(sizeof(FrameUniforms) == 736, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
+static_assert(sizeof(FrameUniforms) == 752, "FrameUniforms musi odpowiadac blokowi FrameData w frame.glsl (std140)");
 
 // Swiatlo punktowe / reflektor na GPU (std430, frame.glsl: KaputLight). Kolor liniowy, juz razy jasnosc.
 struct GpuLight {

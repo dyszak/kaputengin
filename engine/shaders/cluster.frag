@@ -22,6 +22,6 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     vec3 n = normalize(vNormal);
-    if (!gl_FrontFacing) n = -n;
+    if (!gl_FrontFacing && vExtra.w < 1.0) n = -n; // liscie drzew: normalna korony (jak cluster_pixel.glsl)
     outColor = clusterShade(vPos, n, vUv, vExtra, vInfo, pc.params.z);
 }
