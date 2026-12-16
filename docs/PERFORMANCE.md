@@ -19,6 +19,7 @@ Każdy krok grafiki z `ROADMAP.md` (pkt 1) dopisuje tu pomiar na tych samych uj�
   - las z bliska: `-3560 30 -3250 90 -2` (kamera przy ziemi, las zasłania resztę),
   - z góry: `-3560 140 -3960 90 -12` (las po horyzont),
   - horyzont: `-3560 400 -3960 90 -3` (wysoko, wzrok na horyzont).
+  - nad lasem: `-3470 70 -3250 90 -3` (tuż nad koronami, las od bliska po horyzont).
 
 Przykład:
 
@@ -397,3 +398,21 @@ Te same ujęcia, 6 s pomiaru, 1600×900. Wiersz benchu ma na końcu trzy nowe ko
   (Hi-Z wpisów, przejście per węzeł).
 - Presety: Średnia (`voxelPixels` 1,5 px; z góry 366 → 388 FPS, 2,7 tys. drzew wokselami), Wysoka i Epicka (1 px).
   Niska bez – las kończy się (500 m) zanim drzewa przejdą na woksele (7 instancji, +0,05 ms).
+
+## 1.10b – pomiary wokseli
+
+Licznik promieni (Wysoka, horyzont, ~5 mln wątków na klatkę przy wpisach 64 px): 27% wątków poza pudełkiem
+drzewa (prostokąt obejmuje rzut pudełka), 62% pozostałych kończy test głębi (bliższa geometria już w buforze
+widoczności – woksele zasłaniają się nawzajem bez sortowania), marszów 1,33 mln: 0,43 mln trafień, 0,9 mln przelotów
+przez prześwity korony. Koszt to przede wszystkim marsz i opóźnienia pamięci, nie liczba wątków.
+
+| Zmiana / próba | Wynik |
+|---|---|
+| Wpisy 32 px zamiast 64 (osnowa na wpis) | wątki −8…−12% (Epic horyzont 7,19 → 6,34 mln), czas wokseli bez zmian – zostaje |
+| Bliskie wpisy przed dalekimi (dwa dispatche) | 0,86 vs 0,87 ms – bez zmian (test głębi już odcina 62%), wycofane |
+| Woksele od poziomu 1 (drzewa ≤ ~32 px) | High nad lasem 8,97 → 8,55 ms, Epic 17,69 → 16,57 ms; Epic w lesie 14,3 → 15,8 ms – zostaje poziom 2 |
+| Cienie dalekich drzew (Epic horyzont, `--trees` 2500 / 600 / 0) | cienie 1,73 / 1,68 / 0,48 ms – dalekie drzewa +0,05 ms, woksele w cieniach zbędne |
+| Kolor (średnie RGB lasu, trójkąty → woksele) | horyzont 44,6/70,4/47,7 → 44,8/67,8/47,7; z góry 50,9/78,7/49,7 → 51,1/77,4/49,7 |
+
+Ujęcie „nad lasem”: `--camera -3470 70 -3250 90 -3`. Daleki las (drzewa za 600 m) na Epickiej w horyzoncie
+kosztuje razem 1,9 ms, z tego woksele 1,04 ms (49 tys. drzew) – to zastąpi proxy bez instancji (1.11).

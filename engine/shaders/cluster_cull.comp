@@ -208,8 +208,9 @@ bool emitVoxels(uint i, ClusterInstance inst, ClusterAsset asset, vec3 c, float 
     }
     uint end = slot + entries;
     atomicMax(st.voxelPool.z, end);
-    atomicMax(st.voxelDispatch.x, min(end, 65535u));
-    atomicMax(st.voxelDispatch.y, (end + 65534u) / 65535u);
+    uint groups = (end + 1u) / 2u; // grupa = 2 wpisy
+    atomicMax(st.voxelDispatch.x, min(groups, 65535u));
+    atomicMax(st.voxelDispatch.y, (groups + 65534u) / 65535u);
     atomicAdd(st.voxelInfo.w, 1u);
     return true;
 }

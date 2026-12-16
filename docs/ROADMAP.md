@@ -227,10 +227,16 @@
        siatkę cegiełek do bufora widoczności, odtworzenie piksela powtarza marsz; cienie nadal z trójkątów.
        `GraphicsSettings::farVoxels`/`voxelPixels` (Średnia–Epicka), `GpuPhase::ClusterVoxels`. Pełniejsze korony
        z daleka przy koszcie jak trójkąty (−0,4…+0,3 ms; Wysoka, horyzont: 23 tys. drzew wokselami).
-     - [ ] 1.10b **Woksele taniej i szerzej** – odrzucanie Hi-Z wpisów (prostokąt 64 px, nie sfera instancji), dane
-       poziomu w pamięci współdzielonej, przejście per węzeł hierarchii zamiast per instancja (bliżej, bez skoku),
-       woksele w cieniach dalekich kaskad; woksele dla modeli i Partów (zasoby bez danych drzew – kolor instancji),
-       szorstkość/kolor w wokselu.
+     - [x] 1.10b **Pomiary i dostrojenie wokseli** – licznik promieni (27% poza pudełkiem drzewa, 62% reszty kończy
+       test głębi, marsz tylko 1,3 mln z 5 mln, z czego 2/3 to prześwity korony); wpisy po 32 piksele (osnowa, dwa
+       na grupę: −10% wątków); podgląd klastrów w openworld także dla lasu świata. Sprawdzone i odrzucone (pomiary
+       w `docs/PERFORMANCE.md`): kolejność bliskie → dalekie (bez zmian), woksele od poziomu 1 (nad lasem −0,7…−1,1 ms,
+       w środku lasu +0,3…+1,5 ms – zostaje poziom 2), woksele w cieniach (dalekie drzewa to +0,05 ms cieni), kolor
+       (średnia lasu zgodna z trójkątami w 1–3 jednostkach).
+     - [ ] 1.10c **Przejście świadome zasłonięcia** – woksele bliżej (poziom 1) tylko dla drzew niezasłoniętych
+       (las widziany z góry), per węzeł hierarchii zamiast per instancja; przy imporcie modeli – woksele modeli
+       (zasoby bez danych drzew, kolor instancji); cienie z wokseli razem ze stronami VSM (1.12). Daleki las
+       (49 tys. drzew wokselami na Epickiej w horyzoncie, ~1 ms) przejmie proxy 1.11.
    - [ ] 1.11 **Proxy bez danych instancji** – najdalszy las (od ~1–2 km) to jedna reprezentacja na komórkę:
      woksele komórki (pokrycie i kolor lasu) liczone na GPU z rozmieszczenia (1.6), bez ani jednej instancji;
      koszt jak teren, niezależny od liczby drzew. Ciągłe przejście proxy ↔ drzewa przez błąd w pikselach.

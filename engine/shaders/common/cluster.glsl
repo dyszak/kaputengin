@@ -149,7 +149,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterStat
                                    // w klastry rastra programowego
     uvec4 generated;               // {grupy X, 1, 1, liczba}: instancje generowane na GPU (1.9b)
     uvec4 generatedInfo;           // x: indeks pierwszej, y: pojemnosc, z: przepelnienia (kClusterOverflow*)
-    uvec4 voxelDispatch;           // 1.10: {grupy X, grupy Y, 1, zarezerwowane wpisy} - wpis = 64 piksele instancji
+    uvec4 voxelDispatch;           // 1.10: {grupy X, grupy Y, 1, zarezerwowane wpisy} - grupa = 2 wpisy po 32 piksele
     uvec4 voxelInfo;               // x: pojemnosc listy wpisow, y: prog (rozmiar woksela, ulamek wysokosci ekranu,
                                    // bity float), z: 0 = wylaczone, inaczej 1 + najdrobniejszy poziom wokseli,
                                    // w: instancje rysowane wokselami
@@ -189,7 +189,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Vo
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer VoxelData { uint voxels[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer VoxelGrid { uint cells[]; };
 const uint kVoxelEmpty = 0xFFFFFFFFu;  // pusta komorka siatki cegielek
-const uint kVoxelEntryPixels = 64u;    // piksele prostokata instancji na wpis (grupa cluster_voxel.comp)
+const uint kVoxelEntryPixels = 32u;    // piksele prostokata instancji na wpis (osnowa; grupa cluster_voxel.comp = 2 wpisy):
+                                       // maly prostokat (drzewo ~20-40 px) nie zostawia polowy grupy bezczynnej
 VoxelGrid voxelGrid(uvec2 pool) { return VoxelGrid(clusterAddressOffsetEarly(pool, VoxelPool(pool).sections.x)); }
 VoxelBricks voxelBricks(uvec2 pool) { return VoxelBricks(clusterAddressOffsetEarly(pool, VoxelPool(pool).sections.y)); }
 VoxelData voxelData(uvec2 pool) { return VoxelData(clusterAddressOffsetEarly(pool, VoxelPool(pool).sections.z)); }

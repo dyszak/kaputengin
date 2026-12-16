@@ -276,8 +276,8 @@ Renderer::endFrame                    submit + present
     `ClusterAsset::voxels` = pierwszy poziom | liczba << 24). Etap 0 `cluster_cull.comp` (`emitVoxels`): instancja
     w kadrze, bez materiału i ruchu, poziom ≥ `ClusterParams::voxelMinLevel` (2 – drzewo ≲ 16 wokseli na ekranie;
     bliżej trójkąty są tańsze) z wokselem ≤ `voxelPixels` px, nie zasłonięta wg Hi-Z poprzedniej klatki → najgrubszy
-    taki poziom, prostokąt ciasnego pudełka na ekranie (≤ 256 px) → wpisy po 64 piksele na liście wokseli (dwa
-    elementy `items`, `ClusterState::voxelDispatch/voxelInfo/voxelPool`, dispatch 2D); korzenie BVH idą wtedy
+    taki poziom, prostokąt ciasnego pudełka na ekranie (≤ 256 px) → wpisy po 32 piksele na liście wokseli (dwa
+    elementy `items`, `ClusterState::voxelDispatch/voxelInfo/voxelPool`, dispatch 2D, grupa = 2 wpisy = 2 osnowy); korzenie BVH idą wtedy
     tylko do cieni (bit `kClusterNoView` – etap 1 pomija kadr). `cluster_voxel.comp` (w `rasterize` po rastrze
     programowym, `GpuPhase::ClusterVoxels`): wątek = piksel, promień z jitterem jak raster, wczesne odrzucenie
     wg głębi w buforze, `voxelMarch` (`common/cluster.glsl`: DDA po cegiełkach z pomijaniem pustych, w cegiełce

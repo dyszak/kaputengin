@@ -107,6 +107,9 @@ public:
         block.transform().scale = {6.0, 6.0, 6.0};
         block.get<scene::PartComponent>().color = {0.2f, 0.45f, 0.9f};
         m_block = block.handle();
+        // Podglad klastrow i prog rastra programowego - dla calej wirtualnej geometrii (las swiata, Party, las testowy).
+        m_sceneRenderer->clusters().setDebugView(m_clusterDebug);
+        if (m_clusterSoftwarePixels >= 0.0f) m_sceneRenderer->clusters().setSoftwareRasterPixels(m_clusterSoftwarePixels);
         if (m_clusterTreeCount > 0) createClusterTrees();
         // Test wielu Partow (--parts): "miasteczko" z prymitywow wokol startu, stawiane, gdy teren sie wczyta.
         std::mt19937 rng(77);
@@ -281,9 +284,6 @@ private:
 
     // Las testowy klastrow (ClusterTestForest) wokol punktu startu.
     void createClusterTrees() {
-        ClusterRenderer& clusters = m_sceneRenderer->clusters();
-        clusters.setDebugView(m_clusterDebug);
-        if (m_clusterSoftwarePixels >= 0.0f) clusters.setSoftwareRasterPixels(m_clusterSoftwarePixels);
         m_clusterForest.plant(*m_sceneRenderer, m_start, m_clusterTreeCount, m_clusterRadius);
     }
 

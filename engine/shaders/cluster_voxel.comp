@@ -7,8 +7,8 @@
 #include "common/frame.glsl"
 #include "common/cluster.glsl"
 
-// Woksele dla daleka (ROADMAP 1.10): grupa = wpis listy wokseli (64 piksele prostokata dalekiej instancji, etap 0
-// cluster_cull.comp), watek = piksel. Promien kamery przez srodek piksela (ta sama macierz z jitterem co
+// Woksele dla daleka (ROADMAP 1.10): grupa = 2 wpisy listy wokseli (wpis = 32 piksele prostokata dalekiej instancji,
+// etap 0 cluster_cull.comp - osnowa na wpis), watek = piksel. Promien kamery przez srodek piksela (ta sama macierz z jitterem co
 // rasteryzacja) maszeruje przez rzadka siatke cegielek poziomu (voxelMarch: puste cegielki pomijane, pierwsze
 // trafienie konczy). Piksel z blizsza geometria juz w buforze - bez marszu. Zapis jak raster programowy:
 // atomicMax(glebia << 32 | clusterVisVoxelId(wpis)); woksel trafienia odtwarza cluster_pixel.glsl (ten sam marsz).
@@ -27,12 +27,12 @@ layout(buffer_reference, std430, buffer_reference_align = 8) buffer ClusterVisWr
 
 void main() {
     ClusterState st = ClusterState(pc.state);
-    uint entry = gl_WorkGroupID.x + gl_WorkGroupID.y * 65535u;
+    uint entry = (gl_WorkGroupID.x + gl_WorkGroupID.y * 65535u) * 2u + (gl_LocalInvocationIndex >> 5);
     if (entry >= st.voxelPool.z) return;
     uvec2 head = st.items[st.voxelPool.w + entry * 2u];
     uvec2 rect = st.items[st.voxelPool.w + entry * 2u + 1u];
     uint w = ((rect.y >> 16) & 255u) + 1u, h = (rect.y >> 24) + 1u;
-    uint index = (rect.y & 0xFFFFu) + gl_LocalInvocationIndex;
+    uint index = (rect.y & 0xFFFFu) + (gl_LocalInvocationIndex & 31u);
     if (index >= w * h) return;
     uvec2 pixel = uvec2(rect.x & 0xFFFFu, rect.x >> 16) + uvec2(index % w, index / w);
 

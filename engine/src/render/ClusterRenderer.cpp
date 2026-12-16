@@ -556,7 +556,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_lastStats.softwareClusters = h.counters2.w;
         m_lastStats.generatedInstances = std::min(h.generated.w, h.generatedInfo.y);
         m_lastStats.voxelInstances = h.voxelInfo.w;
-        m_lastStats.voxelPixels = std::size_t(h.voxelPool.z) * 64; // wpisy po 64 piksele
+        m_lastStats.voxelPixels = std::size_t(h.voxelPool.z) * 32; // wpisy po 32 piksele (common/cluster.glsl)
         m_lastStats.overflow = h.generatedInfo.z | (h.generated.w > h.generatedInfo.y ? 16u : 0u);
         m_readbackValid[fi] = false;
     }

@@ -72,7 +72,7 @@ struct ClusterRenderStats {
     bool visibilityBuffer = false;    // bufor widocznosci aktywny w tej klatce
     std::size_t generatedInstances = 0; // instancje z generatora GPU (las, 1.9b)
     std::size_t voxelInstances = 0;   // 1.10: instancje rysowane wokselami (kadr)
-    std::size_t voxelPixels = 0;      // piksele ich prostokatow (promienie, wpisy po 64)
+    std::size_t voxelPixels = 0;      // piksele ich prostokatow (promienie, wpisy po 32)
     // Przepelnione listy (bity): 1 kolejka wezlow, 2 klastry kadru, 4 klastry cieni, 8 zasloniete, 16 instancje
     // generatora, 32 wpisy wokseli (instancja zostaje przy trojkatach). Co wypada, zalezy od kolejnosci watkow -
     // przepelnienie = miganie.
@@ -169,7 +169,7 @@ public:
     static constexpr std::uint32_t kDrawCapacity = 1u << 19;   // polowa raster sprzetowy, polowa programowy
     static constexpr std::uint32_t kShadowCapacity = 1u << 18; // na kaskade (polowa strona slonca, polowa reszta)
     static constexpr std::uint32_t kOccludedCapacity = 1u << 18;
-    static constexpr std::uint32_t kVoxelCapacity = 1u << 18; // wpisy wokseli (64 piksele dalekiej instancji kazdy)
+    static constexpr std::uint32_t kVoxelCapacity = 1u << 19; // wpisy wokseli (32 piksele dalekiej instancji kazdy)
     static constexpr std::uint32_t kStages = 24; // common/cluster.glsl: kClusterStages
 
 private:
