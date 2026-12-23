@@ -500,6 +500,10 @@ vec3 kaputUnproject(vec2 uv, float depth) {
     return p.xyz / p.w;
 }
 float kaputSceneRawDepth(vec2 uv) { return textureLod(kaputSceneDepth, uv, 0.0).r; }
+// Promien kamery przez punkt ekranu (kierunek nienormowany, cameraPos + ray * t): z dalekiego punktu (~3 km), nie
+// z bliskiej plaszczyzny - ta jest 0,1 m od kamery i daleko od poczatku ukladu (do 2 km, FloatingOrigin) dokladnosc
+// float przesuwala promien o kilka pikseli.
+vec3 kaputViewRay(vec2 uv) { return kaputUnproject(uv, 3e-5) - frame.cameraPos.xyz; }
 vec3 scenePosition(vec2 uv) { return kaputUnproject(uv, kaputSceneRawDepth(uv)); }
 // Odleglosc (m) od kamery do nieprzezroczystej powierzchni w uv; niebo = 1e7.
 float sceneDepth(vec2 uv) {

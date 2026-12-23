@@ -156,6 +156,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterStat
                                    // w: instancje rysowane wokselami
     uvec4 voxelPool;               // xy: adres puli wokseli (VoxelPool), z: liczba wpisow (koniec udanych), w: pierwszy
                                    // element items listy wpisow (wpis = 2 elementy)
+    uvec4 proxyInfo;               // 1.11: xy adres listy chunkow dalekiego lasu (ForestProxyChunks), z: wezly w kadrze,
+                                   // w: ich wpisy (promienie / 32)
     uvec2 items[];                 // [0,Q) [Q,2Q) kolejki; potem kadr (D), cienie (4 x S), przebieg 2 (D), zasloniete (O),
                                    // wpisy wokseli (2 x V)
 };
@@ -356,4 +358,166 @@ layout(buffer_reference, std430, buffer_reference_align = 4) buffer ClusterTileM
 ClusterTileMasks clusterTileMasks(uvec2 tiles, uvec2 size) {
     uvec2 count = (size + kClusterTileSize - 1u) / kClusterTileSize;
     return ClusterTileMasks(clusterAddressOffset(tiles, 16u + count.x * count.y * 4u));
+}
+
+// Daleki las bez instancji (1.11, world/ForestProxy.h, forest_proxy_bake.comp): kolumny korony chunka 256 m. Wezel =
+// 16 x 16 kolumn po 2 / 4 / 8 m (poziomy 0-2: wezly 0-63, 64-79, 80-83), strona = 256 kolumn. Wezly w kadrze ida na
+// liste wpisow wokseli (tree_cull.comp): items[2e].x = kForestProxyEntry | chunk << 7 | wezel - ten sam marsz do
+// bufora widocznosci (cluster_voxel.comp) i odtworzenie piksela (cluster_pixel.glsl).
+const uint kForestProxyNodes = 84u, kForestProxyEntry = 0x80000000u;
+struct ForestProxyNode {
+    float base;  // m od naroznika chunka; [base, base + range] - ciasny zakres kolumn
+    float range;
+    uint page;   // strona + 1, 0 = pusty
+    uint pad;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer ForestProxyData {
+    ForestProxyNode nodes[kForestProxyNodes];
+    uint columns[]; // world::encodeForestColumn
+};
+struct ForestProxyChunk {
+    vec4 offset; // xyz: naroznik chunka (przestrzen renderowania), w: najdrobniejszy poziom w buforze (3 = brak)
+    uvec2 data;  // ForestProxyData
+    ivec2 coord;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ForestProxyChunks { ForestProxyChunk chunks[]; };
+
+void forestProxyNodeCell(uint node, out uint level, out uvec2 cell) {
+    level = node < 64u ? 0u : node < 80u ? 1u : 2u;
+    uint i = node - (level == 0u ? 0u : level == 1u ? 64u : 80u), side = 3u - level;
+    cell = uvec2(i & ((1u << side) - 1u), i >> side);
+}
+
+struct ForestProxyHit {
+    float t;      // cam + dir * t
+    uint bits;    // kolumna
+    uint hash;    // skrot kolumny i warstwy (kolor)
+    float height; // m nad podstawa wezla
+    vec2 side;    // normalna sciany kolumny (xz), 0 = trafienie z gory / z dolu
+};
+// Poczatek korony (ulamek wysokosci drzewa; TreeGeometry.cpp: crownBase) - kolumna z pniem nizej to kora.
+const float kForestCrownBase[8] = float[8](0.29, 0.34, 0.37, 0.6, 0.13, 0.0, 0.0, 1.0);
+float forestCrownBottom(uint bits, float bottom, float top) {
+    return (bits >> 31) != 0u ? mix(bottom, top, kForestCrownBase[(bits >> 24) & 7u]) : bottom;
+}
+// Porowatosc korony z boku: warstwa kolumny (wysokosc = szerokosc kolumny, liczona od gory) jest pelna z
+// prawdopodobienstwem 1 - exp(-gestosc * szerokosc); warstwa na wierzchu zawsze (krycie z gory jest w obecnosci kolumn).
+const float kForestSideDensity = 0.8; // 1/m
+bool forestProxyBox(ForestProxyChunk ch, uint node, ForestProxyNode n, vec3 cam, vec3 dir, out vec3 o, out vec3 inv,
+                    out float t0, out float t1, out vec2 side) {
+    uint level;
+    uvec2 cell;
+    forestProxyNodeCell(node, level, cell);
+    float size = 32.0 * float(1u << level);
+    o = cam - ch.offset.xyz - vec3(float(cell.x) * size, n.base, float(cell.y) * size);
+    inv = 1.0 / mix(dir, vec3(1e-20), equal(dir, vec3(0.0)));
+    vec3 ta = -o * inv, tb = (vec3(size, n.range, size) - o) * inv;
+    vec3 tmin = min(ta, tb), tmax = max(ta, tb);
+    t0 = max(max(tmin.x, tmin.z), max(tmin.y, 0.0));
+    t1 = min(min(tmax.x, tmax.z), tmax.y);
+    side = t0 <= max(tmin.y, 0.0) ? vec2(0.0) : tmin.x > tmin.z ? vec2(-sign(dir.x), 0.0) : vec2(0.0, -sign(dir.z));
+    return t1 > t0;
+}
+bool forestProxyMarch(ForestProxyChunk ch, uint node, vec3 cam, vec3 dir, out ForestProxyHit hit) {
+    hit = ForestProxyHit(0.0, 0u, 0u, 0.0, vec2(0.0));
+    ForestProxyData data = ForestProxyData(ch.data);
+    ForestProxyNode n = data.nodes[node];
+    if (n.page == 0u) return false;
+    vec3 o, inv;
+    float t, t1;
+    vec2 side;
+    if (!forestProxyBox(ch, node, n, cam, dir, o, inv, t, t1, side)) return false;
+    uint level;
+    uvec2 cell;
+    forestProxyNodeCell(node, level, cell);
+    float width = 2.0 * float(1u << level);
+    float fill = 1.0 - exp(-kForestSideDensity * width);
+    ivec2 col = clamp(ivec2(floor((o.xz + dir.xz * t) / width)), ivec2(0), ivec2(15));
+    ivec2 stp = ivec2(sign(dir.xz));
+    vec2 tNext = ((vec2(col) + vec2(greaterThan(dir.xz, vec2(0.0)))) * width - o.xz) * inv.xz;
+    vec2 tDelta = abs(inv.xz) * width;
+    uvec2 world = uvec2(ch.coord * int(128u >> level)) + cell * 16u; // kolumna swiata (skrot)
+    uint first = (n.page - 1u) * 256u;
+    for (int it = 0; it < 32; ++it) {
+        float te = min(min(tNext.x, tNext.y), t1);
+        uint bits = data.columns[first + uint(col.x + 16 * col.y)];
+        uint thickness = (bits >> 8) & 63u;
+        if (thickness != 0u) {
+            float top = float(bits & 255u) / 255.0 * n.range;
+            float bottom = max(top - float(thickness) / 63.0 * n.range, 0.0);
+            float ya = o.y + dir.y * t, yb = o.y + dir.y * te;
+            if (min(ya, yb) <= top && max(ya, yb) >= bottom) {
+                float th = t;
+                vec2 face = side;
+                if (ya > top) { th = (top - o.y) * inv.y; face = vec2(0.0); }
+                else if (ya < bottom) { th = (bottom - o.y) * inv.y; face = vec2(0.0); }
+                float y = clamp(o.y + dir.y * th, bottom, top);
+                float trunkTop = (bits >> 31) != 0u ? forestCrownBottom(bits, bottom, top) : bottom;
+                uint key = (world.x + uint(col.x)) * 0x8DA6B343u ^ (world.y + uint(col.y)) * 0xD8163841u;
+                int s = ya > top ? 0 : int((top - y) / width);
+                for (int k = 0; k < 8; ++k) {
+                    uint h = clusterHash(key ^ uint(s) * 0x9E3779B9u);
+                    if (s <= 0 || y < trunkTop || float(h & 0xFFFFu) < fill * 65536.0) {
+                        hit = ForestProxyHit(th, bits, h, y, face);
+                        return true;
+                    }
+                    // Nastepna warstwa na drodze promienia w tej kolumnie.
+                    if (dir.y == 0.0) break;
+                    y = top - float(dir.y < 0.0 ? s + 1 : s) * width;
+                    s += dir.y < 0.0 ? 1 : -1;
+                    th = (y - o.y) * inv.y;
+                    if (th >= te || y < bottom) break;
+                    face = vec2(0.0);
+                }
+            }
+        }
+        if (te >= t1) break;
+        t = te;
+        if (tNext.x <= tNext.y) {
+            col.x += stp.x;
+            tNext.x += tDelta.x;
+            side = vec2(-float(stp.x), 0.0);
+        } else {
+            col.y += stp.y;
+            tNext.y += tDelta.y;
+            side = vec2(0.0, -float(stp.y));
+        }
+        if (any(lessThan(col, ivec2(0))) || any(greaterThan(col, ivec2(15)))) break;
+    }
+    return false;
+}
+
+// Powierzchnia trafienia: normalna i AO jak w wokselach drzew (elipsoida korony), extra.w = powierzchnia + AO * 0.9.
+struct ForestProxySurface {
+    vec3 normal;
+    float surface; // 0 kora, 3 liscie, 4 igly (TreeSurface)
+    float ao;
+    float species; // ClusterInstance::params.x
+    float tint;
+    vec2 uv;
+};
+const float kForestProxyAo = 0.85; // promien wchodzi w korone wokseli glebiej niz na powierzchnie kolumny
+ForestProxySurface forestProxySurface(ForestProxyHit hit, float range) {
+    float top = float(hit.bits & 255u) / 255.0 * range;
+    float bottom = max(top - float((hit.bits >> 8) & 63u) / 63.0 * range, 0.0);
+    float crown = forestCrownBottom(hit.bits, bottom, top);
+    uint type = (hit.bits >> 24) & 7u;
+    ForestProxySurface s;
+    s.species = 3.0 + float(type);
+    s.tint = float((hit.bits >> 27) & 15u) / 15.0;
+    s.uv = vec2((float(hit.hash >> 26) + 0.5) / 64.0, 0.5);
+    vec2 nxz = vec2(float((hit.bits >> 14) & 31u), float((hit.bits >> 19) & 31u)) / 15.0 - 1.0;
+    float rho2 = min(dot(nxz, nxz), 1.0);
+    if (type == 7u || ((hit.bits >> 31) != 0u && hit.height < crown)) { // martwe drzewo, pien
+        s.surface = 0.0;
+        s.ao = type == 7u ? 0.8 : 0.5;
+        s.normal = normalize(vec3(hit.side.x, dot(hit.side, hit.side) > 0.5 ? 0.0 : 1.0, hit.side.y));
+        return s;
+    }
+    float u = clamp(2.0 * (hit.height - crown) / max(top - crown, 0.1) - 1.0, -1.0, 1.0); // -1 dol korony, 1 gora
+    float ny = sqrt(1.0 - rho2);
+    s.normal = normalize(vec3(nxz.x, ny * u, nxz.y) + vec3(hit.side.x, 0.0, hit.side.y) * ny * sqrt(1.0 - u * u) + vec3(0.0, 1e-4, 0.0));
+    s.surface = type == 3u || type == 4u ? 4.0 : 3.0;
+    s.ao = kForestProxyAo * (0.3 + 0.7 * (rho2 + (1.0 - rho2) * u * u));
+    return s;
 }

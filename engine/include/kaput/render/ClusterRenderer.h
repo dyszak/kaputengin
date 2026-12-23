@@ -56,6 +56,7 @@ struct ClusterParams {
                                      // (blizej woksele zaslonietych drzew kosztuja wiecej niz trojkaty)
     std::uint32_t voxelNearLevel = 2;   // jw. dla drzew odslonietych wg Hi-Z poprzedniej klatki (1.10c); >= voxelMinLevel = bez
     std::uint32_t voxelNearVisible = 4; // odsloniete = co najmniej tyle z 8 oktantow pudelka wokseli
+    VkDeviceAddress forestProxies = 0;  // 1.11: lista chunkow dalekiego lasu (TreeRenderer::proxyChunks), 0 = bez
 };
 
 struct ClusterRenderStats {
@@ -75,6 +76,8 @@ struct ClusterRenderStats {
     std::size_t generatedInstances = 0; // instancje z generatora GPU (las, 1.9b)
     std::size_t voxelInstances = 0;   // 1.10: instancje rysowane wokselami (kadr)
     std::size_t voxelPixels = 0;      // piksele ich prostokatow (promienie, wpisy po 32)
+    std::size_t proxyNodes = 0;       // 1.11: wezly dalekiego lasu w kadrze (bez instancji)
+    std::size_t proxyPixels = 0;      // ich promienie
     // Przepelnione listy (bity): 1 kolejka wezlow, 2 klastry kadru, 4 klastry cieni, 8 zasloniete, 16 instancje
     // generatora, 32 wpisy wokseli (instancja zostaje przy trojkatach). Co wypada, zalezy od kolejnosci watkow -
     // przepelnienie = miganie.
@@ -116,6 +119,7 @@ public:
     struct GeneratedInstances {
         VkDeviceAddress instances = 0, extras = 0, header = 0;
         std::uint32_t base = 0, capacity = 0;
+        VkDeviceAddress state = 0; // 1.11: ClusterState - lista wpisow wokseli przyjmuje daleki las; 0 = nie rysuj go
     };
     using InstanceGenerator = std::function<void(VkCommandBuffer, const GeneratedInstances&)>;
     void setInstanceGenerator(std::uint32_t capacity, InstanceGenerator generator);
@@ -243,6 +247,7 @@ private:
     bool m_wantVisibility = false, m_visibility = false; // prepare: zadany; rasterize: aktywny w tej klatce
     bool m_software = false; // prepare: male klastry na liscie rastra programowego
     bool m_voxels = false;   // prepare: dalekie instancje wokselami (rasterize musi wykonac raymarching)
+    bool m_proxies = false;  // prepare: daleki las na tej samej liscie wpisow (1.11)
     float m_softwarePixels = 8.0f; // dobrany pomiarem (PERFORMANCE.md, 1.7d)
     int m_debugView = 0;
     ClusterRenderStats m_stats, m_lastStats;

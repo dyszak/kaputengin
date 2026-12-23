@@ -54,6 +54,10 @@ struct GraphicsSettings {
                                         // woksele blizej (taniej, mniej szczegolow)
     bool nearVoxels = true;             // 1.10c: woksele juz dla drzew do ~32 px (zamiast ~16), jesli nie sa w wiekszosci
                                         // zasloniete; przy voxelPixels > 1 (Srednia) drozsze niz trojkaty
+    bool forestProxy = true;            // 1.11: najdalszy las jako kolumny koron chunka (bez instancji drzew) do konca terenu;
+                                        // wymaga bufora widocznosci, bez niego las konczy sie na treeDistance
+    float forestProxyPixels = 1.0f;     // prog: kolumna 2 m na ekranie <= tyle px (obrazu 1080p; wieksza rozdzielczosc -
+                                        // ten sam kat); wiecej = proxy blizej (taniej)
 };
 
 inline const char* qualityName(GraphicsQuality q) {
@@ -75,6 +79,7 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s.foliageShadowError = 6.0f;
         s.farVoxels = false;
         s.voxelPixels = 1.5f;
+        s.forestProxyPixels = 1.5f;
         s.nearVoxels = false;
         break;
     case GraphicsQuality::Medium:
@@ -82,6 +87,7 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s.foliageShadowError = 4.0f;
         s.farVoxels = true;
         s.voxelPixels = 1.5f;
+        s.forestProxyPixels = 1.5f;
         s.nearVoxels = false;
         break;
     case GraphicsQuality::High:
@@ -121,6 +127,7 @@ inline GraphicsSettings sanitized(GraphicsSettings s) {
     s.clusterShadowError = std::clamp(s.clusterShadowError, 0.25f, 16.0f);
     s.foliageShadowError = std::clamp(s.foliageShadowError, 1.0f, 16.0f);
     s.voxelPixels = std::clamp(s.voxelPixels, 0.25f, 8.0f);
+    s.forestProxyPixels = std::clamp(s.forestProxyPixels, 0.25f, 8.0f);
     return s;
 }
 

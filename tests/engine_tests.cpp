@@ -2,6 +2,7 @@
 #include <kaput/core/Image.h>
 #include <kaput/core/JobSystem.h>
 #include <kaput/core/Log.h>
+#include <kaput/geometry/CanopyMap.h>
 #include <kaput/geometry/ClusterMesh.h>
 #include <kaput/geometry/Primitives.h>
 #include <kaput/geometry/TreeGenerator.h>
@@ -22,6 +23,7 @@
 #include <kaput/shader/SurfaceShader.h>
 #include <kaput/world/ChunkMesher.h>
 #include <kaput/world/FloatingOrigin.h>
+#include <kaput/world/ForestProxy.h>
 #include <kaput/world/TerrainGenerator.h>
 #include <kaput/world/Vegetation.h>
 #include <kaput/world/WorldStreamer.h>
@@ -263,6 +265,36 @@ void trees() {
             const auto cell = static_cast<std::size_t>(static_cast<int>(t.position.z / 32.0f) * 8 + static_cast<int>(t.position.x / 32.0f));
             CHECK(t.position.y >= heights[cell].x - 1e-3f && t.position.y <= heights[cell].y + 1e-3f);
         }
+    }
+    // Daleki las (1.11): maska komorek obejmuje kazda korone (takze z pasa sasiada), laka zostaje pusta; zasieg korony
+    // wystarcza najszerszym gatunkom.
+    {
+        float reach = 0.0f;
+        for (int kind = 0; kind < kTreeGeometryKinds; ++kind) {
+            if (treeTypeOf(kind) == TreeType::Bush || treeTypeOf(kind) == TreeType::Sapling) continue;
+            const TreeMesh m = generateTreeGeometry(treeTypeOf(kind), kind % kTreeTypeVariants);
+            for (const TreeVertex& v : m.vertices) reach = std::max(reach, std::hypot(v.position.x, v.position.z));
+        }
+        CHECK(reach * 1.25f <= world::kForestCrownReach);
+        // Poza chunkiem siatka lasu jest przedluzona (jak na GPU): liniowo z dwoch skrajnych punktow.
+        const world::ForestGrid edge = world::forestGrid(terrain, {3, -2}, 256.0);
+        const glm::vec4 inner = world::sampleForest(edge, 224.0f, 64.0f), rim = world::sampleForest(edge, 256.0f, 64.0f);
+        CHECK(glm::length(world::sampleForest(edge, 268.0f, 64.0f) - (rim + (rim - inner) * (12.0f / 32.0f))) < 0.01f);
+        std::size_t set = 0, checked = 0;
+        const std::uint32_t seed = world::forestSeed(terrain);
+        for (int i = 0; i < 25; ++i) {
+            const world::ChunkCoord coord{(i % 5 - 2) * 3, (i / 5 - 2) * 3};
+            const auto grid = world::forestGrid(terrain, coord, 256.0);
+            const std::uint64_t mask = world::forestProxyCells(seed, coord, grid, 256.0);
+            for (int b = 0; b < 64; ++b) set += (mask >> b) & 1u;
+            for (const auto& t : world::placeTrees(terrain, world::buildChunkMesh(terrain, coord, 3, 256.0, 64), 256.0)) {
+                if (!world::inForestProxy(t)) continue;
+                const int cell = static_cast<int>(t.position.z / 32.0f) * 8 + static_cast<int>(t.position.x / 32.0f);
+                CHECK(((mask >> cell) & 1u) != 0u);
+                ++checked;
+            }
+        }
+        CHECK(checked > 100 && set > 0 && set < 25 * 64);
     }
     {
         // Najgestszy las w okolicy: w pelnym lesie (las ~1) setki drzew na ha.
@@ -522,6 +554,99 @@ void picking() {
 }
 
 // Wirtualna geometria (1.7a): klastry, hierarchia uproszczen, ciecie bez dziur, cache binarny.
+bool near(float a, float b, float eps) { return std::abs(a - b) <= eps; }
+
+// Daleki las bez instancji (1.11): kazde miejsce ma dokladnie jedna postac, kolumny i mapy koron.
+void forestProxy() {
+    using namespace world;
+    // Regula: dla kazdej komorki 32 m rysuja ja albo drzewa, albo dokladnie jeden wezel; brak dziur i podwojnych.
+    const float margin = kForestCrownReach;
+    const glm::vec2 heights(-10.0f, 60.0f);
+    std::size_t trees = 0, proxies = 0, both = 0, levelsSeen[3] = {};
+    for (const float switchDistance : {200.0f, 620.0f, 1285.0f, 2600.0f})
+        for (const float treeDistance : {500.0f, 900.0f, 2500.0f})
+            for (const float shadow : {0.0f, 350.0f, 525.0f}) {
+                const ForestProxyRule rule{switchDistance, std::min(shadow, treeDistance), treeDistance};
+                for (int step = 0; step < 90; ++step) {
+                    const float along = static_cast<float>(step) * 61.0f;
+                    const glm::vec3 camera(-along, 20.0f + static_cast<float>(step % 5) * 90.0f, 128.0f - along * 0.4f);
+                    for (int finest = 0; finest <= kForestProxyNone; ++finest)
+                        for (int cz = 0; cz < 8; ++cz)
+                            for (int cx = 0; cx < 8; ++cx) {
+                                int drawn = 0;
+                                for (int l = finest; l < kForestProxyLevels; ++l)
+                                    if (forestProxyDrawn(rule, camera, l, cx >> l, cz >> l, finest, margin, heights)) {
+                                        ++drawn;
+                                        ++levelsSeen[l];
+                                    }
+                                CHECK(drawn <= 1);
+                                // Drzewa komorki: w zasiegu i nie zastapione.
+                                const glm::vec2 own = forestProxyDistances(camera, 0, cx, cz, margin, heights);
+                                const bool hidden = forestProxyHidesTrees(rule, camera, cx, cz, finest, margin, heights);
+                                const bool full = own.y <= treeDistance && !hidden; // cala komorka z drzewami
+                                if (finest == kForestProxyNone) {
+                                    CHECK(drawn == 0 && !hidden);
+                                    continue;
+                                }
+                                CHECK(drawn == 1 || full);  // bez dziur
+                                if (hidden) CHECK(drawn == 1); // drzewa znikaja tylko tam, gdzie jest proxy
+                                trees += full && drawn == 0;
+                                proxies += drawn == 1 && !full;
+                                both += drawn == 1 && full; // pas nakladki szerokosci komorki
+                            }
+                }
+            }
+    CHECK(trees > 1000 && proxies > 1000 && both > 0 && both < proxies / 5);
+    CHECK(levelsSeen[0] > 0 && levelsSeen[1] > 0 && levelsSeen[2] > 0);
+    // Prog: dwa razy wiekszy = dwa razy blizej; 4K jak 1080p (ten sam kat).
+    CHECK(near(forestProxySwitchDistance(1.428f, 900.0f, 1.0f), 1285.2f, 0.5f));
+    CHECK(near(forestProxySwitchDistance(1.428f, 900.0f, 2.0f) * 2.0f, forestProxySwitchDistance(1.428f, 900.0f, 1.0f), 0.01f));
+    CHECK(near(forestProxySwitchDistance(1.428f, 2160.0f, 1.0f), forestProxySwitchDistance(1.428f, 1080.0f, 1.0f), 0.01f));
+    // Strony: pelna maska = wszystkie wezly od poziomu finest, pojedyncza komorka = po jednym na poziom.
+    CHECK(forestProxyPages(~0ull, 0) == kForestProxyNodes && forestProxyPages(~0ull, 2) == 4);
+    CHECK(forestProxyPages(1ull << 37, 0) == 3 && forestProxyPages(0, 0) == 0);
+    CHECK(forestProxyOccupied(1ull << 37, 0, 5, 4) && forestProxyOccupied(1ull << 37, 1, 2, 2) &&
+          !forestProxyOccupied(1ull << 37, 1, 3, 2));
+
+    // Kolumna: gora nigdy ponizej, dol nigdy powyzej prawdziwego (z dokladnoscia kroku), takze na cala wysokosc wezla.
+    for (const float range : {9.0f, 31.0f, 140.0f})
+        for (int i = 0; i < 200; ++i) {
+            ForestColumn c;
+            c.top = range * (0.05f + 0.95f * static_cast<float>(i) / 199.0f);
+            c.bottom = i % 3 == 0 ? 0.0f : c.top * 0.8f;
+            c.normal = {std::cos(static_cast<float>(i)) * 0.9f, std::sin(static_cast<float>(i)) * 0.9f};
+            c.type = static_cast<std::uint32_t>(i % 8);
+            c.tint = static_cast<float>(i % 16) / 15.0f;
+            c.trunk = i % 2 == 0;
+            const std::uint32_t bits = encodeForestColumn(c, range);
+            const ForestColumn d = decodeForestColumn(bits, range);
+            CHECK(bits != 0 && d.top >= c.top - range * 1e-3f && d.top <= c.top + range / 250.0f);
+            CHECK(d.bottom <= c.bottom + range * 1e-3f && d.bottom >= c.bottom - range / 62.0f);
+            CHECK(glm::length(d.normal - c.normal) < 0.06f && d.type == c.type && near(d.tint, c.tint, 0.01f) && d.trunk == c.trunk);
+        }
+
+    // Mapa korony: deb z gory jest pelniejszy w srodku niz na skraju, dol pod gora, normalna na zewnatrz.
+    using namespace geometry;
+    const CanopyMap map = buildCanopyMap(buildVoxelMesh(buildTreeClusterMesh(TreeType::Oak, 0)), TreeType::Oak, 0);
+    CHECK(!map.empty() && map.halfWidth > 2.0f && map.height > 5.0f && map.trunkRadius > 0.05f && map.crownBase > 0.1f);
+    int inner = 0, outer = 0, innerAll = 0, outerAll = 0;
+    float outward = 0.0f;
+    for (int z = 0; z < CanopyMap::kDim; ++z)
+        for (int x = 0; x < CanopyMap::kDim; ++x) {
+            const glm::vec2 p = (glm::vec2(x, z) + 0.5f) / (CanopyMap::kDim * 0.5f) - 1.0f;
+            const glm::uvec2 t = map.texels[static_cast<std::size_t>(z * CanopyMap::kDim + x)];
+            const bool present = (t.x & 0xFFFFu) != 0;
+            const float r = glm::length(p);
+            (r < 0.5f ? innerAll : outerAll)++;
+            if (!present) continue;
+            (r < 0.5f ? inner : outer)++;
+            CHECK((t.x >> 16) <= (t.x & 0xFFFFu));
+            const glm::vec2 n = glm::vec2(static_cast<float>(t.y & 255u), static_cast<float>((t.y >> 8) & 255u)) / 127.0f - 1.0f;
+            outward += glm::dot(n, p);
+        }
+    CHECK(inner * 2 > innerAll && inner * outerAll > outer * innerAll && outward > 0.0f);
+}
+
 // Woksele dla daleka (1.10): kodowanie, szescian (sciany kryja, wnetrze puste), drzewo (poziomy, rozmiar, trafienia).
 void voxels() {
     using namespace geometry;
@@ -1786,6 +1911,12 @@ void surfaceEffects() {
     // Blizsze woksele (1.10c): tylko przy progu 1 px - przy wiekszym (Srednia) kosztuja wiecej niz trojkaty.
     for (GraphicsQuality q : {GraphicsQuality::Low, GraphicsQuality::Medium, GraphicsQuality::High, GraphicsQuality::Epic})
         CHECK(graphicsPreset(q).nearVoxels == (graphicsPreset(q).voxelPixels <= 1.0f));
+    // Daleki las bez instancji (1.11): prog w rozsadnych granicach.
+    CHECK(GraphicsSettings{}.forestProxy && graphicsPreset(GraphicsQuality::Epic).forestProxy);
+    CHECK(graphicsPreset(GraphicsQuality::Medium).forestProxyPixels > graphicsPreset(GraphicsQuality::Epic).forestProxyPixels);
+    GraphicsSettings tinyProxy;
+    tinyProxy.forestProxyPixels = 0.0f;
+    CHECK(sanitized(tinyProxy).forestProxyPixels == 0.25f);
     GraphicsSettings tinyVoxels;
     tinyVoxels.voxelPixels = 0.0f;
     CHECK(sanitized(tinyVoxels).voxelPixels == 0.25f);
@@ -1818,6 +1949,7 @@ int main() {
         {"streaming", streaming},
         {"sceneHierarchy", sceneHierarchy}, {"sceneChanges", sceneChanges}, {"sceneSerialization", sceneSerialization},
         {"picking", picking},               {"primitives", primitives},     {"clusterMesh", clusterMesh}, {"voxels", voxels},
+        {"forestProxy", forestProxy},
         {"surfaceEffects", surfaceEffects}, {"luaScripts", luaScripts},         {"physicsBodies", physicsBodies},
         {"physicsTerrainAndCharacter", physicsTerrainAndCharacter}, {"luaPhysics", luaPhysics},
         {"deleteDuringPlay", deleteDuringPlay},     {"sceneSettingsSerialization", sceneSettingsSerialization},

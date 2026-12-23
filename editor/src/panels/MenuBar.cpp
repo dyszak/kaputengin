@@ -312,6 +312,21 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Drzewa niezasłonięte przez inne przechodzą na woksele dwa razy bliżej. Szybciej, gdy las\n"
                                   "widać z góry; w środku lasu bez zmian. Wymaga odrzucania zasłoniętych.");
+            ImGui::MenuItem("Las po horyzont", nullptr, &custom.forestProxy, custom.visibilityBuffer);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Najdalszy las bez pojedynczych drzew: korony całych chunków jako kolumny 2–8 m,\n"
+                                  "do końca terenu, także poza zasięgiem drzew. Koszt nie zależy od liczby drzew.\n"
+                                  "Działa razem z buforem widoczności.");
+            if (ImGui::BeginMenu("Próg lasu po horyzont", custom.forestProxy && custom.visibilityBuffer)) {
+                const std::pair<float, const char*> levels[] = {
+                    {0.5f, "0,5 px (dalej)"}, {1.0f, "1 px"}, {1.5f, "1,5 px"}, {2.0f, "2 px"}, {4.0f, "4 px (bliżej)"}};
+                for (const auto& [px, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.forestProxyPixels == px)) custom.forestProxyPixels = px;
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Od jakiej odległości las rysują kolumny zamiast drzew: gdy kolumna 2 m ma na ekranie\n"
+                                  "najwyżej tyle pikseli (w obrazie 1080p). Większy próg = bliżej (mniej szczegółów).");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

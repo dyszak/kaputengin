@@ -23,7 +23,8 @@ struct ForestChunk {
                     // wysokosci komorek (min, max, -, -)
     ivec2 coord;    // wspolrzedne chunka
     uint cells;     // komorek lasu na bok
-    uint pad;
+    uint finest;    // daleki las (1.11): najdrobniejszy poziom proxy w buforze, 3 = brak
+    vec4 heights;   // x, y: zakres wysokosci chunka z drzewami (m od naroznika)
 };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ForestChunks { ForestChunk chunks[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ForestData { vec4 v[]; };
@@ -39,12 +40,10 @@ float forestRnd(inout uint h) {
     return float(h >> 8u) * (1.0 / 16777216.0);
 }
 
-// world::sampleForest
+// world::sampleForest: poza chunkiem (pas sasiadow przy wypiekaniu dalekiego lasu) - przedluzona skrajna komorka.
 vec4 forestSample(ForestChunk ch, float lx, float lz) {
-    float cells = float(ch.cells);
-    float qx = clamp(lx / kForestCell, 0.0, cells - 0.001);
-    float qz = clamp(lz / kForestCell, 0.0, cells - 0.001);
-    int cx = int(qx), cz = int(qz);
+    float qx = lx / kForestCell, qz = lz / kForestCell;
+    int cx = clamp(int(floor(qx)), 0, int(ch.cells) - 1), cz = clamp(int(floor(qz)), 0, int(ch.cells) - 1);
     float fx = qx - float(cx), fz = qz - float(cz);
     int row = int(ch.cells) + 1;
     ForestData d = ForestData(ch.data);
@@ -61,14 +60,13 @@ vec2 forestCellHeights(ForestChunk ch, uint cell) {
     return ForestData(ch.data).v[row * row + cell].xy;
 }
 
-// world::sampleChunkMesh - wysokosc siatki chunka (ta sama triangulacja, co ChunkMesher).
+// world::sampleChunkMesh - wysokosc siatki chunka (ta sama triangulacja, co ChunkMesher); poza chunkiem przedluzona.
 float forestGround(ForestChunk ch, float lx, float lz) {
     ForestTerrain tv = ForestTerrain(ch.vertices);
     int res = int(ch.offset.w);
     float cell = float(ch.cells) * kForestCell / float(res);
-    float qx = clamp(lx / cell, 0.0, float(res) - 0.001);
-    float qz = clamp(lz / cell, 0.0, float(res) - 0.001);
-    int cx = int(qx), cz = int(qz);
+    float qx = lx / cell, qz = lz / cell;
+    int cx = clamp(int(floor(qx)), 0, res - 1), cz = clamp(int(floor(qz)), 0, res - 1);
     float fx = qx - float(cx), fz = qz - float(cz);
     int vpr = res + 1;
     int i0 = cz * vpr + cx, i1 = i0 + 1, i2 = i0 + vpr, i3 = i2 + 1;
@@ -135,6 +133,12 @@ bool forestPlace(ForestChunk ch, uint seed, int ix, int iz, out ForestTree t) {
     else type = kTypeDead;
     t.geoKind = type * kTreeTypeVariants + geoVariant;
     return true;
+}
+
+// world::inForestProxy: krzewy i mlode drzewa nie wchodza do dalekiego lasu.
+bool forestInProxy(uint geoKind) {
+    uint type = geoKind / kTreeTypeVariants;
+    return type != kTypeBush && type != kTypeSapling;
 }
 
 #endif

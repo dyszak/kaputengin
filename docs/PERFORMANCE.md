@@ -445,3 +445,32 @@ woksele + cieniowanie), warianty na przemian, mediana z 3 powtórzeń (szum ±0,
   rysowanych 306 tys., reszta wypadała losowo) – `kDrawCapacity` 2^20 (+8 MB); wystarcza też przy gęstości 2 (495 tys.).
   Lista wokseli 2^20 (+8 MB): wystarcza przy gęstości 1 (horyzont ~805 tys. wpisów); przy gęstości 2 w horyzoncie
   pełna – nadmiar drzew rysują trójkąty, nic nie znika.
+
+## 1.11 – daleki las bez instancji
+
+Suma etapów klastrów (wybór + raster + woksele + cieniowanie), 1600×900, warianty na przemian (Epicka i Wysoka
+w horyzoncie: mediana z 2 powtórzeń, reszta 1 pomiar; szum ±0,05–0,1 ms). „Bez” = `--proxy 0`, drzewa do `treeDistance`:
+
+| Ujęcie | Bez (ms) | Proxy (ms) | Instancje wokseli bez → proxy | Zasięg lasu bez → proxy |
+|---|---|---|---|---|
+| Epic, horyzont | 1.78 | **1.56** | 50 605 → 23 902 | 2,5 km → koniec terenu (~3,1 km) |
+| Epic, z góry (przed poprawkami z przeglądu) | 1.21 | **1.14** | 49 857 → 24 225 | jw. |
+| Epic, nad lasem | 3.27 | **3.24** | 13 002 → 8 392 | jw. |
+| Epic, las z bliska | 2.16 | **2.20** | 1 971 → 2 254 | jw. |
+| High, horyzont | 1.36 | **1.51** | 23 843 → 22 766 | 1,5 km → koniec terenu |
+| Medium, horyzont | 0.17 | **0.33** | 1 459 → 5 | 0,9 km → koniec terenu |
+| Low, horyzont | 0.06 | **0.34** | 0 → 0 | 0,5 km → koniec terenu |
+| Epic, 4K, horyzont (tylko woksele) | 5.17 | **4.73** | 49 318 → 24 035 | jw. |
+
+- **Zysk to przede wszystkim zasięg**: na Epickiej taniej i dalej, na Niskiej i Średniej las po horyzont za 0,2–0,3 ms
+  (cała klatka 1,03 → 1,32 i 2,46 → 2,67 ms) – zostaje włączony we wszystkich presetach.
+- **Zasięg widzenia 24 chunki, gęstość 2** (`--view 24 --density 2`, Epicka, horyzont): same drzewa do 5 km nie mieszczą
+  się w 131 tys. instancji (przepełnienie `0x10` – drzewa losowo znikają), 2,57 ms; proxy 2,24 ms, 33 tys. instancji,
+  bez przepełnień. Cała klatka 14,9 ms, z tego cienie 3,3 ms – do 1.11b i 1.12.
+- **Pamięć**: 13,8 MB (12 chunków, Epicka), 24 MB przy 24 chunkach. **Wypiekanie**: 16 chunków ≈ 0,3 ms, tylko
+  w klatkach po zmianie siatki terenu, gęstości albo poziomu; w spoczynku 0.
+- **Kolor** (średnie RGB lasu za przejściem, drzewa → proxy): 75,7/101,8/100,8 → 73,5/100,9/100,3. Po drodze: ściany
+  kolumn 0,12/m były zbyt przejrzyste (prześwity pod koronami), 0,8/m i dół korony z sąsiednich punktów mapy – zgodne.
+- **Miganie** (jak w 1.10c, 16 klatek, Epicka, horyzont, nieruchoma kamera): 6 bez proxy, 16 z proxy zmian kierunku
+  jasności na cały kadr. Przejście przy ruchu kamery nie było mierzone.
+- **Przebieg 2** sprawdzony przez wymuszenie dla wszystkich węzłów: średnie kolory wycinka jak przez bufor widoczności.

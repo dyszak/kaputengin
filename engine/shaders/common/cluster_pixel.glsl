@@ -38,7 +38,7 @@ void clusterResolveVoxel(uvec2 v, inout ClusterPixel px) {
     px.inst = ClusterInstances(pc.instances).inst[px.entry.x & kClusterInstanceMask];
     px.cl = MeshClusters(pc.clusters).clusters[0];
     vec3 cam = frame.cameraPos.xyz;
-    vec3 dir = kaputUnproject(gl_FragCoord.xy * frame.viewport.zw, 1.0) - cam;
+    vec3 dir = kaputViewRay(gl_FragCoord.xy * frame.viewport.zw);
     float t;
     uint brickIndex, bit;
     uint bits = 0u;
@@ -62,11 +62,46 @@ void clusterResolveVoxel(uvec2 v, inout ClusterPixel px) {
     px.bary = vec3(1.0, 0.0, 0.0);
 }
 
+// Daleki las (1.11): powtorzony marsz przez kolumny wezla; instancja zastepcza niesie gatunek i odcien (material 0,
+// bez wiatru i ruchu).
+void clusterResolveForestProxy(uint head, uvec2 v, inout ClusterPixel px) {
+    uint chunk = (head & 0x7FFFFFFFu) >> 7, node = head & 127u;
+    ForestProxyChunk ch = ForestProxyChunks(ClusterState(pc.state).proxyInfo.xy).chunks[chunk];
+    px.voxel = true;
+    px.item = (v.x & ~kClusterVisVoxel) - 1u;
+    px.depth = uintBitsToFloat(v.y);
+    px.entry = uvec2(0u, node);
+    px.cl = MeshClusters(pc.clusters).clusters[0];
+    vec3 cam = frame.cameraPos.xyz;
+    vec3 dir = kaputViewRay(gl_FragCoord.xy * frame.viewport.zw);
+    ForestProxyHit hit;
+    ForestProxySurface s;
+    if (forestProxyMarch(ch, node, cam, dir, hit)) s = forestProxySurface(hit, ForestProxyData(ch.data).nodes[node].range);
+    else s = ForestProxySurface(normalize(-dir), 3.0, 0.8, 3.0, 0.5, vec2(0.5)); // rozbieznosc numeryczna
+    float one = 1.0;
+    px.inst = ClusterInstance(vec4(ch.offset.xyz, 1.0), vec4(0.0, 0.0, 0.0, 1.0),
+                              uvec4(0u, uvec3(floatBitsToUint(one))), vec4(s.species, s.tint, 0.0, 0.0));
+    px.tri = hit.hash & 63u;
+    px.pos = kaputUnproject(gl_FragCoord.xy * frame.viewport.zw, px.depth);
+    px.local = px.pos - ch.offset.xyz;
+    px.normal = s.normal;
+    px.localNormal = s.normal;
+    px.extra = vec4(0.0, 0.0, 0.0, s.surface + s.ao * 0.9);
+    px.uv = s.uv;
+    px.bary = vec3(1.0, 0.0, 0.0);
+}
+
 bool clusterResolvePixel(out ClusterPixel px) {
     uvec2 p = uvec2(gl_FragCoord.xy);
     uvec2 v = ClusterVisRead(pc.vis).px[p.y * uint(pc.params.y) + p.x];
     if (v.x == 0u) return false;
     if (clusterVisIsVoxel(v.x)) {
+        ClusterState st = ClusterState(pc.state);
+        uint head = st.items[st.voxelPool.w + ((v.x & ~kClusterVisVoxel) - 1u) * 2u].x;
+        if ((head & kForestProxyEntry) != 0u) {
+            clusterResolveForestProxy(head, v, px);
+            return true;
+        }
         clusterResolveVoxel(v, px);
         return true;
     }

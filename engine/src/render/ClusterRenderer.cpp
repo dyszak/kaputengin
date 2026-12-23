@@ -105,8 +105,9 @@ struct StateHeader { // common/cluster.glsl: ClusterState (bez list)
     glm::uvec4 voxelDispatch;
     glm::uvec4 voxelInfo;
     glm::uvec4 voxelPool;
+    glm::uvec4 proxyInfo;
 };
-static_assert(sizeof(StateHeader) == 688);
+static_assert(sizeof(StateHeader) == 704);
 constexpr std::uint32_t kSoftwareCommand = 10; // common/cluster.glsl: kClusterSoftwareCommand
 constexpr std::uint32_t kShadowBackCommand = 6; // common/cluster.glsl: kClusterShadowBackCommand
 constexpr VkDeviceSize kQueuesOffset = offsetof(StateHeader, queues);
@@ -556,7 +557,10 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         m_lastStats.softwareClusters = h.counters2.w;
         m_lastStats.generatedInstances = std::min(h.generated.w, h.generatedInfo.y);
         m_lastStats.voxelInstances = h.voxelInfo.w;
-        m_lastStats.voxelPixels = std::size_t(h.voxelPool.z) * 32; // wpisy po 32 piksele (common/cluster.glsl)
+        const std::size_t proxyEntries = std::min(h.proxyInfo.w, h.voxelPool.z);
+        m_lastStats.voxelPixels = (std::size_t(h.voxelPool.z) - proxyEntries) * 32; // wpisy po 32 piksele (common/cluster.glsl)
+        m_lastStats.proxyNodes = h.proxyInfo.z;
+        m_lastStats.proxyPixels = proxyEntries * 32;
         m_lastStats.overflow = h.generatedInfo.z | (h.generated.w > h.generatedInfo.y ? 16u : 0u);
         m_readbackValid[fi] = false;
     }
@@ -580,6 +584,8 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     m_stats.generatedInstances = m_lastStats.generatedInstances;
     m_stats.voxelInstances = m_lastStats.voxelInstances;
     m_stats.voxelPixels = m_lastStats.voxelPixels;
+    m_stats.proxyNodes = m_lastStats.proxyNodes;
+    m_stats.proxyPixels = m_lastStats.proxyPixels;
     m_stats.overflow = m_lastStats.overflow;
     m_generated = false;
     m_visibility = false;
@@ -691,6 +697,10 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     const VkExtent2D sceneExt = m_renderer.sceneExtent();
     m_voxels = params.voxels && m_wantVisibility && m_visPipeline && m_resolvePipeline && m_voxelPipeline && m_voxelPool &&
                sceneExt.width > 0 && sceneExt.height > 0;
+    m_proxies = params.forestProxies != 0 && generate && m_wantVisibility && m_visPipeline && m_resolvePipeline &&
+                m_voxelPipeline && sceneExt.width > 0 && sceneExt.height > 0;
+    header.proxyInfo = glm::uvec4(static_cast<std::uint32_t>(params.forestProxies & 0xffffffffu),
+                                  static_cast<std::uint32_t>(params.forestProxies >> 32), 0u, 0u);
     const float voxelThreshold = std::max(params.voxelPixels, 0.05f) / std::max(screenHeight, 1.0f);
     std::uint32_t voxelThresholdBits = 0;
     std::memcpy(&voxelThresholdBits, &voxelThreshold, sizeof(voxelThresholdBits));
@@ -719,6 +729,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
         target.header = m_renderer.bufferAddress(m_state) + offsetof(StateHeader, generated);
         target.base = m_cpuCapacity;
         target.capacity = m_generatedCapacity;
+        target.state = m_proxies ? m_renderer.bufferAddress(m_state) : 0;
         m_generator(cmd, target);
         m_generated = true;
         memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -907,13 +918,14 @@ void ClusterRenderer::rasterize(VkCommandBuffer cmd) {
     }
 
     // Woksele dalekich instancji (1.10): wpisy pikseli z etapu 0, marsz promieni przez cegielki do tego samego bufora.
-    if (m_voxels) {
+    // Na tej samej liscie wezly dalekiego lasu (1.11, TreeRenderer).
+    if (m_voxels || m_proxies) {
         m_renderer.gpuPhase(GpuPhase::ClusterVoxels);
         VoxelPush voxel{};
         splitAddress(m_renderer.bufferAddress(m_state), voxel.state);
         splitAddress(m_frameInstances, voxel.instances);
         splitAddress(m_renderer.bufferAddress(m_vis), voxel.vis);
-        splitAddress(m_renderer.bufferAddress(m_voxelPool), voxel.pool);
+        if (m_voxelPool) splitAddress(m_renderer.bufferAddress(m_voxelPool), voxel.pool);
         voxel.params = glm::vec4(static_cast<float>(ext.width), 0.0f, 0.0f, 0.0f);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_voxelPipeline);
         const VkDescriptorSet frameSet = m_renderer.frameSet();

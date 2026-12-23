@@ -1,5 +1,6 @@
 #include "kaput/render/SceneRenderer.h"
 
+#include "kaput/world/ForestProxy.h"
 #include "kaput/world/Vegetation.h"
 
 #include "kaput/core/Log.h"
@@ -38,6 +39,7 @@ SceneRenderer::~SceneRenderer() {
 struct SceneRenderer::ForestMeshes {
     std::array<geometry::ClusterMesh, geometry::kTreeGeometryKinds> meshes;
     std::array<geometry::VoxelMesh, geometry::kTreeGeometryKinds> voxels; // 1.10: woksele dla daleka
+    std::array<geometry::CanopyMap, geometry::kTreeGeometryKinds> canopies; // 1.11: korony z gory dla najdalszego lasu
     std::atomic<int> done{0};
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 };
@@ -51,6 +53,7 @@ bool SceneRenderer::updateClusterForest(bool wanted) {
                 const auto k = static_cast<std::size_t>(kind);
                 state->meshes[k] = geometry::buildTreeClusterMesh(geometry::treeTypeOf(kind), kind % geometry::kTreeTypeVariants);
                 state->voxels[k] = geometry::buildVoxelMesh(state->meshes[k]);
+                state->canopies[k] = geometry::buildCanopyMap(state->voxels[k], geometry::treeTypeOf(kind), kind % geometry::kTreeTypeVariants);
                 state->done.fetch_add(1, std::memory_order_release);
             });
     }
@@ -74,6 +77,7 @@ bool SceneRenderer::updateClusterForest(bool wanted) {
             kinds.push_back(k);
         }
         m_treeRenderer->setClusterKinds(kinds);
+        m_treeRenderer->setCanopyMaps(m_forestMeshes->canopies);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
                                                                     m_forestMeshes->start).count();
         log::info("Las w wirtualnej geometrii: {} rodzajow drzew, {} trojkatow, woksele {} KB, {:.0f} ms", kinds.size(),
@@ -272,9 +276,21 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     // Drzewa: komorki lasu na GPU (compute), drzewa jako instancje klastrowe (generator w ClusterRenderer::prepare).
     const bool trees = terrain.enabled && terrain.trees && !options.wireframe;
     const bool forest = updateClusterForest(trees);
-    const TreeParams treeParams{.distance = forest ? m_renderer.graphics().treeDistance : 0.0f,
-                                .density = terrain.forestDensity,
-                                .shadowDistance = shadows ? shadowDistance : 0.0f};
+    // Najdalszy las bez instancji (1.11) - te same warunki, co raymarching wokseli (ClusterRenderer::rasterize).
+    const float proj = camera.projection(aspect)[1][1];
+    const bool forestProxy = forest && m_renderer.graphics().forestProxy && m_renderer.graphics().visibilityBuffer &&
+                             m_renderer.context().int64Atomics();
+    const bool occlusion = sceneCopy && m_renderer.hizHistoryValid();
+    const TreeParams treeParams{
+        .distance = forest ? m_renderer.graphics().treeDistance : 0.0f,
+        .density = terrain.forestDensity,
+        .shadowDistance = shadows ? shadowDistance : 0.0f,
+        .proxySwitch = forestProxy ? world::forestProxySwitchDistance(proj, static_cast<float>(sceneExtent.height),
+                                                                      m_renderer.graphics().forestProxyPixels)
+                                   : 0.0f,
+        // Mgla exp(-(d * gestosc)^2) < 1/256 zakrywa wszystko (applyFog).
+        .proxyReach = lighting.fogDensity > 1e-6f ? std::sqrt(std::log(256.0f)) / lighting.fogDensity : 1e9f,
+        .occlusion = occlusion};
     m_renderer.gpuPhase(GpuPhase::TreeCull);
     m_treeRenderer->prepare(cmd, m_origin.origin(), camera.position, treeParams);
     // Wirtualna geometria: ciecie hierarchii klastrow i odrzucanie na GPU (dwa przebiegi Hi-Z, jak drzewa).
@@ -288,14 +304,18 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                       .minObjectSize = m_renderer.graphics().minObjectSize,
                                       .voxels = m_renderer.graphics().farVoxels,
                                       .voxelPixels = m_renderer.graphics().voxelPixels,
-                                      .voxelNearLevel = m_renderer.graphics().nearVoxels ? 1u : 2u};
-    m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, camera.projection(aspect)[1][1],
+                                      .voxelNearLevel = m_renderer.graphics().nearVoxels ? 1u : 2u,
+                                      .forestProxies = m_treeRenderer->proxyChunks()};
+    m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, proj,
                                std::max(camera.nearPlane, 0.01f), static_cast<float>(sceneExtent.height), clusterParams,
-                               sceneCopy && m_renderer.hizHistoryValid());
+                               occlusion);
     m_renderer.gpuPhase(GpuPhase::ClusterRaster);
     m_clusterRenderer->rasterize(cmd);
     if (m_clusterRenderer->occlusionActive())
-        m_renderer.setOcclusionPass([this](VkCommandBuffer occlusionCmd) { m_clusterRenderer->cullOccluded(occlusionCmd); });
+        m_renderer.setOcclusionPass([this](VkCommandBuffer occlusionCmd) {
+            m_clusterRenderer->cullOccluded(occlusionCmd);
+            m_treeRenderer->cullOccluded(occlusionCmd);
+        });
     if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
@@ -321,6 +341,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_environment->renderSky(cmd, uniforms.invViewProj);
     if (sceneCopy) m_renderer.beginTransparentPass();
     m_clusterRenderer->renderOccluded(cmd);
+    m_treeRenderer->renderOccluded(cmd);
     if (water && !options.wireframe) {
         const double radius = std::max(2, terrain.viewDistance) * world::kDefaultChunkSize;
         m_environment->renderWater(cmd, camera.position, m_origin.origin(), radius, terrain.waterColor,

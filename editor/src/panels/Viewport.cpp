@@ -186,6 +186,9 @@ void drawStats(EditorContext& ctx, const ViewportRect& rect) {
                         c.visibilityBuffer ? "bufor widoczności" : "rysowanie bezpośrednie");
             if (c.voxelInstances > 0)
                 ImGui::Text("  woksele (daleko): %zu instancji, %zu tys. promieni", c.voxelInstances, c.voxelPixels / 1000);
+            if (s.trees.proxyChunks > 0)
+                ImGui::Text("  las po horyzont: %zu chunków, %zu węzłów, %zu tys. promieni, %.1f MB", s.trees.proxyChunks,
+                            c.proxyNodes, c.proxyPixels / 1000, static_cast<double>(s.trees.proxyBytes) / 1048576.0);
             if (c.overflow != 0)
                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "  Przepełnienie list klastrów: 0x%x", c.overflow);
         }

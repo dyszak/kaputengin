@@ -40,7 +40,7 @@ struct ForestGrid {
     std::vector<glm::vec4> samples;
 };
 [[nodiscard]] ForestGrid forestGrid(const TerrainGenerator& terrain, ChunkCoord coord, double chunkSize);
-// Interpolacja dwuliniowa (m wzgledem naroznika chunka).
+// Interpolacja dwuliniowa (m wzgledem naroznika chunka); poza chunkiem przedluzona skrajna komorka.
 [[nodiscard]] glm::vec4 sampleForest(const ForestGrid& grid, float localX, float localZ);
 // Ziarno rozmieszczenia (z ziarna terenu).
 [[nodiscard]] std::uint32_t forestSeed(const TerrainGenerator& terrain);
@@ -57,6 +57,15 @@ float sampleChunkMesh(const ChunkMeshData& mesh, double chunkSize, float localX,
 [[nodiscard]] std::optional<TreeInstance> placeTree(std::uint32_t seed, ChunkCoord coord, int ix, int iz,
                                                     const ForestGrid& forest, const ChunkMeshData& mesh,
                                                     double chunkSize);
+
+// Daleki las bez instancji (ROADMAP 1.11, world/ForestProxy.h): krzewy i mlode drzewa do niego nie wchodza (z daleka
+// ich nie widac, a jako instancje maja krotszy zasieg).
+inline constexpr float kForestCrownReach = 14.0f; // najszersza korona od pnia (m, z najwieksza skala; test geometrii)
+[[nodiscard]] bool inForestProxy(const TreeInstance& t);
+// Maska komorek chunka (bit = cz * 8 + cx, komorka kForestCell), nad ktorymi moze byc korona dalekiego lasu przy
+// najwiekszej gestosci - takze drzew z pasa sasiednich chunkow (kandydaci poza chunkiem: ten sam hash,
+// przedluzona siatka lasu - tak samo liczy wypiekanie na GPU). Dla chunkow 8 x 8 komorek; inne - pelna maska.
+[[nodiscard]] std::uint64_t forestProxyCells(std::uint32_t seed, ChunkCoord coord, const ForestGrid& forest, double chunkSize);
 
 // Wszyscy kandydaci chunka (mesh = siatka tego chunka, dowolny LOD).
 std::vector<TreeInstance> placeTrees(const TerrainGenerator& terrain, const ChunkMeshData& mesh, double chunkSize);

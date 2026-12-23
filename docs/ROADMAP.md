@@ -241,9 +241,14 @@
        per węzeł ma sens dopiero dla dużych modeli.
      - [ ] 1.10d **Woksele modeli** (po imporcie modeli) – zasoby bez danych drzew, kolor instancji, przejście per węzeł
        hierarchii dla dużych modeli; cienie z wokseli razem ze stronami VSM (1.12).
-   - [ ] 1.11 **Proxy bez danych instancji** – najdalszy las (od ~1–2 km) to jedna reprezentacja na komórkę:
-     woksele komórki (pokrycie i kolor lasu) liczone na GPU z rozmieszczenia (1.6), bez ani jednej instancji;
-     koszt jak teren, niezależny od liczby drzew. Ciągłe przejście proxy ↔ drzewa przez błąd w pikselach.
+   - [x] 1.11 **Proxy bez danych instancji** – najdalszy las to kolumny koron (2 / 4 / 8 m, węzły 16 × 16 kolumn),
+     wypiekane na GPU na chunk z tych samych reguł rozmieszczenia (1.6) i map koron gatunków, bez ani jednej
+     instancji; rysuje je ten sam marsz promienia do bufora widoczności co woksele. Przejście, gdy kolumna 2 m ma
+     ≤ `forestProxyPixels` px (1 px: ~1,3 km przy 900p, ~1,5 km od 1080p w górę), grubsze poziomy 2× i 4× dalej; las sięga końca
+     terenu we wszystkich presetach (dotąd 500 m na Niskiej, 900 m na Średniej). Epicka, horyzont: 51 → 24 tys.
+     instancji, −0,2 ms; Niska i Średnia +0,2…+0,3 ms za cały daleki las. Przy zasięgu 24 chunków i gęstości 2 same
+     drzewa nie mieszczą się w buforze instancji, proxy tak. Precyzja promieni daleko od początku układu poprawiona
+     także dla wokseli (1.10). Bez cieni i wiatru (daleki cień: 1.12); Party i modele: po 1.10d.
    - [ ] 1.11b **Test lasu docelowego** – po 1.9–1.11 (klastry, woksele, proxy): pełne testy gęstości i zasięgu
      (gęstość 1–2, zasięg do horyzontu, miliony drzew w zasięgu) na tych samych ujęciach co baseline; cel – stałe
      60 FPS na Epickiej; strojenie progów błędu, zasięgów wokseli i proxy w presetach; wyniki w `PERFORMANCE.md`.

@@ -4,15 +4,22 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 #include "common/frame.glsl"
 #include "common/forest.glsl"
+#include "common/cluster.glsl"
+#include "common/forest_proxy.glsl"
 
-// Las swiata w wirtualnej geometrii (GPU-driven, bez danych instancji z CPU). Dwa etapy (pc.cfg.x):
+// Las swiata w wirtualnej geometrii (GPU-driven, bez danych instancji z CPU). Etapy (pc.cfg.x):
 //   0 - komorki (TreeRenderer::prepare): watek na komorke lasu 32 x 32 m chunka w zasiegu. Obrys komorki (grunt
 //       + najwyzsze drzewo, korona) sprawdzany z odlegloscia, kadrem i kaskadami cieni; komorki do narysowania
-//       (bit 1 = kadr, bit 2 = cienie) ida na liste.
+//       (bit 1 = kadr, bit 2 = cienie, bit 4 = tylko krzewy i mlode drzewa) ida na liste.
 //   3 - instancje (TreeRenderer::generateClusterInstances - generator ClusterRenderer; dispatch posredni z listy,
 //       grupa = komorka, watek = kandydat 8 x 8): drzewo liczone z ziarna (common/forest.glsl = world::placeTree),
 //       gestosc, zasieg, kadr / kaskady cieni -> instancja klastrowa drzewa geometrycznego (ClusterInstance +
 //       Extra, flaga wiatru) za instancjami CPU. Reszte (ciecie hierarchii, Hi-Z, cienie, wiatr) robi potok klastrow.
+//   4 - daleki las bez instancji (1.11, ten sam generator): watek = wezel kolumn chunka (common/forest_proxy.glsl);
+//       wezly wybranego poziomu w kadrze -> wpisy pikseli na liscie wokseli ClusterRenderer. Zasloniete wg Hi-Z
+//       poprzedniej klatki ida na liste etapu 5.
+//   5 - przebieg 2 (cullOccluded): wezly odsloniete wg piramidy tej klatki -> polecenie rysowania (forest_proxy.vert).
+// W komorkach zastapionych przez proxy etap 0 zostawia tylko krzewy i mlode drzewa (nie ma ich w proxy).
 // Grupa zlicza swoje drzewa w pamieci wspolnej, potem jeden atomicAdd na naglowek.
 
 layout(local_size_x = 64) in;
@@ -21,24 +28,28 @@ layout(local_size_x = 64) in;
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer CullState {
     uvec4 list;     // {liczba (= grupy X), 1, 1, -}
     uvec4 counters; // y: instancje drzew, z: drzewa w komorkach
-    uvec4 pad;
-    uvec4 items[];  // (chunk, komorka, flagi, -)
+    uvec4 occluded; // wezly dalekiego lasu zasloniete w przebiegu 1: {grupy, 1, 1, liczba}
+    uvec4 draw;     // przebieg 2: VkDrawIndirectCommand {6, wezly, 0, 0}
+    uvec4 items[];  // [0, y) komorki (chunk, komorka, flagi, -), potem po kProxyListCapacity: zasloniete, przebieg 2
 };
+const uint kProxyListCapacity = 32768u; // TreeRenderer.cpp
 
 layout(push_constant) uniform Push {
     vec4 camera;   // xyz: kamera (przestrzen renderowania), w: liczba chunkow
     vec4 params;   // x: zasieg drzew, y: gestosc lasu, z: zasieg cieni (m, 0 = bez cieni)
-    vec4 bounds;   // x: najwyzsze drzewo (m), y: najszersza korona (m)
-    uvec4 cfg;     // x: etap 0/3, y: pojemnosc listy, z: ziarno lasu
+    vec4 bounds;   // x: najwyzsze drzewo (m), y: najszersza korona (m), z: od tej odleglosci wystarcza kolumna 2 m
+                   // (0 = bez dalekiego lasu), w: koniec dalekiego lasu (mgla)
+    uvec4 cfg;     // x: etap, y: pojemnosc listy, z: ziarno lasu, w: 1 = piramida Hi-Z poprzedniej klatki
     uvec4 target;  // etap 3: x pierwsza instancja, y pojemnosc, zw adres ClusterInstanceExtra
     uvec2 chunks;
-    uvec2 instances; // etap 3: bufor instancji ClusterRenderer
-    uvec2 header;    // etap 3: naglowek generated w stanie ClusterRenderer
+    uvec2 instances; // etap 3: bufor instancji ClusterRenderer; 4: ClusterState
+    uvec2 header;    // etap 3: naglowek generated w stanie ClusterRenderer; 4, 5: ForestProxyChunks
     uvec2 kinds;     // ClusterTreeKinds
     uvec2 state;
 } pc;
 
 const uint kCascades = 4u;
+const float kUnderstoryRange = 0.5; // najdluzszy zasieg krzewow i mlodych drzew (SceneRenderer::updateClusterForest: treeDistance x 0.25 / 0.5)
 
 bool inFrustum(vec3 c, float r) {
     mat4 m = frame.viewProj;
@@ -88,7 +99,8 @@ void clusterTrees() {
     vec3 root = vec3(0.0);
     vec4 q = vec4(0.0, 0.0, 0.0, 1.0);
     ClusterTreeKind k;
-    if (forestPlace(ch, pc.cfg.z, ix, iz, tr) && tr.presence < pc.params.y) {
+    if (forestPlace(ch, pc.cfg.z, ix, iz, tr) && tr.presence < pc.params.y &&
+        ((item.z & 4u) == 0u || !forestInProxy(tr.geoKind))) {
         atomicAdd(sGenPresent, 1u);
         k = ClusterTreeKinds(pc.kinds).kinds[min(tr.geoKind, 31u)];
         root = ch.offset.xyz + tr.local;
@@ -134,6 +146,117 @@ void clusterTrees() {
     extra.v[i * 3u + 2u] = vec4(vec3(tr.scale), 0.0);
 }
 
+// ---- daleki las (1.11) ----
+vec3 proxyRule() { return vec3(pc.bounds.z, min(pc.params.z, pc.params.x), pc.params.x); }
+
+// Prostokat ekranu pudelka -> wpisy marszu na liscie wokseli (jak emitVoxels w cluster_cull.comp: bez cofania
+// licznika przy przepelnieniu). Wpis miesci prostokat do 256 px - wiekszy (wezel blisko, tuz po zmianie poziomow)
+// dzielony na kafle. false = brak miejsca na liscie.
+bool emitProxy(ClusterState st, uint head, vec3 bmin, vec3 bmax) {
+    vec2 size = frame.viewport.xy;
+    vec2 smin = vec2(1e9), smax = vec2(-1e9);
+    for (int i = 0; i < 8; ++i) {
+        vec4 clip = frame.viewProj * vec4(mix(bmin, bmax, vec3(i & 1, (i >> 1) & 1, (i >> 2) & 1)), 1.0);
+        if (clip.w <= 1e-3) { smin = vec2(0.0); smax = size; break; }
+        vec2 ndc = clip.xy / clip.w;
+        vec2 s = vec2((ndc.x * 0.5 + 0.5) * size.x, (0.5 - ndc.y * 0.5) * size.y);
+        smin = min(smin, s);
+        smax = max(smax, s);
+    }
+    ivec2 a = max(ivec2(ceil(smin - 0.5)), ivec2(0));
+    ivec2 b = min(ivec2(floor(smax - 0.5)), ivec2(size) - 1);
+    if (any(greaterThan(a, b))) return true;
+    for (int y = a.y; y <= b.y; y += 256)
+        for (int x = a.x; x <= b.x; x += 256) {
+            uvec2 rect = uvec2(min(b - ivec2(x, y), ivec2(255))) + 1u;
+            uint entries = (rect.x * rect.y + kVoxelEntryPixels - 1u) / kVoxelEntryPixels;
+            uint slot = atomicAdd(st.voxelDispatch.w, entries);
+            if (slot + entries > st.voxelInfo.x) {
+                atomicOr(st.generatedInfo.z, kClusterOverflowVoxels);
+                return false;
+            }
+            uint base = st.voxelPool.w + slot * 2u;
+            uint dims = ((rect.x - 1u) << 16) | ((rect.y - 1u) << 24);
+            for (uint e = 0u; e < entries; ++e) {
+                st.items[base + e * 2u] = uvec2(head, 0u);
+                st.items[base + e * 2u + 1u] = uvec2(uint(x) | (uint(y) << 16), (e * kVoxelEntryPixels) | dims);
+            }
+            uint end = slot + entries;
+            atomicMax(st.voxelPool.z, end);
+            uint groups = (end + 1u) / 2u;
+            atomicMax(st.voxelDispatch.x, min(groups, 65535u));
+            atomicMax(st.voxelDispatch.y, (groups + 65534u) / 65535u);
+            atomicAdd(st.proxyInfo.w, entries);
+        }
+    return true;
+}
+
+void proxyBox(uint chunk, uint node, out vec3 bmin, out vec3 bmax, out bool present) {
+    ForestProxyChunk ch = ForestProxyChunks(pc.header).chunks[chunk];
+    ForestProxyNode n = ForestProxyData(ch.data).nodes[node];
+    present = n.page != 0u;
+    uint level;
+    uvec2 cell;
+    forestProxyNodeCell(node, level, cell);
+    float size = 32.0 * float(1u << level);
+    bmin = ch.offset.xyz + vec3(float(cell.x) * size, n.base, float(cell.y) * size);
+    bmax = bmin + vec3(size, n.range, size);
+}
+
+// kaputHiZOccluded uznaje pudelko spoza ekranu za zasloniete - tu poza poprzednim ekranem = nieznane (widoczne).
+bool offPreviousScreen(vec3 bmin, vec3 bmax) {
+    vec3 c = (bmin + bmax) * 0.5;
+    vec4 p = frame.prevViewProj * vec4(c, 1.0);
+    return p.w <= 1e-3 || any(greaterThan(abs(p.xy / p.w), vec2(1.0)));
+}
+
+// Wezel na liste przebiegu 2 (etap 5).
+bool deferProxy(uint id) {
+    CullState cs = CullState(pc.state);
+    uint slot = atomicAdd(cs.occluded.w, 1u);
+    if (slot >= kProxyListCapacity) return false;
+    atomicMax(cs.occluded.x, slot / 64u + 1u);
+    cs.items[pc.cfg.y + slot] = uvec4(id, 0u, 0u, 0u);
+    return true;
+}
+
+void proxyNodes() {
+    uint chunk = gl_WorkGroupID.y, node = gl_GlobalInvocationID.x;
+    if (chunk >= uint(pc.camera.w) || node >= kForestProxyNodes) return;
+    ForestChunk ch = ForestChunks(pc.chunks).chunks[chunk];
+    uint level;
+    uvec2 cell;
+    forestProxyNodeCell(node, level, cell);
+    if (ch.finest >= kForestProxyLevels || level < ch.finest) return;
+    vec3 cam = pc.camera.xyz;
+    if (!forestProxyDrawn(proxyRule(), cam - ch.offset.xyz, level, cell, ch.finest, pc.bounds.y, ch.heights.xy)) return;
+    vec3 bmin, bmax;
+    bool present;
+    proxyBox(chunk, node, bmin, bmax, present);
+    if (!present || length(clamp(cam, bmin, bmax) - cam) > pc.bounds.w) return;
+    if (!inFrustum((bmin + bmax) * 0.5, length(bmax - bmin) * 0.5)) return;
+    uint id = (chunk << 7) | node;
+    if (pc.cfg.w == 1u && kaputHiZOccluded(bmin, bmax, frame.prevViewProj) && !offPreviousScreen(bmin, bmax) &&
+        deferProxy(id))
+        return; // pelna lista - rysowany bez sprawdzania zasloniecia
+    ClusterState st = ClusterState(pc.instances);
+    atomicAdd(st.proxyInfo.z, 1u);
+    // Pelna lista wokseli (4K nad gestym lasem): wezel rysuje przebieg 2, nic nie znika.
+    if (!emitProxy(st, kForestProxyEntry | id, bmin, bmax)) deferProxy(id);
+}
+
+void proxySecondPass() {
+    CullState cs = CullState(pc.state);
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= min(cs.occluded.w, kProxyListCapacity)) return;
+    uint id = cs.items[pc.cfg.y + idx].x;
+    vec3 bmin, bmax;
+    bool present;
+    proxyBox(id >> 7, id & 127u, bmin, bmax, present);
+    if (kaputHiZOccluded(bmin, bmax, frame.viewProj)) return;
+    cs.items[pc.cfg.y + kProxyListCapacity + atomicAdd(cs.draw.y, 1u)] = uvec4(id, 0u, 0u, 0u);
+}
+
 // ---- etap 0: komorki ----
 void cells() {
     uint chunkIndex = gl_WorkGroupID.y;
@@ -149,6 +272,11 @@ void cells() {
     vec3 cam = pc.camera.xyz;
     float dist = length(clamp(cam, bmin, bmax) - cam);
     if (dist > pc.params.x) return;
+    // Daleki las (1.11): drzewa komorki rysuja kolumny proxy; krzewow i mlodych drzew w nich nie ma - zostaja do konca
+    // swojego zasiegu.
+    bool proxied = pc.bounds.z > 0.0 &&
+                   forestProxyHidesTrees(proxyRule(), cam - ch.offset.xyz, uvec2(cx, cz), ch.finest, crown, ch.heights.xy);
+    if (proxied && dist > pc.params.x * kUnderstoryRange) return;
     vec3 center = (bmin + bmax) * 0.5;
     float radius = length(bmax - bmin) * 0.5;
 
@@ -165,10 +293,12 @@ void cells() {
         atomicAdd(st.list.x, 0xFFFFFFFFu); // pelna - licznik wraca do pojemnosci
         return;
     }
-    st.items[slot] = uvec4(chunkIndex, cell, flags, 0u);
+    st.items[slot] = uvec4(chunkIndex, cell, flags | (proxied ? 4u : 0u), 0u);
 }
 
 void main() {
     if (pc.cfg.x == 0u) cells();
-    else clusterTrees();
+    else if (pc.cfg.x == 3u) clusterTrees();
+    else if (pc.cfg.x == 4u) proxyNodes();
+    else proxySecondPass();
 }

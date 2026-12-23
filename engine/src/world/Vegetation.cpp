@@ -49,10 +49,9 @@ ForestGrid forestGrid(const TerrainGenerator& terrain, ChunkCoord coord, double 
 
 glm::vec4 sampleForest(const ForestGrid& grid, float localX, float localZ) {
     if (grid.cells <= 0 || grid.samples.empty()) return glm::vec4(0.0f);
-    const float cells = static_cast<float>(grid.cells);
-    const float qx = std::clamp(localX / kForestCell, 0.0f, cells - 0.001f);
-    const float qz = std::clamp(localZ / kForestCell, 0.0f, cells - 0.001f);
-    const int cx = static_cast<int>(qx), cz = static_cast<int>(qz);
+    const float qx = localX / kForestCell, qz = localZ / kForestCell;
+    const int cx = std::clamp(static_cast<int>(std::floor(qx)), 0, grid.cells - 1);
+    const int cz = std::clamp(static_cast<int>(std::floor(qz)), 0, grid.cells - 1);
     const float fx = qx - static_cast<float>(cx), fz = qz - static_cast<float>(cz);
     const int row = grid.cells + 1;
     const auto at = [&](int x, int z) { return grid.samples[static_cast<std::size_t>(z * row + x)]; };
@@ -168,6 +167,30 @@ std::optional<TreeInstance> placeTree(std::uint32_t seed, ChunkCoord coord, int 
     else type = geometry::TreeType::Dead;
     t.geoKind = static_cast<std::uint32_t>(static_cast<int>(type) * geometry::kTreeTypeVariants + geoVariant);
     return t;
+}
+
+bool inForestProxy(const TreeInstance& t) {
+    const geometry::TreeType type = geometry::treeTypeOf(static_cast<int>(t.geoKind));
+    return type != geometry::TreeType::Bush && type != geometry::TreeType::Sapling;
+}
+
+std::uint64_t forestProxyCells(std::uint32_t seed, ChunkCoord coord, const ForestGrid& forest, double chunkSize) {
+    if (forest.cells != 8) return ~std::uint64_t(0);
+    const ChunkMeshData noMesh; // wysokosc nasady niepotrzebna
+    const int n = candidatesPerChunk(chunkSize);
+    const int margin = static_cast<int>(std::ceil(kForestCrownReach / kTreeSpacing));
+    std::uint64_t mask = 0;
+    for (int iz = -margin; iz < n + margin; ++iz)
+        for (int ix = -margin; ix < n + margin; ++ix) {
+            const auto t = placeTree(seed, coord, ix, iz, forest, noMesh, chunkSize);
+            if (!t || !inForestProxy(*t)) continue;
+            const auto cell = [](float v) { return static_cast<int>(std::floor(v / kForestCell)); };
+            const int x0 = std::max(cell(t->position.x - kForestCrownReach), 0), x1 = std::min(cell(t->position.x + kForestCrownReach), 7);
+            const int z0 = std::max(cell(t->position.z - kForestCrownReach), 0), z1 = std::min(cell(t->position.z + kForestCrownReach), 7);
+            for (int z = z0; z <= z1; ++z)
+                for (int x = x0; x <= x1; ++x) mask |= std::uint64_t(1) << (z * 8 + x);
+        }
+    return mask;
 }
 
 std::vector<TreeInstance> placeTrees(const TerrainGenerator& terrain, const ChunkMeshData& mesh, double chunkSize) {

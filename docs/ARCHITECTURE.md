@@ -292,6 +292,24 @@ Renderer::endFrame                    submit + present
     od progu – woksele stoją, więc krzewy zostają trójkątami, dopóki ich ruch widać. Zasłonięte drzewo taniej
     narysują trójkąty (Hi-Z odrzuca klaster po klastrze, promień szedłby przez cały prostokąt). To wybór postaci,
     nie odrzucanie: błąd testu niczego nie usuwa z kadru. Pełna lista wpisów (`kVoxelCapacity` 2^20) → trójkąty;
+  - **daleki las bez instancji** (1.11, `GraphicsSettings::forestProxy` + `forestProxyPixels`; wymaga bufora widoczności
+    i 64-bitowych atomików). Dane: chunk 256 m = 84 węzły na 3 poziomach (kolumny 2 / 4 / 8 m, 16 × 16 na węzeł 32 /
+    64 / 128 m), kolumna = 32 bity (góra, grubość, normalna korony, gatunek, odcień, pień; `world/ForestProxy.h` =
+    `common/cluster.glsl`), strony tylko dla węzłów z drzewami (`ChunkMeshData::forestCells`, liczone w zadaniu
+    chunka): do ~87 KB, typowo ~50 KB na chunk. **Wypiekanie** (`forest_proxy_bake.comp`, `TreeRenderer::bakeProxies`,
+    do 16 chunków na klatkę, tylko po zmianie siatki terenu, gęstości albo potrzebnego poziomu): kandydaci chunka
+    i pasa sąsiadów (`forestPlace`, siatka lasu przedłużona poza brzeg tak samo na CPU) wpisują kolumny z mapy korony
+    gatunku (`geometry/CanopyMap`, 32 × 32, z wokseli w zadaniach siatek); jeden losowy pionowy promień na kolumnę, więc
+    udział pełnych kolumn = krycie korony. Stare kolumny zostają do wypieczenia nowych. **Wybór** (`tree_cull.comp`
+    etap 4, reguła `common/forest_proxy.glsl` = `ForestProxy.h`, test `forestProxy`: każde miejsce rysują drzewa albo
+    dokładnie jeden węzeł): kolumna ≤ progu, poza zasięgiem cieni drzew; za `treeDistance` zawsze proxy, do końca
+    mgły. Etap 0 zostawia w zastąpionych komórkach tylko krzewy i młode drzewa (w proxy ich nie ma), a komórki tuż przy
+    granicy rysują oba (korony nad granicą nie są ucięte). Węzły idą na listę wpisów wokseli (`items[2e].x` =
+    `kForestProxyEntry | chunk << 7 | węzeł`): `cluster_voxel.comp` → `forestProxyMarch` (DDA 2D, bok korony porowaty –
+    `kForestSideDensity`), odtworzenie w `cluster_pixel.glsl` powtarza marsz. **Przebieg 2**: węzły zasłonięte wg
+    poprzedniej piramidy (albo bez miejsca na liście wpisów) → etap 5 z nową piramidą → `forest_proxy.vert/frag`
+    (prostokąt i ten sam marsz). Promienie liczy `kaputViewRay` (punkt ~3 km, nie bliska płaszczyzna – ta daleko od
+    początku układu gubiła precyzję o kilka pikseli). Bez wiatru i cieni;
   - **koszt**: `treeDistance` w presetach (Niska 500 m … Epicka 2,5 km); szczegółowość dobiera błąd klastrów
     (`clusterError`, `clusterShadowError`, `foliageShadowError`); nadmiar instancji ponad pojemność jest pomijany.
     Fizyka stawia pnie drzew geometrycznych (`geometry::treeTrunk` – promień i wysokość do pierwszych gałęzi bez

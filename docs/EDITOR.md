@@ -131,7 +131,9 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   (nieruchome Party w potoku klastrów – także z materiałem bez `vertex()`, gdy włączony bufor widoczności), **Raster programowy** (drobne klastry
   rasteryzowane w compute), **Woksele dla daleka** (dalekie drzewa z wypieczonych wokseli – pełne korony z bryłą
   zamiast trójkątów mniejszych od piksela) i **Próg wokseli** (0,5–4 px: większy = woksele bliżej) oraz **Bliższe woksele**
-  (drzewa niezasłonięte przez inne przechodzą na woksele dwa razy bliżej; szybciej, gdy las widać z góry) (wtedy jakość = Własna). Zmiana od razu; to
+  (drzewa niezasłonięte przez inne przechodzą na woksele dwa razy bliżej; szybciej, gdy las widać z góry), **Las po horyzont**
+  (najdalszy las bez pojedynczych drzew: korony jako kolumny 2–8 m do końca terenu, także poza zasięgiem drzew) i **Próg
+  lasu po horyzont** (0,5–4 px: większy = kolumny zamiast drzew bliżej) (wtedy jakość = Własna). Zmiana od razu; to
   ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew
   w zasięgu i drzew odrzuconych jako zasłonięte oraz czas GPU klatki z podziałem na etapy (cienie, teren, trawa,
   drzewa, niebo, TAA…; `docs/PERFORMANCE.md`).

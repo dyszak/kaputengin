@@ -72,6 +72,7 @@ public:
     void setWind(float wind) { m_scene.settings().terrain.wind = wind; }
     void setGrassHeight(float h) { m_scene.settings().terrain.grassHeight = h; }
     void setForestDensity(float d) { m_scene.settings().terrain.forestDensity = d; }
+    void setViewDistance(int chunks) { m_scene.settings().terrain.viewDistance = chunks; }
     // Drzewa testowe wirtualnej geometrii (--cluster-trees): liczba, promien rozrzutu (m), podglad.
     void setClusterTrees(int count, double radius, int debugView, float softwarePixels) {
         m_clusterTreeCount = std::max(count, 0);
@@ -227,6 +228,10 @@ public:
         if (s.clusters.visibilityBuffer)
             ImGui::Text("  kafle cieniowane: %zu, raster programowy: %zu klastrow, woksele: %zu instancji, %zu tys. promieni",
                         s.clusters.tiles, s.clusters.softwareClusters, s.clusters.voxelInstances, s.clusters.voxelPixels / 1000);
+        if (s.trees.proxyChunks > 0)
+            ImGui::Text("Daleki las: %zu chunkow, %zu wezlow w kadrze, %zu tys. promieni, %.1f MB, wypieczone %zu", s.trees.proxyChunks,
+                        s.clusters.proxyNodes, s.clusters.proxyPixels / 1000, static_cast<double>(s.trees.proxyBytes) / 1048576.0,
+                        s.trees.proxyBakes);
         if (s.clusters.overflow != 0)
             ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "  PRZEPELNIENIE list klastrow: 0x%x", s.clusters.overflow);
         const GpuTimings& gpu = engine.renderer().gpuTimings();
@@ -341,7 +346,7 @@ private:
         const glm::ivec2 ext = engine.window().framebufferSize();
         char line[1024];
         std::snprintf(line, sizeof line,
-                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu |",
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %zu | %zu |",
                       m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
                       avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows),
                       gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
@@ -350,7 +355,8 @@ private:
                       s.clusters.shadowTriangles / 1000, s.clusters.softwareClusters, gpu(GpuPhase::Parts),
                       s.meshes.clusterParts, s.meshes.drawnParts, s.clusters.uploadedInstances, s.meshes.prepareMs,
                       s.meshes.updatedParts, s.meshes.movingClusterParts, gpu(GpuPhase::ClusterVoxels),
-                      s.clusters.voxelInstances, s.clusters.voxelPixels / 1000);
+                      s.clusters.voxelInstances, s.clusters.voxelPixels / 1000, s.clusters.proxyNodes, s.clusters.proxyPixels / 1000,
+                      s.trees.proxyBytes / 1024);
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
         if (m_overflow != 0)
             log::warn("  przepelnienie list klastrow: 0x{:x} w {} klatkach (miganie)", m_overflow, m_overflowFrames);
@@ -446,6 +452,8 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--cluster-vis")) config.graphics.visibilityBuffer = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--voxels")) config.graphics.farVoxels = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--near-voxels")) config.graphics.nearVoxels = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--proxy")) config.graphics.forestProxy = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--proxy-px")) config.graphics.forestProxyPixels = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--voxel-px")) config.graphics.voxelPixels = static_cast<float>(std::atof(argv[i + 1]));
         Engine engine(config);
         OpenWorldSample app;
@@ -460,6 +468,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--clouds")) app.setClouds(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--wind")) app.setWind(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--grass-height")) app.setGrassHeight(static_cast<float>(std::atof(argv[i + 1])));
+            else if (!std::strcmp(argv[i], "--view")) app.setViewDistance(std::atoi(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--density")) app.setForestDensity(static_cast<float>(std::atof(argv[i + 1])));
         {
             double benchSeconds = 0.0;

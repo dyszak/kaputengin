@@ -25,6 +25,28 @@ layout(push_constant) uniform Push {
 
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer ClusterVisWrite { uint64_t px[]; };
 
+// Daleki las bez instancji (1.11): wezel kolumn korony zamiast cegielek.
+void forestProxy(ClusterState st, uint entry, uint head, uvec2 pixel) {
+    ForestProxyChunk ch = ForestProxyChunks(st.proxyInfo.xy).chunks[(head & 0x7FFFFFFFu) >> 7];
+    uint node = head & 127u;
+    vec3 cam = frame.cameraPos.xyz;
+    vec3 dir = kaputViewRay((vec2(pixel) + 0.5) * frame.viewport.zw);
+    vec3 o, inv;
+    float t0, t1;
+    vec2 side;
+    if (!forestProxyBox(ch, node, ForestProxyData(ch.data).nodes[node], cam, dir, o, inv, t0, t1, side)) return;
+    uint px = pixel.y * uint(pc.params.x) + pixel.x;
+    ClusterVisWrite vis = ClusterVisWrite(pc.vis);
+    vec4 entryClip = frame.viewProj * vec4(cam + dir * t0, 1.0);
+    if (uintBitsToFloat(uint(vis.px[px] >> 32)) >= entryClip.z / entryClip.w) return;
+    ForestProxyHit hit;
+    if (!forestProxyMarch(ch, node, cam, dir, hit)) return;
+    vec4 clip = frame.viewProj * vec4(cam + dir * hit.t, 1.0);
+    float z = clip.z / clip.w;
+    if (z <= 0.0) return;
+    atomicMax(vis.px[px], (uint64_t(floatBitsToUint(z)) << 32) | uint64_t(clusterVisVoxelId(entry)));
+}
+
 void main() {
     ClusterState st = ClusterState(pc.state);
     uint entry = (gl_WorkGroupID.x + gl_WorkGroupID.y * 65535u) * 2u + (gl_LocalInvocationIndex >> 5);
@@ -36,9 +58,13 @@ void main() {
     if (index >= w * h) return;
     uvec2 pixel = uvec2(rect.x & 0xFFFFu, rect.x >> 16) + uvec2(index % w, index / w);
 
+    if ((head.x & kForestProxyEntry) != 0u) {
+        forestProxy(st, entry, head.x, pixel);
+        return;
+    }
     ClusterInstance inst = ClusterInstances(pc.instances).inst[head.x & kClusterInstanceMask];
     vec3 cam = frame.cameraPos.xyz;
-    vec3 dir = kaputUnproject((vec2(pixel) + 0.5) * frame.viewport.zw, 1.0) - cam;
+    vec3 dir = kaputViewRay((vec2(pixel) + 0.5) * frame.viewport.zw);
     VoxelLevel level = VoxelPool(pc.pool).levels[head.y];
     vec3 g0, gd, inv;
     float t0, t1;

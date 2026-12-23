@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kaput/geometry/CanopyMap.h"
 #include "kaput/render/ClusterRenderer.h"
 #include "kaput/render/Renderer.h"
 #include "kaput/world/ChunkMesher.h"
@@ -17,6 +18,11 @@ struct TreeParams {
     float distance = 1500.0f;    // zasieg drzew (m; dalej nic), 0 = bez drzew
     float density = 1.0f;        // gestosc lasu (scena; 0 = bez drzew)
     float shadowDistance = 0.0f; // zasieg cieni drzew (m), 0 = bez cieni
+    // Daleki las bez instancji (1.11): od tej odleglosci (m) wystarczaja kolumny koron 2 m (world::ForestProxyRule::
+    // switchDistance), 0 = wylaczony; wymaga bufora widocznosci ClusterRenderer.
+    float proxySwitch = 0.0f;
+    float proxyReach = 1e9f;     // koniec dalekiego lasu (m) - dalej wszystko zakrywa mgla
+    bool occlusion = false;      // piramida Hi-Z poprzedniej klatki wazna (przebieg 1; potem cullOccluded)
 };
 
 // Rodzaj drzewa geometrycznego (geometry::kTreeGeometryKinds, kolejnosc world::TreeInstance::geoKind) w
@@ -37,6 +43,10 @@ struct TreeRenderStats {
     std::size_t cells = 0;   // komorki lasu do przetworzenia (kadr i/lub cienie)
     std::size_t present = 0; // drzewa i krzewy w tych komorkach
     std::size_t visible = 0; // instancje klastrowe drzew (w kadrze lub w cieniach)
+    // Daleki las (1.11):
+    std::size_t proxyChunks = 0; // chunki z gotowymi kolumnami
+    std::size_t proxyBytes = 0;  // ich pamiec na GPU
+    std::size_t proxyBakes = 0;  // wypieczone w tej klatce
 };
 
 // Las swiata w wirtualnej geometrii (1.9b/1.9c), bez danych instancji z CPU: z chunka bierze tylko siatke lasu
@@ -45,6 +55,9 @@ struct TreeRenderStats {
 // ClusterRenderer, w jego prepare) - drzewa komorek liczone z ziarna (common/forest.glsl = world::placeTree) ->
 // instancje klastrowe drzew geometrycznych (setClusterKinds). Reszta (hierarchia LOD, Hi-Z, cienie, wiatr,
 // wektory ruchu) to zwykly potok klastrow.
+// Najdalszy las (1.11, world/ForestProxy.h) nie ma instancji: kolumny koron chunka wypiekane na GPU z tych samych
+// regul rozmieszczenia (forest_proxy_bake.comp, tylko po zmianie), wezly kolumn w kadrze trafiaja na liste wokseli
+// ClusterRenderer (etap 4 tree_cull.comp).
 class TreeRenderer {
 public:
     static constexpr std::uint32_t kClusterInstanceCapacity = 1u << 17;
@@ -67,6 +80,14 @@ public:
     void setClusterKinds(std::span<const ClusterTreeKind> kinds);
     [[nodiscard]] bool hasClusterKinds() const { return m_clusterKinds.buffer != VK_NULL_HANDLE; }
 
+    // Korony gatunkow z gory (kolejnosc jak setClusterKinds) - zrodlo wypiekania dalekiego lasu.
+    void setCanopyMaps(std::span<const geometry::CanopyMap> maps);
+    // Lista chunkow dalekiego lasu tej klatki (ClusterParams::forestProxies), 0 = brak. Po prepare.
+    [[nodiscard]] VkDeviceAddress proxyChunks() const { return m_proxyActive ? m_proxyList : 0; }
+    // Przebieg 2 Hi-Z (Renderer::setOcclusionPass) i rysowanie wezlow odslonietych w tej klatce (po beginTransparentPass).
+    void cullOccluded(VkCommandBuffer cmd);
+    void renderOccluded(VkCommandBuffer cmd);
+
     // Poza przebiegami, po setFrameUniforms i przed ClusterRenderer::prepare: wybor komorek (compute).
     void prepare(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const world::WorldPos& camera,
                  const TreeParams& params);
@@ -82,9 +103,28 @@ private:
         std::uint32_t cells = 0;
         VkDeviceAddress terrainVertices = 0;
         int terrainResolution = 0;
+        glm::vec2 heights{0.0f};      // zakres wysokosci siatki chunka (m od naroznika)
+        std::uint32_t version = 0;    // siatka terenu / lasu (kolejne wczytania)
+        // Daleki las: zostaje po zmianie LOD terenu do nastepnego wypieczenia.
+        std::uint64_t mask = 0;       // world::forestProxyCells
+        GpuBuffer proxy;              // common/cluster.glsl: ForestProxyData
+        VkDeviceSize proxyBytes = 0;
+        int finest = 3;               // najdrobniejszy poziom w proxy (3 = brak)
+        std::uint32_t bakedVersion = 0;
+        float bakedDensity = 0.0f;
+        std::uint32_t bakedMaps = 0;
+    };
+    struct Item { // chunk na liscie klatki
+        Entry* entry;
+        double distance; // w poziomie (m)
+        int wanted;      // potrzebny najdrobniejszy poziom, 3 = proxy niepotrzebne
     };
 
     void copyStats(VkCommandBuffer cmd);
+    void createProxyPipeline();
+    void destroyProxy(Entry& e);
+    [[nodiscard]] int wantedProxyLevel(const Entry& e, double nearest, double farthest, const TreeParams& params) const;
+    void bakeProxies(VkCommandBuffer cmd, const std::vector<std::pair<Entry*, std::uint32_t>>& bakes, float density);
 
     Renderer& m_renderer;
     double m_chunkSize;
@@ -100,6 +140,19 @@ private:
 
     VkPipelineLayout m_cullLayout = VK_NULL_HANDLE;
     VkPipeline m_cull = VK_NULL_HANDLE;
+
+    // Daleki las (1.11).
+    GpuBuffer m_canopy;  // forest_proxy_bake.comp: CanopyKinds
+    std::uint32_t m_canopyVersion = 0;
+    GpuBuffer m_scratch; // kolumny 2 m wypiekanych chunkow (kBakesPerFrame)
+    VkPipelineLayout m_bakeLayout = VK_NULL_HANDLE, m_proxyLayout = VK_NULL_HANDLE;
+    VkPipeline m_bake = VK_NULL_HANDLE, m_proxyPipeline = VK_NULL_HANDLE; // m_proxyPipeline: przebieg 2 (zalezy od MSAA)
+    VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
+    VkDeviceAddress m_proxyList = 0;
+    bool m_proxyActive = false, m_proxySecond = false, m_hadProxies = false;
+    std::vector<Item> m_items;
+    std::uint32_t m_version = 0;
+    std::uint32_t m_listCount = 0;
 
     std::unordered_map<world::ChunkCoord, Entry, world::ChunkCoordHash> m_chunks;
     std::array<std::uint32_t, 30> m_cullPush{}; // CullPush z prepare (dla generateClusterInstances)

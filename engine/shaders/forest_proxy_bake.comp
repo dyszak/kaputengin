@@ -1,0 +1,170 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#include "common/forest.glsl"
+#include "common/cluster.glsl"
+#include "common/forest_proxy.glsl"
+
+// Wypiekanie dalekiego lasu chunka (1.11, TreeRenderer) - tylko po zmianie siatki terenu, gestosci albo potrzebnego
+// poziomu. Etapy (pc.cfg.x):
+//   0 - rozlozenie: watek = kandydat drzewa chunka i pasa sasiednich chunkow (te same reguly co instancje:
+//       forestPlace). Drzewo wpisuje kolumny 2 m pod korona do tablicy 128 x 128: jeden losowy pionowy promien na kolumne
+//       (wspolny dla wszystkich drzew), gora i dol z mapy korony gatunku (geometry::CanopyMap).
+//       atomicMax(gora 14 b | atrybuty 17 b), atomicMin(dol 16 b | brak pnia 1 b).
+//   1 - pakowanie: grupa = wezel, watek = kolumna. Kolumna poziomu l wybiera jedna z 2^l x 2^l kolumn 2 m;
+//       jest pelna z prawdopodobienstwem rownym najwiekszemu z kryc (z gory, z boku w x i w z).
+
+layout(local_size_x = 256) in;
+
+const uint kColumns = 128u; // kolumny 2 m na bok chunka
+const int kMargin = 4;      // kandydaci poza chunkiem (kForestCrownReach / kTreeSpacing)
+
+struct CanopyKind { // geometry::CanopyMap
+    vec4 info;      // x: polowa szerokosci mapy, y: wysokosc, z: promien pnia, w: poczatek korony (ulamek)
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer CanopyKinds {
+    CanopyKind kinds[32];
+    uvec2 texels[]; // 32 x 32 na rodzaj
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Scratch {
+    uint top[kColumns * kColumns];
+    uint bottom[kColumns * kColumns];
+};
+
+layout(push_constant) uniform Push {
+    uvec4 cfg;     // x: etap, y: ziarno lasu, z: najdrobniejszy poziom, w: indeks chunka
+    vec4 params;   // x: gestosc lasu, y: margines pasa wysokosci (najwyzsze drzewo, m)
+    uvec2 chunks;
+    uvec2 canopy;
+    uvec2 scratch;
+    uvec2 data;    // ForestProxyData chunka
+    uvec2 mask;
+} pc;
+
+uint columnHash(ivec2 world) { return clusterHash(uint(world.x) * 0x8DA6B343u ^ uint(world.y) * 0xD8163841u); }
+
+void splat(ForestChunk ch) {
+    const int side = int(ch.cells * kForestCellTrees) + 2 * kMargin;
+    int id = int(gl_GlobalInvocationID.x);
+    if (id >= side * side) return;
+    ForestTree tr;
+    if (!forestPlace(ch, pc.cfg.y, id % side - kMargin, id / side - kMargin, tr) || tr.presence >= pc.params.x) return;
+    if (!forestInProxy(tr.geoKind)) return;
+    uint type = tr.geoKind / kTreeTypeVariants;
+    CanopyKinds maps = CanopyKinds(pc.canopy);
+    vec4 kind = maps.kinds[tr.geoKind].info;
+    if (kind.y <= 0.0) return;
+    Scratch sc = Scratch(pc.scratch);
+    float low = ch.heights.x, span = ch.heights.y - ch.heights.x;
+    float c = cos(tr.rotation), s = sin(tr.rotation);
+    float reach = kind.x * tr.scale * 1.4142136;
+    ivec2 a = max(ivec2(floor((tr.local.xz - reach) * 0.5)), ivec2(0));
+    ivec2 b = min(ivec2(floor((tr.local.xz + reach) * 0.5)), ivec2(kColumns - 1u));
+    ivec2 root = ivec2(floor(tr.local.xz * 0.5));
+    for (int z = a.y; z <= b.y; ++z)
+        for (int x = a.x; x <= b.x; ++x) {
+            uint h = columnHash(ch.coord * int(kColumns) + ivec2(x, z));
+            vec2 p = (vec2(x, z) + vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0) * 2.0 - tr.local.xz;
+            vec2 q = vec2(p.x * c - p.y * s, p.x * s + p.y * c) / tr.scale; // odwrotny obrot wokol Y
+            ivec2 texel = ivec2(floor((q / kind.x * 0.5 + 0.5) * 32.0));
+            uvec2 crown = uvec2(0u);
+            if (all(greaterThanEqual(texel, ivec2(0))) && all(lessThan(texel, ivec2(32))))
+                crown = maps.texels[tr.geoKind * 1024u + uint(texel.y * 32 + texel.x)];
+            bool present = (crown.x & 0xFFFFu) != 0u;
+            // Pien: kolumna nasady siega ziemi z prawdopodobienstwem srednica / szerokosc kolumny (krycie z boku).
+            bool trunk = x == root.x && z == root.y &&
+                         float(clusterHash(h) & 0xFFFFu) < min(kind.z * tr.scale * 0.5, 1.0) * 65536.0;
+            if (!present && !trunk) continue;
+            float topY = present ? float(crown.x & 0xFFFFu) / 65535.0 * kind.y : kind.y * mix(kind.w, 1.0, 0.7);
+            float bottomY = trunk ? 0.0 : float(crown.x >> 16) / 65535.0 * kind.y;
+            vec2 n = present ? vec2(float(crown.y & 255u), float((crown.y >> 8) & 255u)) / 127.0 - 1.0 : vec2(0.0);
+            n = vec2(n.x * c + n.y * s, -n.x * s + n.y * c);
+            uvec2 nb = uvec2(ivec2(round(clamp(n, -1.0, 1.0) * 15.0)) + 15);
+            uint top = uint(clamp((tr.local.y + topY * tr.scale - low) / span * 16383.0, 1.0, 16383.0));
+            uint bottom = uint(clamp((tr.local.y + bottomY * tr.scale - low) / span, 0.0, 1.0) * 65535.0);
+            uint tint = min(uint(tr.tint * 15.0 + 0.5), 15u);
+            uint i = uint(z) * kColumns + uint(x);
+            // Pien idzie z dolem, nie z gora: wyzsza korona sasiada nad nasada nie zamienia go w slup lisci.
+            atomicMax(sc.top[i], (top << 18) | nb.x | (nb.y << 5) | (type << 10) | (tint << 13));
+            atomicMin(sc.bottom[i], (bottom << 1) | (trunk ? 0u : 1u));
+        }
+}
+
+shared uint sLow, sHigh; // zakres wezla (1/65535 zakresu chunka)
+shared uint sTop[256], sBottom[256], sAttributes[256];
+
+void pack(ForestChunk ch) {
+    uint t = gl_LocalInvocationIndex, node = gl_WorkGroupID.x;
+    uint level;
+    uvec2 cell;
+    forestProxyNodeCell(node, level, cell);
+    ForestProxyData data = ForestProxyData(pc.data);
+    bool used = level >= pc.cfg.z && forestProxyOccupied(pc.mask, level, cell);
+    if (t == 0u) {
+        sLow = 0xFFFFFFFFu;
+        sHigh = 0u;
+    }
+    barrier();
+    if (!used) {
+        if (t == 0u) data.nodes[node] = ForestProxyNode(0.0, 0.0, 0u, 0u);
+        return;
+    }
+    Scratch sc = Scratch(pc.scratch);
+    uint n = 1u << level;
+    uvec2 col = cell * 16u + uvec2(t & 15u, t >> 4), first = col * n;
+    // Krycie grubszej kolumny: z gory (pelne / wszystkie) i z boku (rzedy z co najmniej jedna pelna).
+    uint filled = 0u, rowsX = 0u, rowsZ = 0u;
+    for (uint j = 0u; j < n; ++j)
+        for (uint i = 0u; i < n; ++i)
+            if (sc.top[(first.y + j) * kColumns + first.x + i] != 0u) {
+                ++filled;
+                rowsX |= 1u << j;
+                rowsZ |= 1u << i;
+            }
+    uint h = clusterHash(columnHash(ch.coord * int(kColumns / n) + ivec2(col)) + level);
+    float cover = max(float(filled) / float(n * n), float(max(bitCount(rowsX), bitCount(rowsZ))) / float(n));
+    sTop[t] = 0u;
+    if (float(h & 0xFFFFu) < cover * 65536.0) {
+        uint pick = (h >> 16) % filled;
+        for (uint k = 0u; k < n * n; ++k) {
+            uint i = (first.y + k / n) * kColumns + first.x + k % n;
+            uint v = sc.top[i];
+            if (v == 0u || pick-- != 0u) continue;
+            sTop[t] = (v >> 18) * 4u + 3u; // 14 -> 16 bitow
+            sBottom[t] = min(sc.bottom[i] >> 1, sTop[t]);
+            sAttributes[t] = (v & 0x1FFFFu) | ((~sc.bottom[i] & 1u) << 17);
+            atomicMin(sLow, sBottom[t]);
+            atomicMax(sHigh, sTop[t]);
+            break;
+        }
+    }
+    barrier();
+    uint page = 0u;
+    for (uint i = 0u; i < node; ++i) {
+        uint l;
+        uvec2 c;
+        forestProxyNodeCell(i, l, c);
+        if (l >= pc.cfg.z && forestProxyOccupied(pc.mask, l, c)) ++page;
+    }
+    float unit = (ch.heights.y - ch.heights.x) / 65535.0;
+    float range = max(float(sHigh - min(sLow, sHigh)), 1.0);
+    if (t == 0u)
+        data.nodes[node] = sHigh == 0u ? ForestProxyNode(0.0, 0.0, 0u, 0u)
+                                       : ForestProxyNode(ch.heights.x + float(sLow) * unit, range * unit, page + 1u, 0u);
+    uint bits = 0u;
+    if (sTop[t] != 0u) { // world::encodeForestColumn
+        uint top = uint(clamp(ceil(float(sTop[t] - sLow) / range * 255.0 - 1e-3), 0.0, 255.0));
+        float thickness = float(top) / 255.0 - float(sBottom[t] - sLow) / range;
+        uint a = sAttributes[t];
+        bits = top | (uint(clamp(ceil(thickness * 63.0 - 1e-3), 1.0, 63.0)) << 8) | ((a & 1023u) << 14) |
+               (((a >> 10) & 7u) << 24) | (((a >> 13) & 15u) << 27) | ((a >> 17) << 31);
+    }
+    data.columns[page * 256u + t] = bits;
+}
+
+void main() {
+    ForestChunk ch = ForestChunks(pc.chunks).chunks[pc.cfg.w];
+    if (pc.cfg.x == 0u) splat(ch);
+    else pack(ch);
+}

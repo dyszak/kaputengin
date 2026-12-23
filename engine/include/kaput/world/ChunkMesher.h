@@ -23,6 +23,7 @@ struct ChunkMeshData {
     float minY = 0.0f;
     float maxY = 0.0f;
     std::vector<glm::vec4> forest; // siatka lasu (world::forestGrid: probki; WorldStreamer z forestGrid = true)
+    std::uint64_t forestCells = 0; // komorki 32 m z koronami dalekiego lasu (world::forestProxyCells, 1.11)
 };
 
 // Buduje siatke terenu dla chunka. Rozdzielczosc = baseResolution >> lod.

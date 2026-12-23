@@ -123,7 +123,11 @@ void WorldStreamer::submit(const Request& request) {
 
         if (shared->cancelled.load()) return;
         ChunkMeshData mesh = buildChunkMesh(*terrain, coord, lod, chunkSize, baseRes);
-        if (forest) mesh.forest = forestGrid(*terrain, coord, chunkSize).samples;
+        if (forest) {
+            ForestGrid grid = forestGrid(*terrain, coord, chunkSize);
+            mesh.forestCells = forestProxyCells(forestSeed(*terrain), coord, grid, chunkSize);
+            mesh.forest = std::move(grid.samples);
+        }
         std::lock_guard lock(shared->mutex);
         shared->results.push_back({ticket, std::move(mesh)});
     });
