@@ -151,7 +151,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterStat
     uvec4 generatedInfo;           // x: indeks pierwszej, y: pojemnosc, z: przepelnienia (kClusterOverflow*)
     uvec4 voxelDispatch;           // 1.10: {grupy X, grupy Y, 1, zarezerwowane wpisy} - grupa = 2 wpisy po 32 piksele
     uvec4 voxelInfo;               // x: pojemnosc listy wpisow, y: prog (rozmiar woksela, ulamek wysokosci ekranu,
-                                   // bity float), z: 0 = wylaczone, inaczej 1 + najdrobniejszy poziom wokseli,
+                                   // bity float), z: 0 = wylaczone, inaczej 1 + najdrobniejszy poziom wokseli
+                                   // | najdrobniejszy dla odslonietych << 8 | ile oktantow odslonietych << 16 (1.10c),
                                    // w: instancje rysowane wokselami
     uvec4 voxelPool;               // xy: adres puli wokseli (VoxelPool), z: liczba wpisow (koniec udanych), w: pierwszy
                                    // element items listy wpisow (wpis = 2 elementy)

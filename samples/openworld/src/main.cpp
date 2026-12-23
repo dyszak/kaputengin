@@ -445,6 +445,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--part-clusters")) config.graphics.partClusters = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--cluster-vis")) config.graphics.visibilityBuffer = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--voxels")) config.graphics.farVoxels = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--near-voxels")) config.graphics.nearVoxels = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--voxel-px")) config.graphics.voxelPixels = static_cast<float>(std::atof(argv[i + 1]));
         Engine engine(config);
         OpenWorldSample app;

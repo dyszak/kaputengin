@@ -231,12 +231,16 @@
        test głębi, marsz tylko 1,3 mln z 5 mln, z czego 2/3 to prześwity korony); wpisy po 32 piksele (osnowa, dwa
        na grupę: −10% wątków); podgląd klastrów w openworld także dla lasu świata. Sprawdzone i odrzucone (pomiary
        w `docs/PERFORMANCE.md`): kolejność bliskie → dalekie (bez zmian), woksele od poziomu 1 (nad lasem −0,7…−1,1 ms,
-       w środku lasu +0,3…+1,5 ms – zostaje poziom 2), woksele w cieniach (dalekie drzewa to +0,05 ms cieni), kolor
+       w środku lasu drożej – zostaje poziom 2, dokładniej w 1.10c), woksele w cieniach (dalekie drzewa to +0,05 ms cieni), kolor
        (średnia lasu zgodna z trójkątami w 1–3 jednostkach).
-     - [ ] 1.10c **Przejście świadome zasłonięcia** – woksele bliżej (poziom 1) tylko dla drzew niezasłoniętych
-       (las widziany z góry), per węzeł hierarchii zamiast per instancja; przy imporcie modeli – woksele modeli
-       (zasoby bez danych drzew, kolor instancji); cienie z wokseli razem ze stronami VSM (1.12). Daleki las
-       (49 tys. drzew wokselami na Epickiej w horyzoncie, ~1 ms) przejmie proxy 1.11.
+     - [x] 1.10c **Przejście świadome zasłonięcia** – woksele bliżej (poziom 1, drzewa do ~32 px) tylko dla drzew,
+       których co najmniej 4 z 8 oktantów nie są zasłonięte wg Hi-Z poprzedniej klatki, a wiatr rusza je o mniej niż
+       próg; `GraphicsSettings::nearVoxels` (Wysoka, Epicka). Etapy klastrów nad lasem −0,4 ms, w lesie bez zmian,
+       z wysoka +0,1…+0,2 ms (do przejęcia przez proxy 1.11). Listy klastrów kadru i wokseli powiększone pod 4K.
+       Nadal per instancja: drzewo ≤ 32 px ma we wszystkich węzłach prawie ten sam błąd na ekranie, przejście
+       per węzeł ma sens dopiero dla dużych modeli.
+     - [ ] 1.10d **Woksele modeli** (po imporcie modeli) – zasoby bez danych drzew, kolor instancji, przejście per węzeł
+       hierarchii dla dużych modeli; cienie z wokseli razem ze stronami VSM (1.12).
    - [ ] 1.11 **Proxy bez danych instancji** – najdalszy las (od ~1–2 km) to jedna reprezentacja na komórkę:
      woksele komórki (pokrycie i kolor lasu) liczone na GPU z rozmieszczenia (1.6), bez ani jednej instancji;
      koszt jak teren, niezależny od liczby drzew. Ciągłe przejście proxy ↔ drzewa przez błąd w pikselach.

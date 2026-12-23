@@ -410,9 +410,38 @@ przez prześwity korony. Koszt to przede wszystkim marsz i opóźnienia pamięci
 |---|---|
 | Wpisy 32 px zamiast 64 (osnowa na wpis) | wątki −8…−12% (Epic horyzont 7,19 → 6,34 mln), czas wokseli bez zmian – zostaje |
 | Bliskie wpisy przed dalekimi (dwa dispatche) | 0,86 vs 0,87 ms – bez zmian (test głębi już odcina 62%), wycofane |
-| Woksele od poziomu 1 (drzewa ≤ ~32 px) | High nad lasem 8,97 → 8,55 ms, Epic 17,69 → 16,57 ms; Epic w lesie 14,3 → 15,8 ms – zostaje poziom 2 |
+| Woksele od poziomu 1 (drzewa ≤ ~32 px) | High nad lasem 8,97 → 8,55 ms, Epic 17,69 → 16,57 ms; Epic w lesie 14,3 → 15,8 ms (głównie szum całej klatki – dokładniej w 1.10c: +0,1…+0,2 ms) – zostaje poziom 2 |
 | Cienie dalekich drzew (Epic horyzont, `--trees` 2500 / 600 / 0) | cienie 1,73 / 1,68 / 0,48 ms – dalekie drzewa +0,05 ms, woksele w cieniach zbędne |
 | Kolor (średnie RGB lasu, trójkąty → woksele) | horyzont 44,6/70,4/47,7 → 44,8/67,8/47,7; z góry 50,9/78,7/49,7 → 51,1/77,4/49,7 |
 
 Ujęcie „nad lasem”: `--camera -3470 70 -3250 90 -3`. Daleki las (drzewa za 600 m) na Epickiej w horyzoncie
 kosztuje razem 1,9 ms, z tego woksele 1,04 ms (49 tys. drzew) – to zastąpi proxy bez instancji (1.11).
+
+## 1.10c – bliższe woksele dla drzew niezasłoniętych
+
+Różnice są mniejsze niż szum całej klatki (±1 ms), więc mierzona jest **suma etapów klastrów** (wybór + raster +
+woksele + cieniowanie), warianty na przemian, mediana z 3 powtórzeń (szum ±0,05–0,1 ms), 1600×900:
+
+| Ujęcie | Poziom 2 (1.10b) | Poziom 1 dla wszystkich | Poziom 1, ≥ 4 z 8 oktantów widocznych |
+|---|---|---|---|
+| Epic, nad lasem | 3.63 | 3.14 | **3.23** |
+| Epic, skraj lasu | 3.84 | 3.77 | **3.69** |
+| Epic, las z bliska | 2.17 | 2.29 | **2.12** |
+| Epic, z góry | 1.12 | 1.27 | **1.25** |
+| Epic, horyzont | 1.53 | 1.72 | **1.74** |
+| High, nad lasem | 3.34 | 2.83 | **2.95** |
+| High, skraj lasu (duży szum) | 3.43 | 3.44 | **3.58** |
+| High, las z bliska | 2.00 | 2.18 | **1.98** |
+
+- **Zysk tam, gdzie najdrożej**: nad lasem −0,4 ms (raster 2,9 → 2,2 ms, woksele +0,3 ms); w lesie warunek zasłonięcia
+  usuwa stratę (+0,1…+0,2 ms bez warunku). Koszt: +0,1…+0,2 ms w tanich ujęciach z wysoka (promienie idą przez całe
+  korony, nic ich nie zasłania) – ten las przejmie proxy (1.11).
+- **Próg oktantów** 2 / 3 / 4: nad lasem 3,26 / 3,26 / 3,28 ms, w lesie (2 / 4) 2,24 / 2,25 ms – bez różnicy, zostaje 4
+  (najmniej drzew bliższymi wokselami). Poziom 0 odrzucony (w lesie +0,3 ms). Średnia (próg 1,5 px): +0,3…+0,4 ms nad
+  lasem i w lesie – wyłączone.
+- **Bez migania**: zmiany kierunku jasności pikseli w 16 klatkach, nieruchoma kamera, gęstość 2, bez wiatru: 529–922
+  bez bliższych wokseli, 499–986 z nimi (skraj lasu 25,5 → 22,9 tys.) – wybór nie skacze widocznie, histereza zbędna.
+- **4K** (`--scale 2.4`, Epicka): nad lasem przepełniała się lista klastrów kadru (błąd sprzed 1.10c: 372 tys. klastrów,
+  rysowanych 306 tys., reszta wypadała losowo) – `kDrawCapacity` 2^20 (+8 MB); wystarcza też przy gęstości 2 (495 tys.).
+  Lista wokseli 2^20 (+8 MB): wystarcza przy gęstości 1 (horyzont ~805 tys. wpisów); przy gęstości 2 w horyzoncie
+  pełna – nadmiar drzew rysują trójkąty, nic nie znika.

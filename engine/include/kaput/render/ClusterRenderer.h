@@ -53,7 +53,9 @@ struct ClusterParams {
                                   // (tylko z buforem widocznosci)
     float voxelPixels = 1.0f;     // prog: woksel na ekranie <= tyle px (poziom o najwiekszych takich wokselach)
     std::uint32_t voxelMinLevel = 2; // najdrobniejszy poziom wokseli - przejscie dopiero, gdy ten poziom spelnia prog
-                                     // (blizej woksele kosztuja wiecej niz trojkaty: promienie ~ piksele^2)
+                                     // (blizej woksele zaslonietych drzew kosztuja wiecej niz trojkaty)
+    std::uint32_t voxelNearLevel = 2;   // jw. dla drzew odslonietych wg Hi-Z poprzedniej klatki (1.10c); >= voxelMinLevel = bez
+    std::uint32_t voxelNearVisible = 4; // odsloniete = co najmniej tyle z 8 oktantow pudelka wokseli
 };
 
 struct ClusterRenderStats {
@@ -166,10 +168,10 @@ public:
     // Pojemnosci list (wpisy po 8 B). Przepelnienie = klastry wypadaja losowo co klatke (miganie), stad zapas:
     // gesty las (gestosc 2, Epicka, z bliska) to ~170 tys. klastrow kadru i ~270 tys. w kaskadach (1.9c).
     static constexpr std::uint32_t kQueueCapacity = 1u << 18;
-    static constexpr std::uint32_t kDrawCapacity = 1u << 19;   // polowa raster sprzetowy, polowa programowy
+    static constexpr std::uint32_t kDrawCapacity = 1u << 20;   // polowa raster sprzetowy, polowa programowy (4K nad lasem: 370-500 tys.)
     static constexpr std::uint32_t kShadowCapacity = 1u << 18; // na kaskade (polowa strona slonca, polowa reszta)
     static constexpr std::uint32_t kOccludedCapacity = 1u << 18;
-    static constexpr std::uint32_t kVoxelCapacity = 1u << 19; // wpisy wokseli (32 piksele dalekiej instancji kazdy)
+    static constexpr std::uint32_t kVoxelCapacity = 1u << 20; // wpisy wokseli (32 piksele dalekiej instancji kazdy)
     static constexpr std::uint32_t kStages = 24; // common/cluster.glsl: kClusterStages
 
 private:

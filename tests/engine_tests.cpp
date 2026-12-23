@@ -1783,6 +1783,9 @@ void surfaceEffects() {
     CHECK(GraphicsSettings{}.farVoxels && !graphicsPreset(GraphicsQuality::Low).farVoxels &&
           graphicsPreset(GraphicsQuality::Medium).farVoxels && graphicsPreset(GraphicsQuality::Epic).farVoxels);
     CHECK(graphicsPreset(GraphicsQuality::Low).voxelPixels > graphicsPreset(GraphicsQuality::Epic).voxelPixels);
+    // Blizsze woksele (1.10c): tylko przy progu 1 px - przy wiekszym (Srednia) kosztuja wiecej niz trojkaty.
+    for (GraphicsQuality q : {GraphicsQuality::Low, GraphicsQuality::Medium, GraphicsQuality::High, GraphicsQuality::Epic})
+        CHECK(graphicsPreset(q).nearVoxels == (graphicsPreset(q).voxelPixels <= 1.0f));
     GraphicsSettings tinyVoxels;
     tinyVoxels.voxelPixels = 0.0f;
     CHECK(sanitized(tinyVoxels).voxelPixels == 0.25f);

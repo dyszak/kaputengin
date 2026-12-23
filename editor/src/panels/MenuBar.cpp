@@ -308,6 +308,10 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Od jakiej odległości drzewo staje się wokselami: gdy najdrobniejszy woksel ma na ekranie\n"
                                   "najwyżej tyle pikseli. Większy próg = woksele bliżej (mniej szczegółów).");
+            ImGui::MenuItem("Bliższe woksele", nullptr, &custom.nearVoxels, custom.farVoxels);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Drzewa niezasłonięte przez inne przechodzą na woksele dwa razy bliżej. Szybciej, gdy las\n"
+                                  "widać z góry; w środku lasu bez zmian. Wymaga odrzucania zasłoniętych.");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;

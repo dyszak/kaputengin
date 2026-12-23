@@ -275,7 +275,7 @@ Renderer::endFrame                    submit + present
     w tych samych zadaniach co siatka); `rebuildPool` skleja pule (`VoxelPool`: nagłówek z przesunięciami sekcji,
     `ClusterAsset::voxels` = pierwszy poziom | liczba << 24). Etap 0 `cluster_cull.comp` (`emitVoxels`): instancja
     w kadrze, bez materiału i ruchu, poziom ≥ `ClusterParams::voxelMinLevel` (2 – drzewo ≲ 16 wokseli na ekranie;
-    bliżej trójkąty są tańsze) z wokselem ≤ `voxelPixels` px, nie zasłonięta wg Hi-Z poprzedniej klatki → najgrubszy
+    bliżej tylko drzewa niezasłonięte, 1.10c niżej) z wokselem ≤ `voxelPixels` px, nie zasłonięta wg Hi-Z poprzedniej klatki → najgrubszy
     taki poziom, prostokąt ciasnego pudełka na ekranie (≤ 256 px) → wpisy po 32 piksele na liście wokseli (dwa
     elementy `items`, `ClusterState::voxelDispatch/voxelInfo/voxelPool`, dispatch 2D, grupa = 2 wpisy = 2 osnowy); korzenie BVH idą wtedy
     tylko do cieni (bit `kClusterNoView` – etap 1 pomija kadr). `cluster_voxel.comp` (w `rasterize` po rastrze
@@ -285,7 +285,13 @@ Renderer::endFrame                    submit + present
     (`cluster_pixel.glsl: clusterResolveVoxel`, pula w `ResolvePush::voxels`) powtarza marsz → woksel; pozycja
     z głębi, `extra.w` = powierzchnia + AO jak wierzchołki drzew, `uv.x` = skrót woksela (kolor liścia),
     `ClusterPixel::voxel`. Klasyfikacja: bit materiału 0, bez wektorów ruchu (woksele bez wiatru – tylko ruch
-    kamery); podgląd: pomarańczowe. Przełącznik `GraphicsSettings::farVoxels` + `voxelPixels` (Średnia–Epicka);
+    kamery); podgląd: pomarańczowe. Przełącznik `GraphicsSettings::farVoxels` + `voxelPixels` (Średnia–Epicka).
+    **Bliższe woksele** (1.10c, `GraphicsSettings::nearVoxels`, Wysoka i Epicka): poziom 1 (`voxelNearLevel`, drzewo
+    ≲ 32 px) tylko, gdy co najmniej `voxelNearVisible` (4) z 8 oktantów pudełka wokseli nie jest zasłonięte wg
+    piramidy poprzedniej klatki (`voxelVisibleOctants`) i wychylenie na wietrze (`clusterWindReach`) jest mniejsze
+    od progu – woksele stoją, więc krzewy zostają trójkątami, dopóki ich ruch widać. Zasłonięte drzewo taniej
+    narysują trójkąty (Hi-Z odrzuca klaster po klastrze, promień szedłby przez cały prostokąt). To wybór postaci,
+    nie odrzucanie: błąd testu niczego nie usuwa z kadru. Pełna lista wpisów (`kVoxelCapacity` 2^20) → trójkąty;
   - **koszt**: `treeDistance` w presetach (Niska 500 m … Epicka 2,5 km); szczegółowość dobiera błąd klastrów
     (`clusterError`, `clusterShadowError`, `foliageShadowError`); nadmiar instancji ponad pojemność jest pomijany.
     Fizyka stawia pnie drzew geometrycznych (`geometry::treeTrunk` – promień i wysokość do pierwszych gałęzi bez

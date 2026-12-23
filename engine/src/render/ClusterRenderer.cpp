@@ -695,7 +695,8 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     std::uint32_t voxelThresholdBits = 0;
     std::memcpy(&voxelThresholdBits, &voxelThreshold, sizeof(voxelThresholdBits));
     header.voxelDispatch = glm::uvec4(0u, 0u, 1u, 0u); // x, y = atomicMax w etapie 0 (pusta lista - zero grup)
-    header.voxelInfo = glm::uvec4(kVoxelCapacity, voxelThresholdBits, m_voxels ? 1u + params.voxelMinLevel : 0u, 0u);
+    const std::uint32_t voxelLevels = (1u + params.voxelMinLevel) | (params.voxelNearLevel << 8) | (params.voxelNearVisible << 16);
+    header.voxelInfo = glm::uvec4(kVoxelCapacity, voxelThresholdBits, m_voxels ? voxelLevels : 0u, 0u);
     if (m_voxelPool) {
         const VkDeviceAddress pool = m_renderer.bufferAddress(m_voxelPool);
         header.voxelPool = glm::uvec4(static_cast<std::uint32_t>(pool & 0xffffffffu), static_cast<std::uint32_t>(pool >> 32), 0u,

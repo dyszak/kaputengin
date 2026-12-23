@@ -52,6 +52,8 @@ struct GraphicsSettings {
                                         // koszt jak trojkaty (oddaja raster i wybor klastrow); Niska bez (krotki las)
     float voxelPixels = 1.0f;           // prog wokseli: najdrobniejszy woksel drzewa na ekranie <= tyle px; wiecej =
                                         // woksele blizej (taniej, mniej szczegolow)
+    bool nearVoxels = true;             // 1.10c: woksele juz dla drzew do ~32 px (zamiast ~16), jesli nie sa w wiekszosci
+                                        // zasloniete; przy voxelPixels > 1 (Srednia) drozsze niz trojkaty
 };
 
 inline const char* qualityName(GraphicsQuality q) {
@@ -73,24 +75,28 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s.foliageShadowError = 6.0f;
         s.farVoxels = false;
         s.voxelPixels = 1.5f;
+        s.nearVoxels = false;
         break;
     case GraphicsQuality::Medium:
         s = {q, 1, 0.75f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f, true, false, 0.004f, 900.0f, true, 1.5f, true, 3.0f}; // upscaling TAA
         s.foliageShadowError = 4.0f;
         s.farVoxels = true;
         s.voxelPixels = 1.5f;
+        s.nearVoxels = false;
         break;
     case GraphicsQuality::High:
         s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12, 70.0f, 45.0f, true, true, 0.0025f, 1500.0f, true, 1.0f, true, 2.0f};
         s.foliageShadowError = 3.0f;
         s.farVoxels = true;
         s.voxelPixels = 1.0f;
+        s.nearVoxels = true;
         break;
     case GraphicsQuality::Epic:
         s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16, 110.0f, 70.0f, true, true, 0.0015f, 2500.0f, true, 1.0f, true, 1.5f};
         s.foliageShadowError = 2.0f;
         s.farVoxels = true;
         s.voxelPixels = 1.0f;
+        s.nearVoxels = true;
         break;
     default:
         break;

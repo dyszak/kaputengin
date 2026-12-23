@@ -287,7 +287,8 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                       .softwareRaster = m_renderer.graphics().softwareRaster,
                                       .minObjectSize = m_renderer.graphics().minObjectSize,
                                       .voxels = m_renderer.graphics().farVoxels,
-                                      .voxelPixels = m_renderer.graphics().voxelPixels};
+                                      .voxelPixels = m_renderer.graphics().voxelPixels,
+                                      .voxelNearLevel = m_renderer.graphics().nearVoxels ? 1u : 2u};
     m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, camera.projection(aspect)[1][1],
                                std::max(camera.nearPlane, 0.01f), static_cast<float>(sceneExtent.height), clusterParams,
                                sceneCopy && m_renderer.hizHistoryValid());

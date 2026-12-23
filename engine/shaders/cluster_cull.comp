@@ -157,6 +157,23 @@ bool sphereOccluded(vec3 c, float r, mat4 viewProj) { return kaputHiZOccluded(c 
 // | (h - 1) << 24)). Bez cofania licznika przy przepelnieniu: zakresy ponizej udanych sa zawsze zapisane (licznik
 // tylko rosnie), liczba wpisow = koniec ostatniego udanego zakresu.
 const uint kVoxelMaxRect = 256u; // wiekszy prostokat (blisko) - trojkaty
+
+// Ile oktantow pudelka wokseli (0-8) nie jest na pewno zaslonietych wg piramidy poprzedniej klatki (1.10c).
+// Pudelko swiata obroconego oktantu (nie szescian wokol sfery): mniejszy obrys = drobniejszy mip piramidy, wynik mniej
+// zalezy od polozenia drzewa na siatce tekseli. Pelna korona zaslania wlasne tylne oktanty - odslonieta ma >= ~4.
+uint voxelVisibleOctants(ClusterInstance inst, vec3 lo, vec3 hi) {
+    vec3 quarter = (hi - lo) * 0.25;
+    vec3 e = quarter * clusterScale(inst);
+    vec3 h = abs(clusterRotate(inst.rotation, vec3(e.x, 0.0, 0.0))) + abs(clusterRotate(inst.rotation, vec3(0.0, e.y, 0.0))) +
+             abs(clusterRotate(inst.rotation, vec3(0.0, 0.0, e.z)));
+    uint n = 0u;
+    for (uint k = 0u; k < 8u; ++k) {
+        vec3 p = clusterToWorld(inst, lo + quarter * (vec3(k & 1u, (k >> 1) & 1u, (k >> 2) & 1u) * 2.0 + 1.0));
+        if (!kaputHiZOccluded(p - h, p + h, frame.prevViewProj)) ++n;
+    }
+    return n;
+}
+
 bool emitVoxels(uint i, ClusterInstance inst, ClusterAsset asset, vec3 c, float r) {
     ClusterState st = ClusterState(pc.state);
     uint levelCount = asset.voxels >> 24;
@@ -170,14 +187,25 @@ bool emitVoxels(uint i, ClusterInstance inst, ClusterAsset asset, vec3 c, float 
     float pixelScale = inst.posScale.w * pc.view.x * 0.5 / d;
     VoxelPool pool = VoxelPool(st.voxelPool.xy);
     uint first = asset.voxels & 0xFFFFFFu;
-    uint l = st.voxelInfo.z - 1u; // najdrobniejszy dozwolony poziom (drzewo najwyzej ~64 / 2^l wokseli na ekranie)
+    // Najdrobniejszy dozwolony poziom (drzewo najwyzej ~64 / 2^l wokseli na ekranie): dla kazdej instancji / blizej,
+    // tylko dla odslonietych (1.10c) - wymaga piramidy poprzedniej klatki.
+    uint freeLevel = (st.voxelInfo.z & 255u) - 1u;
+    uint l = pc.cfg.z == 1u ? min((st.voxelInfo.z >> 8) & 255u, freeLevel) : freeLevel;
     if (l >= levelCount || pool.levels[first + l].origin.w * pixelScale > frac) return false;
     while (l + 1u < levelCount && pool.levels[first + l + 1u].origin.w * pixelScale <= frac) ++l;
     VoxelLevel level = pool.levels[first + l];
+    vec3 boxLo = level.origin.xyz + voxelBoxLo(level) * level.origin.w, boxHi = level.origin.xyz + voxelBoxHi(level) * level.origin.w;
+    // Blizej niz prog ogolny: drzewo w wiekszosci zasloniete taniej narysuja trojkaty (Hi-Z odrzuca je klaster po
+    // klastrze), promienie wokseli szlyby przez caly prostokat. To tylko wybor postaci - nic nie znika z kadru.
+    // Woksele stoja na wietrze: blizej tylko, gdy wychylenie jest mniejsze od progu (krzewy kolysza sie o tyle samo
+    // metrow co drzewa, a ich woksele sa drobne - przeszlyby na woksele z widocznym zatrzymaniem ruchu).
+    if (l < freeLevel) {
+        float sway = clusterWindReach(inst, asset.bounds.y + asset.bounds.w) / inst.posScale.w * pixelScale;
+        if (sway > frac || voxelVisibleOctants(inst, boxLo, boxHi) < (st.voxelInfo.z >> 16)) return false;
+    }
     // Prostokat ciasnego pudelka wokseli poziomu (8 naroznikow) w pikselach, srodki pikseli jak raster.
     vec2 size = frame.viewport.xy;
     vec2 smin = vec2(1e9), smax = vec2(-1e9);
-    vec3 boxLo = level.origin.xyz + voxelBoxLo(level) * level.origin.w, boxHi = level.origin.xyz + voxelBoxHi(level) * level.origin.w;
     for (uint k = 0u; k < 8u; ++k) {
         vec3 corner = mix(boxLo, boxHi, vec3(k & 1u, (k >> 1) & 1u, (k >> 2) & 1u));
         vec4 clip = frame.viewProj * vec4(clusterToWorld(inst, corner), 1.0);
