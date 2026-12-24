@@ -191,7 +191,7 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             ImGui::MenuItem("Odbicia na wodzie (SSR)", nullptr, &custom.screenReflections);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Odbicia terenu i obiektów w wodzie i szkle (przestrzeń ekranu).");
             if (ImGui::BeginMenu("Chmury")) {
-                const std::pair<int, const char*> levels[] = {{0, "Płaskie (najszybsze)"}, {16, "Niska"}, {32, "Wysoka"}, {64, "Epicka"}};
+                const std::pair<int, const char*> levels[] = {{0, "Płaskie (najszybsze)"}, {16, "Niska"}, {32, "Wysoka"}, {48, "Epicka"}, {64, "Najwyższa"}};
                 for (const auto& [steps, label] : levels)
                     if (ImGui::MenuItem(label, nullptr, g.cloudSteps == steps)) custom.cloudSteps = steps;
                 ImGui::EndMenu();

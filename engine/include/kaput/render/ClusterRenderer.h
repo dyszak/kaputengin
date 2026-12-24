@@ -248,7 +248,7 @@ private:
     bool m_software = false; // prepare: male klastry na liscie rastra programowego
     bool m_voxels = false;   // prepare: dalekie instancje wokselami (rasterize musi wykonac raymarching)
     bool m_proxies = false;  // prepare: daleki las na tej samej liscie wpisow (1.11)
-    float m_softwarePixels = 8.0f; // dobrany pomiarem (PERFORMANCE.md, 1.7d)
+    float m_softwarePixels = 32.0f; // dobrany pomiarem (PERFORMANCE.md, 1.11b); promien, trojkat <= kMaxSpan 64 px
     int m_debugView = 0;
     ClusterRenderStats m_stats, m_lastStats;
 };

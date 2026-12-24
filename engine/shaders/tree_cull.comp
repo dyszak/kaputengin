@@ -6,6 +6,7 @@
 #include "common/forest.glsl"
 #include "common/cluster.glsl"
 #include "common/forest_proxy.glsl"
+#include "common/shadow_cull.glsl"
 
 // Las swiata w wirtualnej geometrii (GPU-driven, bez danych instancji z CPU). Etapy (pc.cfg.x):
 //   0 - komorki (TreeRenderer::prepare): watek na komorke lasu 32 x 32 m chunka w zasiegu. Obrys komorki (grunt
@@ -48,7 +49,6 @@ layout(push_constant) uniform Push {
     uvec2 state;
 } pc;
 
-const uint kCascades = 4u;
 const float kUnderstoryRange = 0.5; // najdluzszy zasieg krzewow i mlodych drzew (SceneRenderer::updateClusterForest: treeDistance x 0.25 / 0.5)
 
 bool inFrustum(vec3 c, float r) {
@@ -60,13 +60,6 @@ bool inFrustum(vec3 c, float r) {
     for (int i = 0; i < 5; ++i)
         if (dot(planes[i].xyz, c) + planes[i].w < -r * length(planes[i].xyz)) return false;
     return true;
-}
-
-bool inCascade(uint c, vec3 center, float radius) {
-    mat4 sm = frame.shadowMatrices[c];
-    vec4 s = sm * vec4(center, 1.0);
-    float r = radius * length(vec3(sm[0][0], sm[0][1], sm[0][2]));
-    return abs(s.x) <= 1.0 + r && abs(s.y) <= 1.0 + r;
 }
 
 // ---- etap 3: instancje klastrowe (common/cluster.glsl: ClusterInstance, ClusterInstanceExtra) ----
@@ -112,9 +105,7 @@ void clusterTrees() {
         float dist = max(length(center - pc.camera.xyz) - radius, 0.0);
         if (dist <= pc.params.x * k.info.y) {
             bool view = (item.z & 1u) != 0u && inFrustum(center, radius);
-            bool shadow = false;
-            if ((item.z & 2u) != 0u && dist < pc.params.z)
-                for (uint c = 0u; c < kCascades && !shadow; ++c) shadow = inCascade(c, center, radius);
+            bool shadow = (item.z & 2u) != 0u && dist < pc.params.z && shadowReceiverMask(center, radius, true) != 0u;
             emitTree = view || shadow;
         }
         if (emitTree) slot = atomicAdd(sGenCount, 1u);
@@ -281,9 +272,7 @@ void cells() {
     float radius = length(bmax - bmin) * 0.5;
 
     bool view = inFrustum(center, radius);
-    bool shadow = false;
-    if (pc.params.z > 0.0 && dist < pc.params.z)
-        for (uint c = 0u; c < kCascades && !shadow; ++c) shadow = inCascade(c, center, radius);
+    bool shadow = pc.params.z > 0.0 && dist < pc.params.z && shadowReceiverMask(center, radius, true) != 0u;
 
     uint flags = (view ? 1u : 0u) | (shadow ? 2u : 0u);
     if (flags == 0u) return;

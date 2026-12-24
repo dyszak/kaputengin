@@ -193,8 +193,8 @@ float kaputNoise2(vec2 p, float period) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// Zachmurzenie 0..1 w punkcie (wspolrzedne chmur xz w m). octaves: 1..4.
-float kaputCloudCoverage(vec2 xz, int octaves) {
+// Szum pogody 0..1 w punkcie (wspolrzedne chmur xz w m). octaves: 1..4.
+float kaputCloudWeather(vec2 xz, int octaves) {
     vec2 q = xz / kaputCloudScale;
     float sum = 0.0, amp = 0.5, norm = 0.0, period = kaputCloudPeriod;
     for (int o = 0; o < 4; ++o) {
@@ -205,25 +205,35 @@ float kaputCloudCoverage(vec2 xz, int octaves) {
         q *= 2.0;
         period *= 2.0;
     }
-    float w = sum / norm;
-    float cover = frame.cloudParams.x;
-    return clamp((w - mix(0.78, 0.22, cover)) * 3.2, 0.0, 1.0);
+    return sum / norm;
+}
+float kaputCloudThreshold() { return mix(0.78, 0.22, frame.cloudParams.x); } // szum pogody <= prog = bez chmur
+
+// Zachmurzenie 0..1 w punkcie (wspolrzedne chmur xz w m). octaves: 1..4.
+float kaputCloudCoverage(vec2 xz, int octaves) {
+    return clamp((kaputCloudWeather(xz, octaves) - kaputCloudThreshold()) * 3.2, 0.0, 1.0);
 }
 
-// Gestosc chmury (0..1) w punkcie (wspolrzedne chmur, y = wysokosc n.p.m.). detail = oktawy szumu 3D (0..2).
-float kaputCloudDensity(vec3 p, int weatherOctaves, int detail) {
+// Gestosc chmury (0..1) przy znanym zachmurzeniu c. Wczesne wyjscia sa scisle: reszta szumu nie moze juz dac > 0.
+float kaputCloudDensityAt(vec3 p, float c, int detail) {
     float h = (p.y - kaputCloudBottom) / (kaputCloudTop - kaputCloudBottom);
-    if (h <= 0.0 || h >= 1.0) return 0.0;
-    float c = kaputCloudCoverage(p.xz, weatherOctaves);
-    if (c <= 0.0) return 0.0;
+    if (h <= 0.0 || h >= 1.0 || c <= 0.0) return 0.0;
     // Kumulusy: plaska podstawa, zaokraglone wierzcholki - gestsze komorki siegaja wyzej.
     float base = c * smoothstep(0.0, 0.1, h) * (1.0 - smoothstep(0.25 + 0.7 * c, 1.0, h));
     if (detail <= 0) return base;
     // Okresy szumu 3D dziela okres chmur (1024 km): 1000 m -> 1024 komorki, 250 m -> 4096.
+    if (base <= (detail > 1 ? 0.0 : 0.105)) return 0.0; // 0.105 = (1 - 0.65 - 0.175) * 0.6
     float n = kaputNoise3(p / 1000.0, 1024.0) * 0.65;
+    if (base <= (0.65 - n) * 0.6) return 0.0; // drobny szum daje najwyzej 0.35
     if (detail > 1) n += kaputNoise3(p / 250.0 + vec3(0.0, frame.time.x * 0.004, 0.0), 4096.0) * 0.35;
     else n += 0.175;
     return clamp((base - (1.0 - n) * 0.6) * 2.5, 0.0, 1.0);
+}
+
+// Gestosc chmury (0..1) w punkcie (wspolrzedne chmur, y = wysokosc n.p.m.). detail = oktawy szumu 3D (0..2).
+float kaputCloudDensity(vec3 p, int weatherOctaves, int detail) {
+    if (p.y <= kaputCloudBottom || p.y >= kaputCloudTop) return 0.0;
+    return kaputCloudDensityAt(p, kaputCloudCoverage(p.xz, weatherOctaves), detail);
 }
 
 float kaputHg(float c, float g) { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5) * 0.25; }
@@ -279,10 +289,22 @@ vec4 kaputClouds(vec3 renderPos, vec3 dir, int steps, float jitter) {
     vec3 light = vec3(0.0);
     float trans = 1.0;
     const float sigma = 0.012; // tlumienie na metr przy gestosci 1
+    // Puste niebo: szum pogody (3 oktawy) zmienia sie najwyzej o kSlope na metr w poziomie (szum wartosci: 1.5 / komorke
+    // na os), wiec z zapasu do progu wiadomo, ile nastepnych krokow na pewno nie trafi w chmure. Pozycje probek bez zmian.
+    const float kSlope = 1.5 * 1.4143 * (0.5 + 0.25 * 2.0 + 0.125 * 4.0) / 0.875 / kaputCloudScale;
+    float slopePerStep = max(kSlope * length(dir.xz) * dt, 1e-6);
+    float threshold = kaputCloudThreshold();
     for (int i = 0; i < 320; ++i) {
         if (i >= n || trans < 0.03) break;
         vec3 p = ro + dir * t;
-        float d = kaputCloudDensity(p, 3, 2);
+        float weather = kaputCloudWeather(p.xz, 3) - threshold;
+        if (weather <= 0.0) {
+            int skip = int(min(-weather / slopePerStep, 320.0));
+            i += skip;
+            t += dt * float(skip + 1);
+            continue;
+        }
+        float d = kaputCloudDensityAt(p, min(weather * 3.2, 1.0), 2);
         if (d > 0.0) {
             // Cien w chmurze: kilka probek w strone slonca.
             float od = 0.0;
@@ -292,6 +314,7 @@ vec4 kaputClouds(vec3 renderPos, vec3 dir, int steps, float jitter) {
                 lp += sun * ls;
                 od += kaputCloudDensity(lp, 2, 1) * ls;
                 ls *= 1.9;
+                if (sigma * od > 7.0) break; // slonce i tak nie dochodzi (exp(-7) < 0.1%)
             }
             float h = (p.y - kaputCloudBottom) / (kaputCloudTop - kaputCloudBottom);
             float beer = exp(-sigma * od);

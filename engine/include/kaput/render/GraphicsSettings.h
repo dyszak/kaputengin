@@ -98,8 +98,8 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s.nearVoxels = true;
         break;
     case GraphicsQuality::Epic:
-        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 64, true, true, 16, 110.0f, 70.0f, true, true, 0.0015f, 2500.0f, true, 1.0f, true, 1.5f};
-        s.foliageShadowError = 2.0f;
+        s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 48, true, true, 16, 110.0f, 70.0f, true, true, 0.0015f, 2500.0f, true, 1.0f, true, 1.5f};
+        s.foliageShadowError = 3.0f;
         s.farVoxels = true;
         s.voxelPixels = 1.0f;
         s.nearVoxels = true;

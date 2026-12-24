@@ -196,8 +196,8 @@ Renderer::endFrame                    submit + present
   (0,3; większy = drobniejsze cięcie). Kora upraszcza się zwykle. Hak `custom_simplify` dokłada do
   `clusterlod.h` łatka `cmake/PatchClusterLod.cmake` (kopia w katalogu budowania, upstream bez zmian).
 - **Raster programowy klastrów** (1.7d, `cluster_raster.comp`): w `cluster_cull.comp` klaster kadru, którego
-  sfera ma na ekranie promień < `ClusterRenderer::softwareRasterPixels()` (8 px) i leży cała przed bliską
-  płaszczyzną, trafia do drugiej połowy listy kadru (`kClusterSoftwareCommand` = dispatch pośredni; pierwsza
+  sfera ma na ekranie promień < `ClusterRenderer::softwareRasterPixels()` (32 px, z rozciągnięciem perspektywy przy brzegach ekranu – trójkąt mieści się w `kMaxSpan`) i leży cała przed bliską
+  płaszczyzną, trafia do drugiej połowy listy kadru (`kClusterSoftwareCommand` = dispatch pośredni w wierszach po 512 grup, licznik w `w` – bez limitu 65 535; pierwsza
   połowa – raster sprzętowy). W `rasterize` po przebiegu sprzętowym: grupa 128 wątków na klaster, wierzchołki
   → pamięć wspólna, wątek = trójkąt (prostokąt obejmujący, środki pikseli, krawędzie włącznie, dwustronnie),
   `atomicMax` do bufora widoczności z tym samym id (numer wpisu na liście kadru)
@@ -213,11 +213,16 @@ Renderer::endFrame                    submit + present
   wątków, czyli co klatkę inne – miganie; bity przepełnienia (`ClusterState::generatedInfo.z`,
   `ClusterRenderStats::overflow`, też instancje generatora) pokazują statystyki widoku i log `openworld --bench`.
   Zasoby z liśćmi (`addMesh(..., foliage)`, `ClusterAsset::flags & 2`):
-  próg w tekselach × `GraphicsSettings::foliageShadowError` (push `raster.w`; presety 6/4/3/2) oraz pomijanie
+  próg w tekselach × `GraphicsSettings::foliageShadowError` (push `raster.w`; presety 6/4/3/3) oraz pomijanie
   dalszych kaskad – gdy odcinek od klastra wzdłuż −słońca na `kFoliageShadowReach` (40 m w pionie) leży cały bliżej
   kamery niż granica kaskady k−1, piksele z tym cieniem próbkują kaskady ≤ k−1 (wybór po odległości
   w `kaputSunShadow`), więc kaskady ≥ k go nie dostają. Zastrzeżenie: cień drzewa na urwisku dłuższy niż 40 m
   w pionie może zniknąć w dalszej kaskadzie.
+  **Odrzucanie rzucających cień** (1.11b, `shaders/common/shadow_cull.glsl: shadowReceiverMask` =
+  `math/ShadowCascades.cpp`, zmieniaj oba; test `graphics`): mapa kaskady obejmuje kulę wokół kawałka widoku, czyli
+  dużo więcej niż kadr. Obiekt trafia do kaskady tylko, gdy jego cień (odcinek od obiektu wzdłuż −słońca) może przeciąć
+  bryłę kamery i leży nie dalej niż granica kaskady. Test zachowawczy, z danych tej klatki (bez historii), wspólny
+  dla komórek lasu, drzew, instancji, węzłów i klastrów.
 - **Drzewa i krzewy** (`render/TreeRenderer`, `geometry/TreeGeometry`, `world/Vegetation`, `tree_cull.comp`,
   materiał `shaders/common/tree.glsl`, wiatr `shaders/common/cluster_wind.glsl`) – od 1.9c wyłącznie jako
   wirtualna geometria (bez impostorów, siatek LOD i kart liści z alpha testem):
@@ -316,7 +321,8 @@ Renderer::endFrame                    submit + present
     budowania siatki).
 - **Chmury wolumetryczne** (`frame.glsl`: `kaputClouds`, `cloudShadow`): warstwa 1500–3600 m n.p.m., gęstość
   z mapy „pogody” (szum 2D, próg wg `LightingSettings::cloudCover`) i szumu 3D (erozja), raymarching w `sky.frag`
-  (`GraphicsSettings::cloudSteps`: 0 = płaska warstwa, 16/32/64; więcej kroków przy horyzoncie), światło: słońce
+  (`GraphicsSettings::cloudSteps`: 0 = płaska warstwa, 16/32/48; więcej kroków przy horyzoncie; puste niebo
+  przeskakiwane – nachylenie szumu pogody jest ograniczone, więc zapas do progu mówi, ile kroków na pewno jest pustych), światło: słońce
   przez chmurę (Beer + powder, dwa płaty Henyeya-Greensteina) i otoczenie z nieba, perspektywa powietrzna. Szum
   okresowy w xz (1024 km), `FrameUniforms::cloudOrigin` = floating origin − wiatr modulo okres (precyzja float).
   Cienie chmur na ziemi (tani rzut 2D) są w `shadowFactor`, więc działają w terenie, Partach, wodzie i shaderach

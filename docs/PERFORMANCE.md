@@ -19,7 +19,11 @@ Każdy krok grafiki z `ROADMAP.md` (pkt 1) dopisuje tu pomiar na tych samych uj�
   - las z bliska: `-3560 30 -3250 90 -2` (kamera przy ziemi, las zasłania resztę),
   - z góry: `-3560 140 -3960 90 -12` (las po horyzont),
   - horyzont: `-3560 400 -3960 90 -3` (wysoko, wzrok na horyzont).
-  - nad lasem: `-3470 70 -3250 90 -3` (tuż nad koronami, las od bliska po horyzont).
+  - nad lasem: `-3470 70 -3250 90 -3` (tuż nad koronami, las od bliska po horyzont),
+  - skraj: `-3380 40 -3250 90 2` (wewnątrz lasu, liście tuż przed kamerą),
+  - korony: `-3470 85 -2928 90 -3` (między wierzchołkami gęstego lasu – najcięższe znalezione ujęcie, z `--fly`).
+- **Pomiar w locie** (`--fly <m/s>`): po wczytaniu kamera leci prosto przed siebie na stałej wysokości nad terenem;
+  log podaje też miejsce końca lotu. Dwie ostatnie kolumny tabeli: najdłuższa klatka (ms) i % klatek ponad 16,7 ms.
 
 Przykład:
 
@@ -62,8 +66,7 @@ Wnioski:
   impostory i tak są tanie. Przy pełnej geometrii (1.9) to odrzucanie zacznie mieć znaczenie.
 - **Zasięg drzew jest ograniczony zasięgiem terenu** (12 chunków): 5 km daje 1,9 mln miejsc. Las po horyzont
   wymaga taniego dalekiego terenu (1.14) i proxy komórek lasu (1.11).
-- Cel 1.11b: stałe 60 FPS (16,7 ms) na Epickiej z gęstym lasem po horyzont – dziś zapas to ~4–6 ms, który zjada
-  głównie niebo.
+- Cel 1.11b: stałe 60 FPS (16,7 ms) na Epickiej z gęstym lasem po horyzont – wynik na końcu pliku.
 
 ## 1.7b – klastry na GPU (drzewa testowe)
 
@@ -152,7 +155,7 @@ Dobór progu (promień sfery klastra na ekranie, px; `--cluster-sw-px`), czas �
 | 100 tys. drzew, horyzont | 1.29 | 0.40 | – | 0.38 | 0.38 | 0.39 |
 | 20 tys. drzew, las z bliska | 0.33 | 0.30 | 0.31 | 0.36 | 0.61 | 1.04 |
 
-Duże klastry (wiele pikseli na trójkąt) rasteryzuje lepiej sprzęt – próg 8 px.
+Duże klastry (wiele pikseli na trójkąt) rasteryzuje lepiej sprzęt – próg 8 px (od 1.11b 32 px: liście bez alpha testu, zob. niżej).
 
 Końcowo (próg 8 px):
 
@@ -474,3 +477,42 @@ w horyzoncie: mediana z 2 powtórzeń, reszta 1 pomiar; szum ±0,05–0,1 ms). �
 - **Miganie** (jak w 1.10c, 16 klatek, Epicka, horyzont, nieruchoma kamera): 6 bez proxy, 16 z proxy zmian kierunku
   jasności na cały kadr. Przejście przy ruchu kamery nie było mierzone.
 - **Przebieg 2** sprawdzony przez wymuszenie dla wszystkich węzłów: średnie kolory wycinka jak przez bufor widoczności.
+
+## 1.11b – test lasu docelowego
+
+Epicka, 1600×900, RTX 4060, bez VSync; las po koniec terenu. Czas klatki w ms (średnia / 99. percentyl), „przed” = po 1.11.
+Gęstość 2 przy zasięgu 32 chunków (8 km), gęstość 1 przy 12 chunkach (3 km):
+
+| Ujęcie | Gęstość 2 przed | Gęstość 2 po | Gęstość 1 przed | Gęstość 1 po |
+|---|---|---|---|---|
+| nad lasem | 20.18 / 20.89 | **11.16 / 11.72** | 16.17 / 16.77 | **9.86 / 10.49** |
+| las z bliska | 15.57 / 16.37 | **9.69 / 10.34** | 13.48 / 14.08 | **9.10 / 9.64** |
+| z góry | 11.84 / 12.59 | **8.75 / 9.31** | 10.41 / 11.13 | **7.98 / 8.58** |
+| horyzont | 15.07 / 16.01 | **9.70 / 10.53** | 12.67 / 13.32 | **8.76 / 9.67** |
+| skraj | 21.41 / 22.69 | **11.34 / 12.11** | 17.05 / 17.72 | **10.40 / 11.03** |
+| korony (najcięższe) | 43.58 / 45.20 ¹ | **15.81 / 16.70** | – | **14.20 / 14.97** |
+
+| Lot, gęstość 2 | Przed | Po | Najdłuższa klatka po |
+|---|---|---|---|
+| nad lasem → korony, 40 m/s (12 chunków) | 38.05 / 45.40 | **15.11 / 16.28** | 16.4 |
+| horyzont, 100 m/s (24 chunki) | 13.52 / 14.68 | **10.14 / 10.97** | 11.1 |
+
+¹ przy 12 chunkach, z przepełnieniem listy cieni (`0x4` – część cieni wypadała losowo). Po zmianach bez przepełnień.
+
+- **Cel osiągnięty na 1600×900**: wszystkie ujęcia mieszczą się w 16,7 ms; w koronach przy gęstości 2 i 32 chunkach bez
+  zapasu (1,1% klatek ponad 16,7 ms, najdłuższa 16,7). Wysoka w tym samym miejscu: 12,0 ms. Większe rozdzielczości nie były mierzone.
+- **Zasięg prawie nic nie kosztuje, gęstość tak**: 12 → 32 chunki przy gęstości 2 to +0,2 ms nad lasem przed zmianami.
+  W zasięgu drzew (2,5 km) jest 1,44 mln miejsc na drzewa, dalej las rysują kolumny koron.
+- **Cienie** (największy koszt, korony 24,5 → 3,5 ms bez zmiany obrazu): do kaskad trafiało wszystko, co leży w kuli
+  wokół widoku – 42 mln trójkątów, po odrzuceniu obiektów, których cień nie trafia w kadr, 5,3 mln. Epicka: liście
+  w cieniach 2× → 3× (jeszcze −1,5 ms; wzór cieni liści trochę inny, średnie kolory takie same).
+- **Raster programowy**: dispatch bez limitu 65 535 klastrów i próg 8 → 32 px: korony 7,75 → 5,2 ms, skraj 3,1 → 2,4 ms,
+  drzewa testowe `--cluster-trees 3` z bliska 1,25 → 0,81 ms. Sprzęt liczy wierzchołki (z wiatrem) osobno dla każdego
+  trójkąta, compute raz na klaster. Próg / raster w koronach: 8 px 7,75, 16 px 5,94, 24 px 5,33, 32 px 5,21, 64 px 5,40.
+- **Chmury**: przeskakiwanie pustego nieba i wcześniejsze wyjścia (obraz bez zmian) 5,7 → 4,4 ms w koronach; Epicka
+  64 → 48 kroków: 4,45 → 3,6 ms, średnie kolory nieba takie same.
+- **Sprawdzone i odrzucone**: `clusterError` 1,5 px (raster 7,7 → 4,4 ms, ale widać grubsze liście), `voxelPixels` 1,5–2
+  (−0,4…−1 ms).
+- **Przejście drzewa → kolumny w locie** (40 m/s, 12 klatek, zmiany kierunku jasności): 704 tys. z kolumnami i 704 tys.
+  bez nich – przejście nie dodaje migania.
+- **Co zostaje**: raster gęstych koron (5,2 ms), niebo (3,6 ms → 1.18), cienie (2,3 ms → 1.12).

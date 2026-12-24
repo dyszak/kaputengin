@@ -249,9 +249,12 @@
      instancji, −0,2 ms; Niska i Średnia +0,2…+0,3 ms za cały daleki las. Przy zasięgu 24 chunków i gęstości 2 same
      drzewa nie mieszczą się w buforze instancji, proxy tak. Precyzja promieni daleko od początku układu poprawiona
      także dla wokseli (1.10). Bez cieni i wiatru (daleki cień: 1.12); Party i modele: po 1.10d.
-   - [ ] 1.11b **Test lasu docelowego** – po 1.9–1.11 (klastry, woksele, proxy): pełne testy gęstości i zasięgu
-     (gęstość 1–2, zasięg do horyzontu, miliony drzew w zasięgu) na tych samych ujęciach co baseline; cel – stałe
-     60 FPS na Epickiej; strojenie progów błędu, zasięgów wokseli i proxy w presetach; wyniki w `PERFORMANCE.md`.
+   - [x] 1.11b **Test lasu docelowego** – gęstość 1–2, zasięg do 8 km, kamera nieruchoma i w locie (`--fly`): Epicka
+     mieści się w 60 FPS (1600×900) na wszystkich ujęciach; najcięższe (między koronami, gęstość 2) 43,6 → 15,8 ms,
+     bez zapasu. Dały to: odrzucanie obiektów, których cień nie trafia w kadr (wspólna reguła CPU/GPU), raster
+     programowy bez limitu klastrów z progiem 32 px, przeskakiwanie pustego nieba w chmurach oraz Epicka: liście
+     w cieniach 3×, chmury 48 kroków. Progi klastrów, wokseli i proxy bez zmian (grubsze widać). Wyniki w
+     `PERFORMANCE.md`. Dalszy zapas: 1.12 (cienie) i 1.18 (chmury).
    - [ ] 1.12 **Wirtualne mapy cieni (VSM)** – zamiast 4 kaskad: wirtualna mapa 16k × 16k w stronach (np. 128 px)
      alokowanych tylko tam, gdzie piksele ekranu ich potrzebują; strony z cache – przerysowywane tylko po zmianie
      (ruch słońca, ruchome obiekty, wiatr blisko kamery); rasteryzacja tym samym potokiem klastrów (1.7), daleko

@@ -66,4 +66,35 @@ ShadowCascades computeShadowCascades(const ShadowCascadeDesc& d) {
     return out;
 }
 
+std::uint32_t shadowReceiverMask(const ShadowCascades& cascades, const glm::mat4& viewProj, const glm::vec3& camera,
+                                 const glm::vec3& sunDirection, const glm::vec3& center, float radius, bool foliage) {
+    constexpr float kReach = 4000.0f, kSampleTexels = 6.0f;
+    const glm::vec3 sun = glm::normalize(sunDirection);
+    const float slant = 1.0f / std::max(sun.y, 0.1f);
+    const glm::vec3 end = center - sun * kReach;
+    const glm::mat4 t = glm::transpose(viewProj);
+    const glm::vec4 planes[5] = {t[3] + t[0], t[3] - t[0], t[3] + t[1], t[3] - t[1], t[3]};
+    const float wide = radius + cascades.texel[3] * kSampleTexels;
+    for (const glm::vec4& p : planes) {
+        const glm::vec3 n(p);
+        if (std::max(glm::dot(n, center), glm::dot(n, end)) + p.w < -wide * glm::length(n)) return 0;
+    }
+    const glm::vec3 ab = end - center;
+    const float along = std::clamp(glm::dot(camera - center, ab) / std::max(glm::dot(ab, ab), 1e-6f), 0.0f, 1.0f);
+    const float nearest = glm::length(center + ab * along - camera);
+    const float farthest = foliage ? std::max(glm::length(center - camera),
+                                              glm::length(center - sun * (kFoliageShadowReach * slant) - camera))
+                                   : 1e30f;
+    std::uint32_t mask = 0;
+    for (int k = 0; k < ShadowCascades::kCount; ++k) {
+        if (nearest - radius - cascades.texel[k] * kSampleTexels > cascades.splits[k]) continue;
+        if (k > 0 && farthest + radius < cascades.splits[k - 1]) continue;
+        const glm::mat4& sm = cascades.viewProj[static_cast<std::size_t>(k)];
+        const glm::vec4 s = sm * glm::vec4(center, 1.0f);
+        const float r = radius * glm::length(glm::vec3(sm[0][0], sm[1][0], sm[2][0]));
+        if (std::abs(s.x) <= 1.0f + r && std::abs(s.y) <= 1.0f + r) mask |= 1u << k;
+    }
+    return mask;
+}
+
 } // namespace kaput

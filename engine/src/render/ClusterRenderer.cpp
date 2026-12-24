@@ -688,7 +688,7 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     StateHeader header{};
     for (glm::uvec4& c : header.commands) c = glm::uvec4(kVerticesPerCluster, 0u, 0u, 0u);
     for (std::uint32_t k = 0; k < 4; ++k) header.commands[kShadowBackCommand + k].w = kShadowCapacity / 2; // 2. polowa
-    header.commands[kSoftwareCommand] = glm::uvec4(0u, 1u, 1u, 0u); // dispatch posredni rastra programowego
+    header.commands[kSoftwareCommand] = glm::uvec4(0u, 0u, 1u, 0u); // dispatch rastra programowego (w = licznik)
     for (glm::uvec4& q : header.queues) q = glm::uvec4(0u, 1u, 1u, 0u);
     header.occluded = glm::uvec4(0u, 1u, 1u, 0u);
     header.generated = glm::uvec4(0u, 1u, 1u, 0u);

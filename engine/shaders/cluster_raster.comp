@@ -27,8 +27,10 @@ const int kMaxSpan = 64; // bezpiecznik: dluzszy bok prostokata (nie powinien wy
 float edge(vec2 a, vec2 b, vec2 p) { return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x); }
 
 void main() {
-    uint local = gl_WorkGroupID.x;
-    uvec2 item = ClusterState(pc.state).items[uint(pc.params.x) + local];
+    uint local = gl_WorkGroupID.y * kClusterSoftwareRow + gl_WorkGroupID.x;
+    ClusterState st = ClusterState(pc.state);
+    if (local >= min(st.commands[kClusterSoftwareCommand].w, uint(pc.params.y))) return; // ostatni wiersz (y = pojemnosc)
+    uvec2 item = st.items[uint(pc.params.x) + local];
     MeshCluster cl = MeshClusters(pc.clusters).clusters[item.y];
     ClusterInstance inst = ClusterInstances(pc.instances).inst[item.x & kClusterInstanceMask];
     uint t = gl_LocalInvocationIndex;

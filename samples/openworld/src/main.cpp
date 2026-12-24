@@ -32,6 +32,7 @@
 //            --bench <s> [--bench-out plik] [--label tekst]  (pomiar wydajnosci: stala kamera bez wejscia,
 //                bez VSync; czeka na wczytanie terenu, 3 s rozgrzewki, potem <s> sekund pomiaru; wynik do logu
 //                i jako wiersz tabeli Markdown dopisany do pliku; potem wyjscie - docs/PERFORMANCE.md)
+//            --fly <m/s>  (z --bench: kamera leci prosto przed siebie na stalej wysokosci)   --cloud-steps <n>
 
 #include <kaput/Engine.h>
 #include <kaput/camera/FlyCamera.h>
@@ -91,6 +92,8 @@ public:
         m_benchOut = std::move(out);
         m_benchLabel = std::move(label);
     }
+
+    void setBenchmarkFlight(double metersPerSecond) { m_benchSpeed = metersPerSecond; } // --fly: pomiar w locie
 
     void onInit(Engine& engine) override {
         m_sceneRenderer = std::make_unique<SceneRenderer>(engine.renderer(), engine.jobs());
@@ -162,6 +165,13 @@ public:
         if (m_benchSeconds <= 0.0) { // w trybie pomiaru kamera stoi (wejscie ignorowane)
             const bool mouseLook = window.cursorCaptured() || input.mouseDown(MouseButton::Right);
             m_camera.update(input, dt, mouseLook);
+        } else if (m_benchSpeed > 0.0 && m_benchState != Bench::Loading) {
+            // Przelot na wprost, stala wysokosc nad ziemia (lagodnie, jak lot nad lasem).
+            const glm::dvec3 f(m_camera.forward());
+            const double above = m_start.y - m_sceneRenderer->terrainHeight(m_start.x, m_start.z).value_or(0.0);
+            m_camera.position += glm::normalize(glm::dvec3(f.x, 0.0, f.z)) * (m_benchSpeed * dt);
+            const double target = m_sceneRenderer->terrainHeight(m_camera.position.x, m_camera.position.z).value_or(0.0) + above;
+            m_camera.position.y += (target - m_camera.position.y) * std::min(dt * 1.5, 1.0);
         }
 
         if (auto ground = m_sceneRenderer->terrainHeight(m_camera.position.x, m_camera.position.z)) {
@@ -341,12 +351,16 @@ private:
         std::vector<float> sorted = m_frameMs;
         std::sort(sorted.begin(), sorted.end());
         const double p99 = sorted.empty() ? 0.0 : sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)];
+        const double worst = sorted.empty() ? 0.0 : sorted.back();
+        // Klatki ponad budzet 60 FPS (%).
+        const auto late = sorted.end() - std::upper_bound(sorted.begin(), sorted.end(), 1000.0f / 60.0f);
+        const double latePercent = sorted.empty() ? 0.0 : 100.0 * static_cast<double>(late) / static_cast<double>(sorted.size());
         const auto n = static_cast<float>(std::max(m_gpuFrames, 1));
         auto gpu = [&](GpuPhase p) { return m_gpuSum.ms[static_cast<std::size_t>(p)] / n; };
         const glm::ivec2 ext = engine.window().framebufferSize();
         char line[1024];
         std::snprintf(line, sizeof line,
-                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %zu | %zu |",
+                      "| %s | %dx%d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %zu | %zu | %zu | %.2f | %.2f | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %.2f | %zu | %zu | %.2f | %zu | %zu | %zu | %zu | %zu | %.2f | %.1f |",
                       m_benchLabel.empty() ? "-" : m_benchLabel.c_str(), ext.x, ext.y, avgMs > 0.0 ? 1000.0 / avgMs : 0.0,
                       avgMs, p99, m_gpuSum.totalMs / n, gpu(GpuPhase::TreeCull), gpu(GpuPhase::Shadows),
                       gpu(GpuPhase::Grass), gpu(GpuPhase::Opaque), gpu(GpuPhase::Sky), gpu(GpuPhase::Occlusion) + gpu(GpuPhase::Transparent),
@@ -356,12 +370,15 @@ private:
                       s.meshes.clusterParts, s.meshes.drawnParts, s.clusters.uploadedInstances, s.meshes.prepareMs,
                       s.meshes.updatedParts, s.meshes.movingClusterParts, gpu(GpuPhase::ClusterVoxels),
                       s.clusters.voxelInstances, s.clusters.voxelPixels / 1000, s.clusters.proxyNodes, s.clusters.proxyPixels / 1000,
-                      s.trees.proxyBytes / 1024);
+                      s.trees.proxyBytes / 1024, worst, latePercent);
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
         if (m_overflow != 0)
             log::warn("  przepelnienie list klastrow: 0x{:x} w {} klatkach (miganie)", m_overflow, m_overflowFrames);
         for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
             log::info("  {:<24} {:.2f} ms", gpuPhaseName(static_cast<GpuPhase>(i)), m_gpuSum.ms[i] / n);
+        if (m_benchSpeed > 0.0)
+            log::info("  koniec lotu: {:.0f} {:.0f} {:.0f}", m_camera.position.x, m_camera.position.y, m_camera.position.z);
+        log::info("  najdluzsza klatka {:.2f} ms, ponad 16,7 ms: {:.1f}% klatek", worst, latePercent);
         log::info("{}", line);
         if (!m_benchOut.empty()) {
             if (std::FILE* f = std::fopen(m_benchOut.c_str(), "a")) {
@@ -411,6 +428,7 @@ private:
     std::vector<PendingPart> m_partsPending;
     // Tryb pomiaru (--bench).
     double m_benchSeconds = 0.0;
+    double m_benchSpeed = 0.0; // --fly (m/s)
     std::string m_benchOut, m_benchLabel;
     Bench m_benchState = Bench::Loading;
     double m_benchTime = 0.0;
@@ -444,6 +462,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--trees")) config.graphics.treeDistance = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--occlusion")) config.graphics.occlusionCulling = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--bench")) config.window.vsync = false; // pomiar bez limitu klatek
+            else if (!std::strcmp(argv[i], "--cloud-steps")) config.graphics.cloudSteps = std::atoi(argv[i + 1]);
             else if (!std::strcmp(argv[i], "--cluster-error")) config.graphics.clusterError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--cluster-shadow-error")) config.graphics.clusterShadowError = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--foliage-shadow-error")) config.graphics.foliageShadowError = static_cast<float>(std::atof(argv[i + 1]));
@@ -477,6 +496,7 @@ int main(int argc, char** argv) {
                 if (!std::strcmp(argv[i], "--bench")) benchSeconds = std::atof(argv[i + 1]);
                 else if (!std::strcmp(argv[i], "--bench-out")) out = argv[i + 1];
                 else if (!std::strcmp(argv[i], "--label")) label = argv[i + 1];
+                else if (!std::strcmp(argv[i], "--fly")) app.setBenchmarkFlight(std::atof(argv[i + 1]));
             if (benchSeconds > 0.0) app.setBenchmark(benchSeconds, std::move(out), std::move(label));
             int clusterTrees = 0, clusterDebug = 0;
             double clusterRadius = 400.0;

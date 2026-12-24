@@ -33,4 +33,11 @@ struct ShadowCascades {
 
 ShadowCascades computeShadowCascades(const ShadowCascadeDesc& desc);
 
+// Kaskady (bity), w ktorych cien kuli moze byc widoczny w kadrze - referencja CPU dla shaders/common/shadow_cull.glsl
+// (zmieniaj oba). Zachowawczo: cien to odcinek od kuli wzdluz -slonce; dla drzew (foliage) kaskady dalsze niz caly cien do
+// kFoliageShadowReach m w pionie sa pomijane (blizsze go maja). viewProj, camera - kamera, przestrzen renderowania.
+inline constexpr float kFoliageShadowReach = 40.0f;
+[[nodiscard]] std::uint32_t shadowReceiverMask(const ShadowCascades& cascades, const glm::mat4& viewProj, const glm::vec3& camera,
+                                               const glm::vec3& sunDirection, const glm::vec3& center, float radius, bool foliage);
+
 } // namespace kaput

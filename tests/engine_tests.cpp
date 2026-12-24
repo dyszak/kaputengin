@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <random>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
 #include <thread>
@@ -1706,6 +1707,41 @@ void graphics() {
         turned.view = glm::rotate(desc.view, 0.7f, glm::vec3(0.0f, 1.0f, 0.0f));
         const ShadowCascades t = computeShadowCascades(turned);
         for (int i = 0; i < ShadowCascades::kCount; ++i) CHECK(std::abs(t.texel[i] - c.texel[i]) < 1e-6f);
+    }
+
+    // Odrzucanie rzucajacych cien (shadowReceiverMask): punkt odbiorcy w kadrze -> kazda kula na drodze do slonca
+    // (drzewa: do kFoliageShadowReach m w pionie) ma bit kaskady, ktora ten piksel probkuje. Poza tym regula cos odrzuca.
+    {
+        const glm::mat4 proj = glm::perspective(desc.fovYRadians, desc.aspect, 0.1f, 5000.0f);
+        const glm::mat4 viewProj = proj * desc.view;
+        const glm::vec3 eye(invView[3]);
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+        int missed = 0, tested = 0;
+        for (int i = 0; i < 20000; ++i) {
+            const float depth = 0.6f + unit(rng) * 280.0f;
+            const glm::vec3 p(invView * glm::vec4((unit(rng) * 2.0f - 1.0f) * depth * tanX, (unit(rng) * 2.0f - 1.0f) * depth * tanY,
+                                                  -depth, 1.0f));
+            const float d = glm::length(p - eye);
+            if (d >= desc.distance) continue;
+            int cascade = 3;
+            for (int k = 0; k < 4; ++k)
+                if (d < c.splits[k]) { cascade = k; break; }
+            const bool foliage = (i & 1) != 0;
+            const float height = unit(rng) * 200.0f;
+            const float radius = 0.05f + unit(rng) * 6.0f;
+            const glm::vec3 jitter = glm::normalize(glm::vec3(unit(rng), unit(rng), unit(rng)) - 0.5f + 1e-4f) * radius * 0.95f;
+            const glm::vec3 caster = p + desc.sunDirection * (height / desc.sunDirection.y) + jitter;
+            ++tested;
+            const std::uint32_t mask = shadowReceiverMask(c, viewProj, eye, desc.sunDirection, caster, radius, foliage);
+            // Drzewa powyzej 40 m nad odbiorca moga stracic dalsza kaskade, ale kadr i odleglosc ich nie odrzucaja.
+            if (foliage && height > kFoliageShadowReach ? mask == 0 && glm::length(caster - eye) < desc.distance * 0.5f
+                                                        : !(mask & (1u << cascade)))
+                ++missed;
+        }
+        CHECK(tested > 10000 && missed == 0);
+        const glm::vec3 behind = eye + glm::vec3(invView[2]) * 60.0f; // za kamera, cien w bok
+        CHECK(shadowReceiverMask(c, viewProj, eye, desc.sunDirection, behind, 3.0f, true) == 0);
     }
 
     // Ustawienia sceny: cienie i woda.

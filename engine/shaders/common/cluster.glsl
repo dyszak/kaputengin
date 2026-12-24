@@ -134,6 +134,7 @@ uint clusterHash(uint x) {
 const uint kClusterInstanceMask = 0x0FFFFFFFu, kClusterNoView = 0x10000000u;
 const uint kClusterListMain = 0u, kClusterListShadow = 1u, kClusterListSecond = 5u, kClusterListOccluded = 6u;
 const uint kClusterShadowBackCommand = 6u; // polecenie drugiej polowy listy kaskady k: 6 + k
+const uint kClusterSoftwareRow = 512u;     // grupy rastra programowego w wierszu dispatchu (limit 65535 na os)
 const uint kClusterSoftwareCommand = 10u;  // raster programowy (1.7d): klastry w drugiej polowie listy kadru
 
 // Stan wyboru (ClusterRenderer): polecenia rysowania, naglowki kolejek (dispatch posredni), listy.
@@ -141,7 +142,8 @@ const uint kClusterStages = 24u;
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterState {
     uvec4 commands[11];            // VkDrawIndirectCommand: 0 kadr (raster sprzetowy, 1. polowa listy kadru), 1-4
                                    // kaskady cieni (strona slonca), 5 kadr po przebiegu 2 Hi-Z, 6-9 kaskady cieni
-                                   // (strona cienia), 10 = dispatch rastra programowego {klastry, 1, 1} (2. polowa)
+                                   // (strona cienia), 10 = dispatch rastra programowego {grupy w wierszu,
+                                   // wiersze, 1, liczba klastrow} (2. polowa listy kadru)
     uvec4 queues[kClusterStages];  // {grupy X, 1, 1, liczba}: wezly BVH etapu
     uvec4 occluded;                // {grupy X, 1, 1, liczba}: klastry zasloniete w przebiegu 1
     uvec4 counters;                // x klastry rysowane, y trojkaty, z zasloniete po przebiegu 2, w odwiedzone wezly

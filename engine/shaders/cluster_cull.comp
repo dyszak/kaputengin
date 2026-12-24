@@ -5,6 +5,7 @@
 #include "common/frame.glsl"
 #include "common/cluster.glsl"
 #include "common/cluster_wind.glsl"
+#include "common/shadow_cull.glsl"
 
 // Wybor klastrow wirtualnej geometrii (ClusterRenderer). Etapy (pc.cfg.x):
 //   0 - instancje: watek na instancje (pc.cfg.y = 0: instancje CPU, 1: generowane na GPU - dispatch posredni
@@ -41,8 +42,7 @@ layout(push_constant) uniform Push {
                  // w: mnoznik progu cieni dla zasobow z liscmi (ClusterAsset::flags & 2)
 } pc;
 
-const uint kCascades = 4u;
-const float kFoliageShadowReach = 40.0; // m w pionie: najdluzszy cien drzewa (wysokosc + spadek terenu)
+const uint kCascades = kShadowCascades;
 
 bool sphereInFrustum(vec3 c, float r) {
     mat4 m = frame.viewProj;
@@ -55,16 +55,10 @@ bool sphereInFrustum(vec3 c, float r) {
     return true;
 }
 
-uint cascadeMask(vec3 c, float r) {
+// Kaskady, w ktorych cien moze byc widoczny (common/shadow_cull.glsl).
+uint cascadeMask(vec3 c, float r, bool foliage) {
     if (pc.view.w <= 0.0 || length(c - pc.camera.xyz) - r > pc.view.w) return 0u;
-    uint mask = 0u;
-    for (uint k = 0u; k < kCascades; ++k) {
-        mat4 sm = frame.shadowMatrices[k];
-        vec4 s = sm * vec4(c, 1.0);
-        float rr = r * length(vec3(sm[0][0], sm[0][1], sm[0][2]));
-        if (abs(s.x) <= 1.0 + rr && abs(s.y) <= 1.0 + rr) mask |= 1u << k;
-    }
-    return mask;
+    return shadowReceiverMask(c, r, foliage);
 }
 
 uint itemBase(uint list) { // 0 kadr, 1-4 kaskady cieni, 5 przebieg 2, 6 zasloniete (jak ClusterRenderer::itemBase)
@@ -101,15 +95,17 @@ void appendDraw(uint list, uvec2 item, uint cap, uint triangles) {
 }
 
 // Raster programowy: druga polowa listy kadru (wpis = polowa + slot, ten sam numer w buforze widocznosci).
-// Pelna lista (albo limit dispatchu 65535 grup) -> false, klaster idzie do rastra sprzetowego.
+// Licznik w commands[].w, dispatch: wiersze po kClusterSoftwareRow grup. Pelna lista -> false, klaster idzie do rastra sprzetowego.
 bool appendSoftware(uvec2 item, uint triangles) {
     ClusterState st = ClusterState(pc.state);
     uint mainHalf = pc.caps.x / 2u;
-    uint slot = atomicAdd(st.commands[kClusterSoftwareCommand].x, 1u);
-    if (slot >= min(mainHalf, 65535u)) {
-        atomicAdd(st.commands[kClusterSoftwareCommand].x, 0xFFFFFFFFu);
+    uint slot = atomicAdd(st.commands[kClusterSoftwareCommand].w, 1u);
+    if (slot >= mainHalf) {
+        atomicAdd(st.commands[kClusterSoftwareCommand].w, 0xFFFFFFFFu);
         return false;
     }
+    if (slot < kClusterSoftwareRow) atomicMax(st.commands[kClusterSoftwareCommand].x, slot + 1u);
+    if (slot % kClusterSoftwareRow == 0u) atomicMax(st.commands[kClusterSoftwareCommand].y, slot / kClusterSoftwareRow + 1u);
     st.items[itemBase(kClusterListMain) + mainHalf + slot] = item;
     atomicAdd(st.counters.x, 1u);
     atomicAdd(st.counters.y, triangles);
@@ -120,8 +116,10 @@ bool appendSoftware(uvec2 item, uint triangles) {
 // Klaster maly na ekranie i w calosci przed bliska plaszczyzna (raster programowy nie obcina).
 bool softwareCandidate(vec3 c, float r) {
     if (pc.raster.y < 0.5) return false;
-    float depth = dot(c - pc.camera.xyz, frame.cameraForward.xyz) - r;
-    return depth > max(pc.view.y, 0.05) * 2.0 && r * pc.view.x < pc.raster.x * depth;
+    vec3 d = c - pc.camera.xyz;
+    float depth = dot(d, frame.cameraForward.xyz) - r;
+    // length(d) / depth: rozciagniecie perspektywy przy brzegach ekranu (trojkat nie moze przekroczyc kMaxSpan).
+    return depth > max(pc.view.y, 0.05) * 2.0 && r * pc.view.x * length(d) < pc.raster.x * depth * depth;
 }
 
 void appendQueue(uint stage, uvec2 item) {
@@ -262,7 +260,7 @@ void instances() {
     if (inst.params.w > 0.0 && dist > inst.params.w) return;
     if ((inst.info.x & kClusterInstanceSmallCull) != 0u && r * pc.view.x < pc.raster.z * dist) return;
     bool inView = sphereInFrustum(c, r);
-    uint shadows = cascadeMask(c, r);
+    uint shadows = cascadeMask(c, r, (asset.flags & 2u) != 0u);
     if (!inView && shadows == 0u) return;
     atomicAdd(ClusterState(pc.state).counters2.x, 1u);
     uint flags = 0u;
@@ -298,26 +296,16 @@ void emitCluster(uint instIndex, bool noView, ClusterInstance inst, ClusterAsset
     float aniso = clusterAnisotropy(inst);
     float lodErr = cl.refined < 0 ? 0.0 : clusterProjectedError(cl.lodSphere, cl.lodError, camLocal, pc.view.x, znear) * aniso;
     float parentErr = clusterProjectedError(cl.parentSphere, cl.parentError, camLocal, pc.view.x, znear) * aniso;
-    uint shadow = cascadeMask(c, r);
+    bool foliage = (asset.flags & 2u) != 0u;
+    uint shadow = cascadeMask(c, r, foliage);
     // Kolejnosc w cieniach: najpierw klastry od strony slonca (polowa zasobu blizej slonca), potem reszta -
     // zaslaniane karty lisci odpadaja na wczesnym tescie glebi zamiast liczyc alpha test (wypelnianie map).
     bool sunSide = dot(c - clusterToWorld(inst, asset.bounds.xyz), frame.sunDir.xyz) >= 0.0;
     uint halfCap = pc.caps.y / 2u;
     bool counted = false;
-    bool foliage = (asset.flags & 2u) != 0u;
     float texels = uintBitsToFloat(pc.caps.w) * (foliage ? pc.raster.w : 1.0);
-    // Drzewa: cien pada najdalej kFoliageShadowReach m w pionie pod klaster (wzdluz -slonce). Gdy caly ten odcinek
-    // lezy blizej kamery niz granica kaskady k-1, piksele z tym cieniem probkuja kaskady <= k-1 (wybor po
-    // odleglosci w kaputSunShadow) - kaskady k i dalsze go nie potrzebuja.
-    float reach = 1e30;
-    if (foliage) {
-        vec3 sun = normalize(frame.sunDir.xyz);
-        vec3 end = c - sun * (kFoliageShadowReach / max(sun.y, 0.1));
-        reach = max(length(c - pc.camera.xyz), length(end - pc.camera.xyz)) + r;
-    }
     for (uint k = 0u; k < kCascades; ++k) {
         if ((shadow & (1u << k)) == 0u) continue;
-        if (k > 0u && reach < frame.cascadeSplits[k - 1u]) continue;
         bool lodOk = cl.refined < 0 || shadowAccept(cl.lodError, cl.lodSphere, scale, lodErr, k, texels);
         if (!lodOk || shadowAccept(cl.parentError, cl.parentSphere, scale, parentErr, k, texels)) continue;
         uint list = kClusterListShadow + k;
@@ -365,7 +353,7 @@ void nodes() {
     // Wezel poza kadrem i cieniami - cale poddrzewo (sfera obejmuje geometrie grup).
     vec3 c = clusterToWorld(inst, node.sphere.xyz);
     float r = node.sphere.w * inst.posScale.w + clusterWindReach(inst, asset.bounds.y + asset.bounds.w);
-    if ((noView || !sphereInFrustum(c, r)) && cascadeMask(c, r) == 0u) return;
+    if ((noView || !sphereInFrustum(c, r)) && cascadeMask(c, r, (asset.flags & 2u) != 0u) == 0u) return;
     if (node.group < 0) {
         for (uint k = 0u; k < node.childCount; ++k) appendQueue(s + 1u, uvec2(item.x, node.childOffset + k));
         return;
