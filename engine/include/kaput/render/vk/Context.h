@@ -44,6 +44,8 @@ public:
     [[nodiscard]] VkSampleCountFlags msaaCounts() const { return m_msaaCounts; }
     // shaderInt64 + shaderBufferInt64Atomics: atomicMax na 64 bitach w buforach (bufor widocznosci klastrow).
     [[nodiscard]] bool int64Atomics() const { return m_int64Atomics; }
+    // shaderClipDistance: obcinanie do strony wirtualnej mapy cieni w shaderze wierzcholkow.
+    [[nodiscard]] bool clipDistance() const { return m_clipDistance; }
     [[nodiscard]] bool validationEnabled() const { return m_validation; }
 
 private:
@@ -68,6 +70,7 @@ private:
     bool m_depthClampSupported = false;
     bool m_multiDrawIndirect = false;
     bool m_int64Atomics = false;
+    bool m_clipDistance = false;
     VkSampleCountFlags m_msaaCounts = VK_SAMPLE_COUNT_1_BIT;
     bool m_validation = false;
 };

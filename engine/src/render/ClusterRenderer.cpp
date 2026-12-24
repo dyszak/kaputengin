@@ -1,6 +1,7 @@
 #include "kaput/render/ClusterRenderer.h"
 #include "kaput/render/ScreenEffects.h"
 
+#include "kaput/core/Log.h"
 #include "kaput/render/vk/Pipeline.h"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include "shaders/cluster.vert.h"
 #include "shaders/cluster_classify.comp.h"
 #include "shaders/cluster_cull.comp.h"
+#include "shaders/cluster_page.vert.h"
 #include "shaders/cluster_raster.comp.h"
 #include "shaders/cluster_resolve.frag.h"
 #include "shaders/cluster_velocity.frag.h"
@@ -33,8 +35,9 @@ struct GpuVertex { // common/cluster.glsl: ClusterVertex
 struct GpuAsset { // ClusterAsset
     glm::vec4 bounds;
     std::uint32_t rootNode, levelCount, flags, voxels; // voxels: pierwszy poziom puli | liczba poziomow << 24
+    glm::vec4 extra;                                    // x = wysokosc drzewa dla wiatru
 };
-static_assert(sizeof(GpuAsset) == 32);
+static_assert(sizeof(GpuAsset) == 48);
 struct GpuInstance { // ClusterInstance
     glm::vec4 posScale;
     glm::vec4 rotation;
@@ -294,6 +297,10 @@ void ClusterRenderer::createPipelines() {
     shadow.depthBiasSlope = -2.0f;
     shadow.depthClamp = m_renderer.context().depthClampSupported();
     m_shadowPipeline = vk::createGraphicsPipeline(dev, shadow);
+    if (m_renderer.context().clipDistance()) {
+        shadow.vertexSpirv = kSpv_cluster_page_vert;
+        m_pagePipeline = vk::createGraphicsPipeline(dev, shadow);
+    }
 
     if (m_renderer.context().int64Atomics()) {
         // Bufor widocznosci: bez zalacznikow (zapis atomowy do bufora), bez MSAA.
@@ -331,7 +338,7 @@ void ClusterRenderer::createPipelines() {
 
 void ClusterRenderer::destroyPipelines() {
     VkDevice dev = m_renderer.device();
-    for (VkPipeline* p : {&m_pipeline, &m_shadowPipeline, &m_visPipeline, &m_resolvePipeline, &m_velocityPipeline}) {
+    for (VkPipeline* p : {&m_pipeline, &m_shadowPipeline, &m_pagePipeline, &m_visPipeline, &m_resolvePipeline, &m_velocityPipeline}) {
         if (!*p) continue;
         VkPipeline old = *p;
         m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
@@ -391,6 +398,7 @@ ClusterRenderer::InstanceId ClusterRenderer::createInstance(const ClusterInstanc
     if (instance.moving) ++m_moving;
     if (instance.wind) ++m_windy;
     markDirty(id);
+    addShadowDirty(instance);
     return id;
 }
 
@@ -398,8 +406,25 @@ void ClusterRenderer::updateInstance(InstanceId id, const ClusterInstance& insta
     if (id >= m_instances.size() || !m_alive[id] || m_instances[id] == instance) return;
     m_moving += std::size_t(instance.moving) - std::size_t(m_instances[id].moving);
     m_windy += std::size_t(instance.wind) - std::size_t(m_instances[id].wind);
+    const ClusterInstance& old = m_instances[id];
+    if (old.position != instance.position || old.rotation != instance.rotation || old.scale != instance.scale ||
+        old.mesh != instance.mesh || old.drawDistance != instance.drawDistance || old.wind != instance.wind) {
+        addShadowDirty(old);
+        addShadowDirty(instance);
+    }
     m_instances[id] = instance;
     markDirty(id);
+}
+
+// Obrys instancji (kula zasobu + wychylenie na wietrze) - strony cieni pod nim sa nieaktualne.
+void ClusterRenderer::addShadowDirty(const ClusterInstance& in) {
+    if (in.mesh >= m_meshes.size()) return;
+    const glm::vec4& b = m_meshes[in.mesh].data.bounds;
+    const glm::vec3 s = glm::max(in.scale, glm::vec3(1e-4f));
+    const glm::dvec3 center = in.position + glm::dvec3(glm::normalize(in.rotation) * (s * glm::vec3(b)));
+    const float top = std::max(s.x, std::max(s.y, s.z));
+    const double r = static_cast<double>(b.w * top) + (in.wind ? static_cast<double>(0.05f * (b.y + b.w) * top) + 0.3 : 0.0);
+    m_shadowDirty.add(center - r, center + r);
 }
 
 void ClusterRenderer::destroyInstance(InstanceId id) {
@@ -409,6 +434,7 @@ void ClusterRenderer::destroyInstance(InstanceId id) {
     --m_live;
     if (m_instances[id].moving) --m_moving;
     if (m_instances[id].wind) --m_windy;
+    addShadowDirty(m_instances[id]);
     m_instances[id].wind = false;
     m_instances[id].moving = false;
     markDirty(id);
@@ -421,6 +447,7 @@ void ClusterRenderer::clearInstances() {
     m_live = 0;
     m_moving = 0;
     m_windy = 0;
+    m_shadowDirty.addAll();
     for (std::uint32_t f = 0; f < Renderer::kFramesInFlight; ++f) {
         m_dirty[f].clear();
         m_fullUpload[f] = true;
@@ -428,6 +455,7 @@ void ClusterRenderer::clearInstances() {
 }
 
 void ClusterRenderer::rebuildPool() {
+    ++m_poolVersion;
     // Jedna pula wszystkich zasobow; indeksy przesuniete na globalne (shader nie zna zasobu klastra).
     std::vector<GpuVertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -491,7 +519,13 @@ void ClusterRenderer::rebuildPool() {
             }
             voxelData.insert(voxelData.end(), vm.voxels.begin(), vm.voxels.end());
         }
-        assets.push_back({m.bounds, nodeBase, m.levelCount, (mesh.backface ? 1u : 0u) | (mesh.foliage ? 2u : 0u), voxelInfo});
+        // Wysokosc drzewa = najwieksze ugiecie w danych wiatru (wysokosc x h^2, h = 1 na czubku; TreeGeometry). Nie z polozen:
+        // powiekszone liscie grubszych poziomow wystaja ponad drzewo.
+        float windHeight = 0.0f;
+        for (std::size_t i = 0; i < std::min(m.extra.size(), m.vertices.size()); ++i)
+            windHeight = std::max(windHeight, m.extra[i].x);
+        assets.push_back({m.bounds, nodeBase, m.levelCount, (mesh.backface ? 1u : 0u) | (mesh.foliage ? 2u : 0u), voxelInfo,
+                          glm::vec4(windHeight, 0.0f, 0.0f, 0.0f)});
         m_stages = std::max(m_stages, mesh.height);
     }
     m_stages = std::min(m_stages, kStages - 1);
@@ -499,6 +533,8 @@ void ClusterRenderer::rebuildPool() {
     for (GpuBuffer* b : {&m_vertices, &m_indices, &m_triangles, &m_clusters, &m_groups, &m_nodes, &m_assets, &m_voxelPool})
         m_renderer.destroyBuffer(*b);
     if (clusters.empty()) return;
+    if (clusters.size() > (1u << 21)) // cluster.glsl: kClusterPageClusterMask
+        log::error("Pula klastrow: {} (najwyzej 2097152 z wirtualnymi cieniami)", clusters.size());
     if (!voxelLevels.empty()) {
         auto align16 = [](std::size_t v) { return (v + 15) & ~std::size_t(15); };
         const std::size_t levelsEnd = sizeof(VoxelPoolHeader) + voxelLevels.size() * sizeof(geometry::VoxelLevel);
@@ -688,6 +724,8 @@ void ClusterRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floati
     StateHeader header{};
     for (glm::uvec4& c : header.commands) c = glm::uvec4(kVerticesPerCluster, 0u, 0u, 0u);
     for (std::uint32_t k = 0; k < 4; ++k) header.commands[kShadowBackCommand + k].w = kShadowCapacity / 2; // 2. polowa
+    if (m_renderer.virtualShadows()) // strony: jedna lista na cala pojemnosc czterech kaskad
+        header.commands[kShadowBackCommand].w = kShadowCapacity * 2;
     header.commands[kSoftwareCommand] = glm::uvec4(0u, 0u, 1u, 0u); // dispatch rastra programowego (w = licznik)
     for (glm::uvec4& q : header.queues) q = glm::uvec4(0u, 1u, 1u, 0u);
     header.occluded = glm::uvec4(0u, 1u, 1u, 0u);
@@ -849,6 +887,12 @@ void ClusterRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade) {
     // Strona cienia po stronie slonca (ta sama lista, firstInstance = polowa pojemnosci).
     vkCmdDrawIndirect(cmd, m_state.buffer, sizeof(glm::uvec4) * (kShadowBackCommand + cascade), 1,
                       sizeof(VkDrawIndirectCommand));
+}
+
+void ClusterRenderer::renderShadowPages(VkCommandBuffer cmd) {
+    if (!m_ready || !m_shadows || !m_pagePipeline) return;
+    draw(cmd, 1, 0.0f, m_pagePipeline);
+    vkCmdDrawIndirect(cmd, m_state.buffer, sizeof(glm::uvec4) * kShadowBackCommand, 1, sizeof(VkDrawIndirectCommand));
 }
 
 void ClusterRenderer::rasterize(VkCommandBuffer cmd) {

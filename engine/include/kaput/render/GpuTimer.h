@@ -22,6 +22,7 @@ enum class GpuPhase : std::uint8_t {
     ClusterCull, // wybor klastrow wirtualnej geometrii (compute)
     ClusterRaster, // bufor widocznosci klastrow + klasyfikacja kafli
     ClusterVoxels, // woksele dalekich instancji (raymarching cegielek do bufora widocznosci, 1.10)
+    ShadowPages, // wirtualna mapa cieni: przydzial stron i wybor obiektow (compute, 1.12)
     Shadows,     // kaskady cieni
     Opaque,      // scena nieprzezroczysta (teren i to, czego nie oznaczono osobno)
     Grass,       // trawa

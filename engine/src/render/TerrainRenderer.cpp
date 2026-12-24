@@ -14,10 +14,14 @@
 // SPIR-V wygenerowany z engine/shaders przy budowaniu (kaput_compile_shaders).
 #include "shaders/grass.frag.h"
 #include "shaders/grass_cull.comp.h"
+#include "shaders/grass_page.comp.h"
+#include "shaders/grass_page.vert.h"
 #include "shaders/grass_shadow.vert.h"
 #include "shaders/grass.vert.h"
 #include "shaders/grass_velocity.vert.h"
 #include "shaders/velocity.frag.h"
+#include "shaders/shadow_page_terrain.comp.h"
+#include "shaders/shadow_page_terrain.vert.h"
 #include "shaders/shadow_terrain.vert.h"
 #include "shaders/terrain.frag.h"
 #include "shaders/terrain.vert.h"
@@ -52,18 +56,38 @@ struct GrassCullPush {
     std::uint32_t benders[2];
 };
 static_assert(sizeof(GrassCullPush) <= 128);
-struct GrassDrawPush {
+struct GrassDrawPushData {
     std::uint32_t blades[2];
     std::uint32_t base = 0;
     std::uint32_t verts = 0;
     glm::vec4 params; // x: wiatr, y: zasieg, z: kaskada cieni
     glm::vec4 lod;    // xy: przejscie do nizszego poziomu (m), z: cienie trawy wlaczone
 };
-static_assert(sizeof(GrassDrawPush) <= sizeof(TerrainPush));
+static_assert(sizeof(GrassDrawPushData) <= sizeof(TerrainPush));
 struct GpuBlade { // common/grass.glsl: Blade
     glm::vec4 root, shape, look, ground;
 };
 static_assert(sizeof(GpuBlade) == 64);
+
+// Strony cieni (1.12): common/shadow_page_terrain.glsl, common/grass.glsl (KAPUT_GRASS_PAGES).
+struct TerrainPageChunk {
+    glm::vec4 offset, box;
+    std::uint32_t vertices[2], pad[2];
+};
+static_assert(sizeof(TerrainPageChunk) == 48);
+struct TerrainPagePush {
+    std::uint32_t chunks[2], list[2];
+    std::uint32_t capacity, pad;
+};
+struct GrassPagePushData {
+    GrassDrawPushData draw;
+    std::uint32_t pages[2], source[2];
+};
+static_assert(sizeof(GrassDrawPushData) == 48 && sizeof(GrassPagePushData) == 64);
+constexpr std::uint32_t kPageTile = 8;              // komorek na bok kafla
+constexpr std::uint32_t kPageCapacity = 1u << 17;   // pary (kafel, strona)
+constexpr std::uint32_t kGrassPagePairs = 262144;   // na poziom szczegolowosci
+constexpr VkShaderStageFlags kPageStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
 
 constexpr std::uint32_t kGrassCapacity = 131072; // zdzbel na poziom szczegolowosci
 constexpr std::uint32_t kGrassMaxTiles = 4096;
@@ -90,6 +114,9 @@ const std::array<VkVertexInputAttributeDescription, 2> kAttributes{{
 }};
 
 } // namespace
+
+struct TerrainRenderer::GrassDrawPush : GrassDrawPushData {};
+struct TerrainRenderer::GrassPagePush : GrassPagePushData {};
 
 TerrainRenderer::TerrainRenderer(Renderer& renderer, TextureCache& textures, double chunkSize)
     : m_renderer(renderer), m_textures(textures), m_chunkSize(chunkSize) {
@@ -150,6 +177,44 @@ TerrainRenderer::TerrainRenderer(Renderer& renderer, TextureCache& textures, dou
     KAPUT_VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cullInfo, nullptr, &m_grassCull));
     vkDestroyShaderModule(dev, cs, nullptr);
 
+    const VkPushConstantRange pageRange{kPageStages, 0, sizeof(GrassPagePushData)};
+    const VkPipelineLayoutCreateInfo pageLayoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                                    .setLayoutCount = 1,
+                                                    .pSetLayouts = &frameLayout,
+                                                    .pushConstantRangeCount = 1,
+                                                    .pPushConstantRanges = &pageRange};
+    KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &pageLayoutInfo, nullptr, &m_pageLayout));
+    auto pageCompute = [&](std::span<const std::uint32_t> spirv) {
+        const VkShaderModule module = vk::createShaderModule(dev, spirv);
+        const VkComputePipelineCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                      .module = module,
+                      .pName = "main"},
+            .layout = m_pageLayout,
+        };
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        KAPUT_VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline));
+        vkDestroyShaderModule(dev, module, nullptr);
+        return pipeline;
+    };
+    m_pageCull = pageCompute(kSpv_shadow_page_terrain_comp);
+    m_grassPageCull = pageCompute(kSpv_grass_page_comp);
+    if (renderer.context().clipDistance()) { // nie zaleza od MSAA
+        vk::GraphicsPipelineDesc page;
+        page.vertexSpirv = kSpv_shadow_page_terrain_vert;
+        page.layout = m_pageLayout;
+        page.depthFormat = m_renderer.shadowFormat();
+        page.cullMode = VK_CULL_MODE_NONE;
+        page.depthBiasConstant = -1.0f; // reverse-Z: odsuwamy od slonca
+        page.depthBiasSlope = -2.0f;
+        page.depthClamp = renderer.context().depthClampSupported();
+        m_pagePipeline = vk::createGraphicsPipeline(dev, page);
+        page.vertexSpirv = kSpv_grass_page_vert;
+        m_grassPagePipeline = vk::createGraphicsPipeline(dev, page);
+    }
+
     constexpr VkBufferUsageFlags kAddressed =
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     m_grassBlades = renderer.createDeviceBuffer(sizeof(GpuBlade) * kGrassCapacity * 3, kAddressed);
@@ -172,6 +237,12 @@ TerrainRenderer::~TerrainRenderer() {
     VkDevice dev = m_renderer.device();
     vkDestroyPipeline(dev, m_grassCull, nullptr);
     vkDestroyPipelineLayout(dev, m_grassCullLayout, nullptr);
+    for (VkPipeline p : {m_pageCull, m_grassPageCull, m_pagePipeline, m_grassPagePipeline})
+        if (p) vkDestroyPipeline(dev, p, nullptr);
+    vkDestroyPipelineLayout(dev, m_pageLayout, nullptr);
+    for (GpuBuffer& b : m_pageChunks) m_renderer.destroyBuffer(b);
+    m_renderer.destroyBuffer(m_pageList);
+    m_renderer.destroyBuffer(m_grassPageList);
     m_renderer.destroyBuffer(m_grassBlades);
     m_renderer.destroyBuffer(m_grassDraws);
     for (GpuBuffer& b : m_grassTiles) m_renderer.destroyBuffer(b);
@@ -484,16 +555,21 @@ void TerrainRenderer::prepareGrass(VkCommandBuffer cmd, const Frustum& frustum, 
     m_grassDistance = params.distance;
 }
 
-void TerrainRenderer::drawGrass(VkCommandBuffer cmd, std::uint32_t lods, const GrassParams& params, float cascade) {
+TerrainRenderer::GrassDrawPush TerrainRenderer::grassPush(std::uint32_t lod, const GrassParams& params, float cascade) const {
     GrassDrawPush push{};
     splitAddress(m_renderer.bufferAddress(m_grassBlades), push.blades);
     push.params = glm::vec4(params.wind, params.distance, cascade, 0.0f);
+    push.base = lod * kGrassCapacity;
+    push.verts = kGrassVerts[lod];
+    // Geomorfing w ostatnich 35% poziomu (common/grass.glsl); ostatni poziom - bez przejscia.
+    const float end = lod < 2 ? kGrassLodDistances[static_cast<int>(lod)] : 1e9f;
+    push.lod = glm::vec4(end * 0.65f, end, params.shadows ? 1.0f : 0.0f, 0.0f);
+    return push;
+}
+
+void TerrainRenderer::drawGrass(VkCommandBuffer cmd, std::uint32_t lods, const GrassParams& params, float cascade) {
     for (std::uint32_t lod = 0; lod < lods; ++lod) {
-        push.base = lod * kGrassCapacity;
-        push.verts = kGrassVerts[lod];
-        // Geomorfing w ostatnich 35% poziomu (common/grass.glsl); ostatni poziom - bez przejscia.
-        const float end = lod < 2 ? kGrassLodDistances[static_cast<int>(lod)] : 1e9f;
-        push.lod = glm::vec4(end * 0.65f, end, params.shadows ? 1.0f : 0.0f, 0.0f);
+        const GrassDrawPush push = grassPush(lod, params, cascade);
         vkCmdPushConstants(cmd, m_layout, kPushStages, 0, sizeof(push), &push);
         vkCmdDrawIndirect(cmd, m_grassDraws.buffer, lod * sizeof(VkDrawIndirectCommand), 1,
                           sizeof(VkDrawIndirectCommand));
@@ -540,6 +616,123 @@ void TerrainRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, c
         vkCmdBindVertexBuffers(cmd, 0, 1, &e.vertices.buffer, &zero);
         vkCmdBindIndexBuffer(cmd, e.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, e.indexCount, 1, 0, 0, 0);
+    }
+}
+
+std::optional<std::pair<glm::dvec3, glm::dvec3>> TerrainRenderer::chunkBounds(world::ChunkCoord coord) const {
+    const auto it = m_chunks.find(coord);
+    if (it == m_chunks.end()) return std::nullopt;
+    const Entry& e = it->second;
+    return std::pair{e.origin + glm::dvec3(0.0, e.minY, 0.0), e.origin + glm::dvec3(m_chunkSize, e.maxY, m_chunkSize)};
+}
+
+void TerrainRenderer::prepareShadowPages(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const GrassParams& grass) {
+    m_pagesReady = false;
+    m_grassPagesReady = false;
+    if (!m_pagePipeline) return;
+    constexpr VkBufferUsageFlags kListUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    auto barrier = [cmd](VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
+                         VkAccessFlags2 dstAccess) {
+        const VkMemoryBarrier2 b{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                 .srcStageMask = srcStage,
+                                 .srcAccessMask = srcAccess,
+                                 .dstStageMask = dstStage,
+                                 .dstAccessMask = dstAccess};
+        const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &b};
+        vkCmdPipelineBarrier2(cmd, &dep);
+    };
+    const std::uint32_t fi = m_renderer.frameIndex();
+    const auto wanted = static_cast<std::uint32_t>(std::min<std::size_t>(m_chunks.size(), 65535));
+    if (m_pageChunkCapacity[fi] < wanted) {
+        m_renderer.destroyBuffer(m_pageChunks[fi]);
+        m_pageChunkCapacity[fi] = std::max(wanted + wanted / 2, 256u);
+        m_pageChunks[fi] = m_renderer.createMappedBuffer(sizeof(TerrainPageChunk) * m_pageChunkCapacity[fi],
+                                                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                                         &m_pageChunksMapped[fi]);
+    }
+    std::uint32_t count = 0;
+    auto* out = static_cast<TerrainPageChunk*>(m_pageChunksMapped[fi]);
+    for (const auto& [coord, e] : m_chunks) {
+        if (count >= wanted) break;
+        if (e.vertexAddress == 0 || e.resolution < static_cast<int>(kPageTile)) continue;
+        TerrainPageChunk& c = out[count++];
+        c.offset = glm::vec4(glm::vec3(e.origin - floatingOrigin), static_cast<float>(e.resolution));
+        c.box = glm::vec4(e.minY, e.maxY, static_cast<float>(m_chunkSize / e.resolution), static_cast<float>(m_chunkSize));
+        splitAddress(e.vertexAddress, c.vertices);
+    }
+    const bool blades = m_grassReady && grass.shadows && m_grassPagePipeline;
+    if (count == 0 && !blades) return;
+    if (!m_pageList) m_pageList = m_renderer.createDeviceBuffer(sizeof(glm::uvec4) + sizeof(glm::uvec2) * kPageCapacity, kListUsage);
+    if (blades && !m_grassPageList)
+        m_grassPageList = m_renderer.createDeviceBuffer(sizeof(glm::uvec4) * 4 + sizeof(glm::uvec2) * kGrassPagePairs * 3, kListUsage);
+
+    // Poprzednia klatka mogla jeszcze czytac listy.
+    barrier(VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, 0,
+            VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);
+    const glm::uvec4 command(kPageTile * kPageTile * 6, 0u, 0u, 0u);
+    vkCmdUpdateBuffer(cmd, m_pageList.buffer, 0, sizeof(command), &command);
+    if (blades) {
+        std::array<glm::uvec4, 4> draws{};
+        for (std::size_t i = 0; i < kGrassVerts.size(); ++i) draws[i] = glm::uvec4(kGrassVerts[i], 0u, 0u, 0u);
+        vkCmdUpdateBuffer(cmd, m_grassPageList.buffer, 0, sizeof(draws), draws.data());
+    }
+    // Takze liczniki zdzbel z prepareGrass (jej bariera obejmuje tylko rysowanie).
+    barrier(VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pageLayout, 0, 1, &frameSet, 0, nullptr);
+    if (count > 0) {
+        m_renderer.flushMappedBuffer(m_pageChunks[fi]);
+        TerrainPagePush push{};
+        splitAddress(m_renderer.bufferAddress(m_pageChunks[fi]), push.chunks);
+        splitAddress(m_renderer.bufferAddress(m_pageList), push.list);
+        push.capacity = kPageCapacity;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pageCull);
+        vkCmdPushConstants(cmd, m_pageLayout, kPageStages, 0, sizeof(push), &push);
+        vkCmdDispatch(cmd, count, 1, 1);
+        m_pagesReady = true;
+    }
+    if (blades) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_grassPageCull);
+        for (std::uint32_t lod = 0; lod < 3; ++lod) {
+            const GrassPagePush push = grassPagePush(lod, grass);
+            vkCmdPushConstants(cmd, m_pageLayout, kPageStages, 0, sizeof(push), &push);
+            vkCmdDispatch(cmd, (kGrassCapacity + 63) / 64, 1, 1);
+        }
+        m_grassPagesReady = true;
+    }
+}
+
+TerrainRenderer::GrassPagePush TerrainRenderer::grassPagePush(std::uint32_t lod, const GrassParams& params) const {
+    GrassPagePush push{};
+    push.draw = static_cast<const GrassDrawPushData&>(grassPush(lod, params, 0.0f));
+    push.draw.lod.w = static_cast<float>(lod);
+    splitAddress(m_renderer.bufferAddress(m_grassPageList), push.pages);
+    splitAddress(m_renderer.bufferAddress(m_grassDraws), push.source);
+    return push;
+}
+
+void TerrainRenderer::renderShadowPages(VkCommandBuffer cmd, const GrassParams& grass) {
+    if (!m_pagesReady && !m_grassPagesReady) return;
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pageLayout, 0, 1, &frameSet, 0, nullptr);
+    if (m_pagesReady) {
+        TerrainPagePush push{};
+        splitAddress(m_renderer.bufferAddress(m_pageChunks[m_renderer.frameIndex()]), push.chunks);
+        splitAddress(m_renderer.bufferAddress(m_pageList), push.list);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pagePipeline);
+        vkCmdPushConstants(cmd, m_pageLayout, kPageStages, 0, sizeof(push), &push);
+        vkCmdDrawIndirect(cmd, m_pageList.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
+    }
+    if (m_grassPagesReady) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_grassPagePipeline);
+        for (std::uint32_t lod = 0; lod < 3; ++lod) {
+            const GrassPagePush push = grassPagePush(lod, grass);
+            vkCmdPushConstants(cmd, m_pageLayout, kPageStages, 0, sizeof(push), &push);
+            vkCmdDrawIndirect(cmd, m_grassPageList.buffer, sizeof(glm::uvec4) * lod, 1, sizeof(VkDrawIndirectCommand));
+        }
     }
 }
 

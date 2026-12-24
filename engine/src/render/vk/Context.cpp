@@ -198,6 +198,7 @@ void Context::pickPhysicalDevice() {
             m_depthClampSupported = f2.features.depthClamp == VK_TRUE;
             m_multiDrawIndirect = f2.features.multiDrawIndirect == VK_TRUE && f2.features.drawIndirectFirstInstance == VK_TRUE;
             m_msaaCounts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
+            m_clipDistance = f2.features.shaderClipDistance == VK_TRUE && props.limits.maxClipDistances >= 4;
             m_int64Atomics = f2.features.shaderInt64 == VK_TRUE && f12.shaderBufferInt64Atomics == VK_TRUE;
         }
     }
@@ -236,6 +237,7 @@ void Context::createDevice() {
     features.features.depthClamp = m_depthClampSupported ? VK_TRUE : VK_FALSE;
     features.features.multiDrawIndirect = m_multiDrawIndirect ? VK_TRUE : VK_FALSE;
     features.features.drawIndirectFirstInstance = m_multiDrawIndirect ? VK_TRUE : VK_FALSE;
+    features.features.shaderClipDistance = m_clipDistance ? VK_TRUE : VK_FALSE;
     features.features.shaderInt64 = m_int64Atomics ? VK_TRUE : VK_FALSE;
 
     const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};

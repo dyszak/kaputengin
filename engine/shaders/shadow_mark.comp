@@ -1,0 +1,53 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define KAPUT_SHADOW_PAGES_ACCESS
+#include "common/frame.glsl"
+#include "common/shadow_pages.glsl"
+
+// Strony cieni potrzebne pikselom (1.12, VirtualShadowMap::mark): zaraz po kopii glebi nieprzezroczystych, jeden piksel z
+// 2 x 2 (co klatke inny). Bity miejsc czyta przydzial stron nastepnej klatki (shadow_pages.comp). Woda (rysowana pozniej)
+// sama czyta cienie na swojej powierzchni - zada stron w punkcie, w ktorym promien ja przecina.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void request(vec3 p, float d) {
+    if (d >= kaputPages.params.z) return;
+    uint level = min(kaputShadowLevel(d), kaputPages.control.z - 1u);
+    vec2 page;
+    for (;; ++level) { // poza oknem poziomu (waskie pole widzenia, bardzo duza rozdzielczosc): grubszy, jak przy odczycie
+        if (level >= kaputPages.control.z) return;
+        page = floor(shadowPagePoint(level, p) / float(kShadowPageContent));
+        if (all(greaterThanEqual(page, vec2(0.0))) && all(lessThan(page, vec2(kShadowWindow)))) break;
+    }
+    uint slot = shadowWindowSlot(level, ivec2(page));
+    uint bit = 1u << (slot & 31u);
+    if ((kaputPages.requested[slot >> 5] & bit) == 0u) atomicOr(kaputPages.requested[slot >> 5], bit);
+}
+
+void main() {
+    uint turn = kaputPages.control.x & 3u;
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy * 2u + uvec2(turn & 1u, ((turn >> 1) ^ turn) & 1u));
+    if (any(greaterThanEqual(px, ivec2(frame.viewport.xy)))) return;
+    float depth = texelFetch(kaputSceneDepth, px, 0).r;
+    vec2 uv = (vec2(px) + 0.5) * frame.viewport.zw;
+    vec3 cam = frame.cameraPos.xyz;
+    float d = 1e9;
+    if (depth > 0.0) {
+        vec3 p = kaputUnproject(uv, depth);
+        d = length(p - cam);
+        request(p, d);
+        // Slonce w ruchu - bez stron zapasowych: miejsca, ktore za chwile odsloni obrot kamery (ta sama glebia poza kadrem).
+        vec2 side = uv - 0.5;
+        if ((kaputPages.control.y & 4u) != 0u && max(abs(side.x), abs(side.y)) > 0.4) {
+            vec3 q = kaputUnproject(uv + side * 0.25, depth);
+            request(q, length(q - cam));
+        }
+    }
+    if (kaputPages.params.w > -1e8) {
+        vec3 dir = kaputViewRay(uv);
+        float t = (kaputPages.params.w - cam.y) / (abs(dir.y) > 1e-9 ? dir.y : 1e-9);
+        if (t > 0.0) {
+            float reach = t * length(dir);
+            if (reach < d) request(cam + dir * t, reach);
+        }
+    }
+}

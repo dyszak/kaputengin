@@ -555,11 +555,11 @@ void lightingProperties(EditorContext& ctx) {
     row("Cienie");
     if (ImGui::Checkbox("##shadows", &l.shadows)) ctx.dirty = true;
     trackEdit(ctx);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cienie słońca (kaskadowe) - Party i teren.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cienie słońca: Party, teren, trawa i drzewa.");
     row("Zasięg cieni (m)");
     ImGui::SliderFloat("##shadowDistance", &l.shadowDistance, 20.0f, 2000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
     trackEdit(ctx);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dalej - więcej cieni, ale mniej ostre z bliska.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dalej - więcej cieni. Wirtualna mapa cieni nie traci przy tym ostrości z bliska, kaskady tak.");
     row("Zachmurzenie");
     ImGui::SliderFloat("##cloudCover", &l.cloudCover, 0.0f, 1.0f, "%.2f");
     trackEdit(ctx);

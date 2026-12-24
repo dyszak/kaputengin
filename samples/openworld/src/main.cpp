@@ -26,6 +26,8 @@
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
 //            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
 //            --foliage-shadow-error <x>  (mnoznik progu cieni dla drzew geometrycznych z liscmi)
+//            --vsm 0|1 --shadow-px <px> --shadow-pages <n>  (wirtualna mapa cieni / kaskady, teksel cienia na ekranie, pula)
+//            --sun-speed <stopnie/s>  (ruch slonca - test odswiezania stron cieni)
 //            --cluster-sw 0|1 --cluster-sw-px <px>  (raster programowy malych klastrow, prog: promien na ekranie)
 //            --parts <n> --part-clusters 0|1 --part-materials 0|1 --moving-parts <n>  (test wielu Partow wokol startu;
 //            Party jako wirtualna geometria; polowa Partow z materialami z biblioteki; n pierwszych krazy)
@@ -93,6 +95,7 @@ public:
         m_benchLabel = std::move(label);
     }
 
+    void setSunSpeed(double degreesPerSecond) { m_sunSpeed = degreesPerSecond; } // --sun-speed
     void setBenchmarkFlight(double metersPerSecond) { m_benchSpeed = metersPerSecond; } // --fly: pomiar w locie
 
     void onInit(Engine& engine) override {
@@ -203,6 +206,11 @@ public:
         }
         scene::Entity block{m_block, &m_scene};
         block.transform().position.x = -30.0 + 45.0 * std::sin(m_time * 0.8);
+        if (m_sunSpeed != 0.0) {
+            glm::vec3& sun = m_scene.settings().lighting.sunDirection;
+            const auto a = static_cast<float>(glm::radians(m_sunSpeed * dt));
+            sun = {sun.x * std::cos(a) - sun.z * std::sin(a), sun.y, sun.x * std::sin(a) + sun.z * std::cos(a)};
+        }
         if (m_benchSeconds > 0.0) updateBenchmark(engine, dt);
     }
 
@@ -244,6 +252,10 @@ public:
                         s.trees.proxyBakes);
         if (s.clusters.overflow != 0)
             ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "  PRZEPELNIENIE list klastrow: 0x%x", s.clusters.overflow);
+        if (s.shadows.active)
+            ImGui::Text("Cienie: strony rysowane %u, zadane %u, bez miejsca %u, w puli %u, budzet %u, zmian %u%s", s.shadows.drawnPages,
+                        s.shadows.requestedPages, s.shadows.missingPages, s.shadows.mappedPages, s.shadows.budget, s.shadows.boxes,
+                        s.shadows.overflow != 0 ? " PRZEPELNIENIE" : "");
         const GpuTimings& gpu = engine.renderer().gpuTimings();
         if (gpu.available) {
             ImGui::Text("GPU: %.2f ms", gpu.totalMs);
@@ -324,6 +336,8 @@ private:
                 m_gpuFrames = 0;
                 m_overflow = 0;
                 m_overflowFrames = 0;
+                m_drawnPages = m_missingPages = 0;
+                m_maxDrawnPages = m_pageOverflowFrames = 0;
             }
             return;
         }
@@ -332,6 +346,11 @@ private:
             m_overflow |= o;
             ++m_overflowFrames;
         }
+        const VirtualShadowStats& pages = m_sceneRenderer->stats().shadows;
+        m_drawnPages += pages.drawnPages;
+        m_maxDrawnPages = std::max(m_maxDrawnPages, pages.drawnPages);
+        m_missingPages += pages.missingPages;
+        if (pages.overflow != 0) ++m_pageOverflowFrames;
         const GpuTimings& gpu = engine.renderer().gpuTimingsLast();
         if (gpu.available) {
             for (std::size_t i = 0; i < kGpuPhaseCount; ++i) m_gpuSum.ms[i] += gpu.ms[i];
@@ -374,6 +393,12 @@ private:
         log::info("Benchmark ({} klatek, GPU {} klatek):", m_frameMs.size(), m_gpuFrames);
         if (m_overflow != 0)
             log::warn("  przepelnienie list klastrow: 0x{:x} w {} klatkach (miganie)", m_overflow, m_overflowFrames);
+        if (s.shadows.active) {
+            const auto frames = static_cast<double>(std::max<std::size_t>(m_frameMs.size(), 1));
+            log::info("  strony cieni: rysowane sr. {:.0f} (najwiecej {}), zadane {}, w puli {}, bez miejsca sr. {:.0f}, budzet {}, przepelnienie w {} klatkach",
+                      static_cast<double>(m_drawnPages) / frames, m_maxDrawnPages, s.shadows.requestedPages, s.shadows.mappedPages,
+                      static_cast<double>(m_missingPages) / frames, s.shadows.budget, m_pageOverflowFrames);
+        }
         for (std::size_t i = 0; i < kGpuPhaseCount; ++i)
             log::info("  {:<24} {:.2f} ms", gpuPhaseName(static_cast<GpuPhase>(i)), m_gpuSum.ms[i] / n);
         if (m_benchSpeed > 0.0)
@@ -432,6 +457,9 @@ private:
     std::string m_benchOut, m_benchLabel;
     Bench m_benchState = Bench::Loading;
     double m_benchTime = 0.0;
+    std::uint64_t m_drawnPages = 0, m_missingPages = 0; // wirtualna mapa cieni (sumy klatek)
+    std::uint32_t m_maxDrawnPages = 0, m_pageOverflowFrames = 0;
+    double m_sunSpeed = 0.0; // --sun-speed (stopnie/s wokol osi pionowej)
     std::vector<float> m_frameMs;
     GpuTimings m_gpuSum;
     int m_gpuFrames = 0;
@@ -473,6 +501,9 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--near-voxels")) config.graphics.nearVoxels = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--proxy")) config.graphics.forestProxy = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--proxy-px")) config.graphics.forestProxyPixels = static_cast<float>(std::atof(argv[i + 1]));
+            else if (!std::strcmp(argv[i], "--vsm")) config.graphics.virtualShadows = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--shadow-px")) config.graphics.shadowTexels = static_cast<float>(std::atof(argv[i + 1]));
+            else if (!std::strcmp(argv[i], "--shadow-pages")) config.graphics.shadowPages = static_cast<std::uint32_t>(std::atoi(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--voxel-px")) config.graphics.voxelPixels = static_cast<float>(std::atof(argv[i + 1]));
         Engine engine(config);
         OpenWorldSample app;
@@ -485,6 +516,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i + 1 < argc; ++i)
             if (!std::strcmp(argv[i], "--waves")) app.setWaves(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--clouds")) app.setClouds(static_cast<float>(std::atof(argv[i + 1])));
+            else if (!std::strcmp(argv[i], "--sun-speed")) app.setSunSpeed(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--wind")) app.setWind(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--grass-height")) app.setGrassHeight(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--view")) app.setViewDistance(std::atoi(argv[i + 1]));

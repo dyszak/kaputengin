@@ -15,7 +15,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     mat4 shadowMatrices[4]; // cienie kaskadowe: przestrzen renderowania -> mapa cieni
     vec4 cascadeSplits;     // dalekie granice kaskad (m od kamery)
     vec4 cascadeTexel;      // rozmiar teksela mapy cieni (m)
-    vec4 shadowParams;      // x = wlaczone, y = 1 / rozmiar mapy, z = zasieg (m), w = sila
+    vec4 shadowParams;      // x = wlaczone (1 = kaskady, 2 = strony, kaputShadowPages), y = 1 / rozmiar mapy, z = zasieg (m), w = sila
     vec4 viewport;          // xy = rozmiar obrazu sceny (px), zw = 1 / rozmiar
     vec4 clusterGrid;       // xyz = liczba klastrow swiatel (kafle X, Y, plastry), w = liczba swiatel
     vec4 clusterDepth;      // x, y = plaster = log(glebokosc) * x + y; z = near, w = far
@@ -31,7 +31,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 foliageParams;     // x = przesuniecie probki cienia drzew ku sloncu (teksele) - kaputSunShadowOffset
 } frame;
 
-// Mapa cieni slonca (warstwa = kaskada). Uzywaj przez shadowFactor().
+// Mapa cieni slonca (warstwa = kaskada) albo pula stron wirtualnej mapy cieni. Uzywaj przez shadowFactor().
 layout(set = 0, binding = 1) uniform sampler2DArrayShadow kaputShadowMap;
 
 // Swiatla punktowe i reflektory (obiekty Light w scenie), przypisane do klastrow bryly kamery.
@@ -95,6 +95,62 @@ bool kaputHiZOccluded(vec3 bmin, vec3 bmax, mat4 viewProj) {
     float d = min(min(texelFetch(kaputHiZ, a, level).r, texelFetch(kaputHiZ, ivec2(b.x, a.y), level).r),
                   min(texelFetch(kaputHiZ, ivec2(a.x, b.y), level).r, texelFetch(kaputHiZ, b, level).r));
     return nearest < d;
+}
+
+// Wirtualna mapa cieni slonca (VSM, 1.12; math/ShadowClipmap.h, render/VirtualShadowMap): poziomy po 64 x 64 strony wokol
+// kamery, strony po 128 tekseli w puli (kaputShadowMap, warstwa 0) przydzielane tam, gdzie patrza piksele. Aktywna, gdy
+// frame.shadowParams.x > 1.5. Uzywaj przez shadowFactor(). Zapis tylko w compute (common/shadow_pages.glsl).
+#ifndef KAPUT_SHADOW_PAGES_ACCESS
+#define KAPUT_SHADOW_PAGES_ACCESS readonly
+#endif
+const uint kShadowLevels = 10u, kShadowWindow = 64u, kShadowPageSize = 128u, kShadowPageBorder = 4u, kShadowPageContent = 120u;
+const uint kShadowSlots = 40960u;    // kShadowLevels * kShadowWindow^2
+const uint kShadowMaxPages = 2048u;   // najwieksza pula
+const uint kShadowClasses = 12u;      // kolejnosc rysowania stron: brakujace od najgrubszych, nieaktualne, animowane
+const uint kShadowPageMask = 0xFFFFu; // wpis tablicy: numer strony puli + 1 (0 = brak), wyzej flagi
+const uint kShadowPageStale = 0x10000u;   // tresc nieaktualna - narysowac od nowa
+const uint kShadowPageDynamic = 0x20000u; // w stronie jest cos ruchomego na wietrze (drzewa, trawa) - odswiezana okresowo
+const uint kShadowPageHole = 0x40000u;    // tresc niepelna (przepelniona lista) - czytany grubszy poziom
+struct KaputShadowLevel {
+    vec4 x; // pozycja renderowania -> teksele poziomu od poczatku okna
+    vec4 y;
+    ivec4 origin; // xy: numer bezwzgledny pierwszej strony okna, z: promien stron zapasowych (teksele poziomu, 0 = bez)
+};
+layout(std430, set = 0, binding = 10) KAPUT_SHADOW_PAGES_ACCESS buffer KaputShadowPages {
+    // Z CPU co klatke:
+    vec4 depthRow;   // pozycja renderowania -> glebia (reverse-Z)
+    vec4 params;     // x: odleglosc (m) -> teksele najdrobniejszego poziomu na piksel, y: teksel poziomu 0 (m),
+                     // z: zasieg (m), w: poziom wody (przestrzen renderowania; < -1e8 = bez wody)
+    vec4 prevCamera; // xyz: kamera poprzedniej klatki (biezaca przestrzen renderowania)
+    uvec4 pool;      // x: strony puli, y: strony w wierszu, zw: rozmiar puli (px)
+    uvec4 control;   // x: numer klatki, y: flagi (1 = wszystko od nowa, 2 = wszystko nieaktualne, 4 = slonce w ruchu), z: liczba poziomow,
+                     // w: najwiekszy budzet stron na klatke
+    KaputShadowLevel levels[kShadowLevels];
+    // Zerowane co klatke:
+    uvec4 counters;   // x: strony rysowane, y: zadane, z: brakujace, w: maska poziomow z rysowanymi stronami
+    uvec4 clearDraw;  // VkDrawIndirectCommand czyszczenia stron
+    uvec4 candidates; // xyz: strony puli do wziecia (wolne, dawno nieuzywane, pozostale), w: strony w uzyciu
+    uvec2 blocks[kShadowLevels];   // bit = blok 8 x 8 stron z rysowana strona
+    uvec2 classes[kShadowClasses]; // x: strony klasy, y: licznik przydzialu
+    // Trwale:
+    uvec4 state;               // x: budzet stron, y: przepelniona lista stron, z: zgubione wezly / instancje
+    uint table[kShadowSlots];  // toroidalnie wg numeru bezwzglednego strony
+    uint coords[kShadowSlots]; // numer bezwzgledny (16 + 16 bitow)
+    uint requested[kShadowSlots / 32u]; // bity miejsc zadanych przez piksele (shadow_mark.comp, poprzednia klatka)
+    uvec2 drawn[kShadowLevels * kShadowWindow]; // strony rysowane w tej klatce (wzgledem okna, wiersz = 64 bity)
+    uvec4 owners[kShadowMaxPages]; // strona puli: x: miejsce w tablicy + 1, y: ostatnie uzycie, z: ostatnie rysowanie (klatki)
+    vec4 views[kShadowMaxPages];   // xy: teksele poziomu -> teksele puli, z: poziom
+    uint drawList[kShadowMaxPages];
+    uint candidateList[3u * kShadowMaxPages];
+} kaputPages;
+
+uint kaputShadowSlot(uint level, ivec2 absolutePage) {
+    uvec2 p = uvec2(absolutePage & ivec2(int(kShadowWindow) - 1));
+    return (level * kShadowWindow + p.y) * kShadowWindow + p.x;
+}
+// Poziom dla odleglosci od kamery (teksel mapy <= piksel, zob. shadowClipLevel).
+uint kaputShadowLevel(float dist) {
+    return uint(clamp(floor(log2(max(dist * kaputPages.params.x, 1.0))), 0.0, float(kShadowLevels - 1u)));
 }
 
 const float KAPUT_PI = 3.14159265;
@@ -350,10 +406,48 @@ float cloudShadow(vec3 renderPos) {
 // towardSunTexels: dodatkowe przesuniecie probki ku sloncu (w tekselach kaskady) - dla obiektow, ktore w mapie
 // cieni sa zgrubniejsze niz na ekranie (drzewa z hierarchii klastrow: frame.foliageParams.x), inaczej rzucaja cien
 // same na siebie.
+float kaputPagedShadow(vec3 renderPos, vec3 n, float ndl, float towardSunTexels, float d) {
+    // Strona wg polozenia bez przesuniec; probki (normalna + PCF) mieszcza sie w jej obwodce. Brak strony (dopiero
+    // odsloniete miejsce): najpierw drobniejszy poziom (piksel wlasnie przeszedl na grubszy, a zadania stron sa z poprzedniej
+    // klatki), potem coraz grubsze - strony najgrubszego wokol kamery sa zawsze (poza ruchem slonca).
+    uint wanted = kaputShadowLevel(d);
+    for (uint i = 0u; i <= kShadowLevels; ++i) {
+        uint k = i == 0u ? wanted : (i == 1u ? wanted - 1u : wanted + i - 1u);
+        if (k >= kShadowLevels) continue; // takze wanted - 1 dla 0
+        KaputShadowLevel level = kaputPages.levels[k];
+        vec2 page = floor(vec2(dot(level.x.xyz, renderPos) + level.x.w, dot(level.y.xyz, renderPos) + level.y.w) /
+                          float(kShadowPageContent));
+        if (any(lessThan(page, vec2(0.0))) || any(greaterThanEqual(page, vec2(kShadowWindow)))) continue;
+        uint entry = kaputPages.table[kaputShadowSlot(k, ivec2(page) + level.origin.xy)];
+        if ((entry & kShadowPageMask) == 0u || (entry & kShadowPageHole) != 0u) continue;
+        entry &= kShadowPageMask;
+        float texel = kaputPages.params.y * float(1u << k);
+        vec3 p = renderPos + n * (texel * (1.0 + 2.0 * (1.0 - ndl))) + normalize(frame.sunDir.xyz) * (texel * towardSunTexels);
+        vec2 inside = vec2(dot(level.x.xyz, p) + level.x.w, dot(level.y.xyz, p) + level.y.w) -
+                      page * float(kShadowPageContent) + float(kShadowPageBorder);
+        inside = clamp(inside, vec2(2.0), vec2(float(kShadowPageSize) - 2.0));
+        uvec2 tile = uvec2((entry - 1u) % kaputPages.pool.y, (entry - 1u) / kaputPages.pool.y);
+        vec2 scale = 1.0 / vec2(kaputPages.pool.zw);
+        vec2 uv = (vec2(tile * kShadowPageSize) + inside) * scale;
+        float depth = dot(kaputPages.depthRow.xyz, p) + kaputPages.depthRow.w;
+        float sum = 0.0;
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) sum += texture(kaputShadowMap, vec4(uv + vec2(x, y) * scale, 0.0, depth));
+        return sum / 9.0;
+    }
+    return 1.0;
+}
+
 float kaputSunShadowOffset(vec3 renderPos, vec3 normal, float towardSunTexels) {
     if (frame.shadowParams.x < 0.5) return 1.0;
     float d = length(renderPos - frame.cameraPos.xyz);
     if (d >= frame.shadowParams.z) return 1.0;
+    float fade = smoothstep(0.8, 1.0, d / frame.shadowParams.z);
+    if (frame.shadowParams.x > 1.5) {
+        vec3 pn = normalize(normal);
+        float lit = kaputPagedShadow(renderPos, pn, clamp(dot(pn, normalize(frame.sunDir.xyz)), 0.0, 1.0), towardSunTexels, d);
+        return mix(1.0, mix(lit, 1.0, fade), frame.shadowParams.w);
+    }
     int c = 3;
     for (int i = 0; i < 4; ++i) {
         if (d < frame.cascadeSplits[i]) { c = i; break; }
@@ -371,7 +465,6 @@ float kaputSunShadowOffset(vec3 renderPos, vec3 normal, float towardSunTexels) {
         for (int x = -1; x <= 1; ++x)
             sum += texture(kaputShadowMap, vec4(uv + vec2(x, y) * ts, float(c), s.z));
     float lit = sum / 9.0;
-    float fade = smoothstep(0.8, 1.0, d / frame.shadowParams.z);
     return mix(1.0, mix(lit, 1.0, fade), frame.shadowParams.w);
 }
 

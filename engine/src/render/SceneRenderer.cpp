@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -24,10 +25,12 @@ SceneRenderer::SceneRenderer(Renderer& renderer, JobSystem& jobs)
       m_meshRenderer(std::make_unique<MeshRenderer>(renderer, jobs, *m_textures)),
       m_environment(std::make_unique<EnvironmentRenderer>(renderer)) {
     m_meshRenderer->setClusterRenderer(m_clusterRenderer.get());
+    if (renderer.context().clipDistance()) m_virtualShadows = std::make_unique<VirtualShadowMap>(renderer);
 }
 
 SceneRenderer::~SceneRenderer() {
     m_streamer.reset(); // najpierw czekamy na zadania w tle
+    m_virtualShadows.reset();
     m_treeRenderer.reset();
     m_clusterRenderer.reset();
     m_terrainRenderer.reset();
@@ -100,7 +103,36 @@ bool SceneRenderer::updateClusterForest(bool wanted) {
     return ready && m_clusterRenderer->canDraw();
 }
 
+void SceneRenderer::addChunkShadowDirty(world::ChunkCoord coord) {
+    if (!m_virtualShadows) return;
+    const auto bounds = m_terrainRenderer->chunkBounds(coord);
+    if (!bounds) return;
+    // Drzewa wystaja poza chunk o korone, a wiatr odchyla je jeszcze o ulamek wysokosci (cluster_wind.glsl).
+    const double top = static_cast<double>(m_treeRenderer->highestTree());
+    const double side = static_cast<double>(m_treeRenderer->widestCrown()) + 0.1 * top;
+    m_virtualShadows->dirty().add(bounds->first - glm::dvec3(side, 2.0, side), bounds->second + glm::dvec3(side, top, side));
+}
+
+// Wszystko poza ruchem obiektow, od czego zalezy tresc stron cieni; zmiana = strony od nowa.
+std::uint64_t SceneRenderer::shadowCasterKey(const scene::TerrainSettings& t) const {
+    const GraphicsSettings& g = m_renderer.graphics();
+    std::uint64_t key = 14695981039346656037ull;
+    auto mix = [&key](std::uint64_t v) { key = (key ^ v) * 1099511628211ull ^ (key >> 29); };
+    auto mixFloat = [&mix](float v) { mix(std::bit_cast<std::uint32_t>(v)); };
+    mix(m_terrainVersion);
+    mix(m_clusterRenderer->poolVersion());
+    mix((t.enabled ? 1u : 0u) | (t.trees ? 2u : 0u) | (t.grass ? 4u : 0u) | (g.grassShadows ? 8u : 0u) |
+        (g.partClusters ? 16u : 0u) | (m_forestGenerator ? 32u : 0u) | (m_clusterRenderer->canDraw() ? 64u : 0u));
+    mixFloat(t.wind);
+    mixFloat(t.forestDensity);
+    mixFloat(g.treeDistance);
+    mixFloat(g.clusterShadowError);
+    mixFloat(g.foliageShadowError);
+    return key;
+}
+
 void SceneRenderer::rebuildTerrain(const scene::TerrainSettings& settings) {
+    ++m_terrainVersion;
     m_streamer.reset();
     m_terrainRenderer->clear();
     m_treeRenderer->clear();
@@ -120,12 +152,15 @@ void SceneRenderer::rebuildTerrain(const scene::TerrainSettings& settings) {
     m_streamer->setCallbacks(
         [this](world::ChunkMeshData&& mesh) {
             const world::ChunkCoord coord = mesh.coord;
+            addChunkShadowDirty(coord); // poprzednia siatka (inny poziom szczegolowosci)
             m_treeRenderer->onChunkReady(mesh);
             m_terrainRenderer->onChunkReady(std::move(mesh));
+            addChunkShadowDirty(coord);
             const auto [vertices, resolution] = m_terrainRenderer->chunkVertices(coord);
             m_treeRenderer->setTerrain(coord, vertices, resolution);
         },
         [this](world::ChunkCoord coord) {
+            addChunkShadowDirty(coord);
             m_treeRenderer->onChunkUnloaded(coord);
             m_terrainRenderer->onChunkUnloaded(coord);
         });
@@ -208,6 +243,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     // Cienie: slonce nad horyzontem i wlaczone w Lighting; zasieg skalowany ustawieniem jakosci.
     const float shadowDistance = lighting.shadowDistance * m_renderer.graphics().shadowDistanceScale;
     const bool shadows = lighting.shadows && shadowDistance > 1.0f && sun.y > -0.05f && !options.wireframe;
+    const bool shadowPages = shadows && m_virtualShadows && m_renderer.virtualShadows(); // 1.12, inaczej kaskady
     ShadowCascades cascades;
     if (shadows) {
         ShadowCascadeDesc desc;
@@ -222,7 +258,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
         for (int i = 0; i < ShadowCascades::kCount; ++i) uniforms.shadowMatrices[i] = cascades.viewProj[i];
         uniforms.cascadeSplits = cascades.splits;
         uniforms.cascadeTexel = cascades.texel;
-        uniforms.shadowParams = glm::vec4(1.0f, 1.0f / static_cast<float>(m_renderer.shadowMapSize()),
+        uniforms.shadowParams = glm::vec4(shadowPages ? 2.0f : 1.0f, 1.0f / static_cast<float>(m_renderer.shadowMapSize()),
                                           shadowDistance, 1.0f);
     }
     const VkExtent2D sceneExtent = frame.sceneExtent;
@@ -254,9 +290,37 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                 .minScreenSize = m_renderer.graphics().minObjectSize};
     m_meshRenderer->setClusterParts(m_renderer.graphics().partClusters);
     m_meshRenderer->setClusterMaterials(m_renderer.graphics().visibilityBuffer && m_renderer.context().int64Atomics());
+    m_meshRenderer->setShadowPages(shadowPages, sun,
+                                   VirtualShadowMap::casterReach(shadowDistance, camera.projection(aspect)[1][1],
+                                                                 static_cast<float>(sceneExtent.height), m_renderer.graphics().shadowTexels));
     m_meshRenderer->prepare(scene, frustum, m_origin.origin(), options.selected, options.wireframe, culling);
 
     VkCommandBuffer cmd = frame.cmd;
+    const bool water = terrain.enabled && terrain.water;
+    const bool trees = terrain.enabled && terrain.trees && !options.wireframe;
+    const bool forest = updateClusterForest(trees);
+    // Wirtualna mapa cieni: ktore strony rysujemy w tej klatce - przed wyborem obiektow (compute), ktory z tego korzysta.
+    if (m_virtualShadows) {
+        ShadowDirtyBoxes& dirty = m_virtualShadows->dirty();
+        dirty.append(m_clusterRenderer->shadowDirty());
+        dirty.append(m_meshRenderer->shadowDirty());
+        if (shadowPages) {
+            m_renderer.gpuPhase(GpuPhase::ShadowPages);
+            m_virtualShadows->prepare(cmd, {.sun = sun,
+                                            .camera = camera.position,
+                                            .floatingOrigin = m_origin.origin(),
+                                            .projScale = camera.projection(aspect)[1][1],
+                                            .sceneHeight = static_cast<float>(sceneExtent.height),
+                                            .distance = shadowDistance,
+                                            .texels = m_renderer.graphics().shadowTexels,
+                                            .water = water ? std::optional<double>(0.0) : std::nullopt,
+                                            .casterKey = shadowCasterKey(terrain)});
+            m_virtualShadows->setReceivers(m_meshRenderer->transparentBounds(), glm::vec3(uniforms.cameraPos));
+            m_renderer.setShadowMarkPass([this](VkCommandBuffer markCmd) { m_virtualShadows->mark(markCmd); });
+        } else {
+            m_virtualShadows->skip();
+        }
+    }
     // Trawa: wybor zdzbel na GPU (compute) - przed pierwszym przebiegiem renderowania.
     const bool grass = terrain.enabled && terrain.grass && !options.wireframe;
     const GrassParams grassParams{.distance = m_renderer.graphics().grassDistance,
@@ -274,8 +338,6 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                     grass ? grassParams : GrassParams{.distance = 0.0f}, m_grassBenders);
     const bool grassShadows = grass && grassParams.shadows;
     // Drzewa: komorki lasu na GPU (compute), drzewa jako instancje klastrowe (generator w ClusterRenderer::prepare).
-    const bool trees = terrain.enabled && terrain.trees && !options.wireframe;
-    const bool forest = updateClusterForest(trees);
     // Najdalszy las bez instancji (1.11) - te same warunki, co raymarching wokseli (ClusterRenderer::rasterize).
     const float proj = camera.projection(aspect)[1][1];
     const bool forestProxy = forest && m_renderer.graphics().forestProxy && m_renderer.graphics().visibilityBuffer &&
@@ -309,6 +371,12 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_clusterRenderer->prepare(cmd, m_origin.origin(), camera.position, proj,
                                std::max(camera.nearPlane, 0.01f), static_cast<float>(sceneExtent.height), clusterParams,
                                occlusion);
+    if (shadowPages) {
+        m_renderer.gpuPhase(GpuPhase::ShadowPages);
+        m_terrainRenderer->prepareShadowPages(cmd, m_origin.origin(), grassParams);
+        m_meshRenderer->prepareShadowPages(cmd);
+        m_virtualShadows->finish(cmd);
+    }
     m_renderer.gpuPhase(GpuPhase::ClusterRaster);
     m_clusterRenderer->rasterize(cmd);
     if (m_clusterRenderer->occlusionActive())
@@ -316,7 +384,14 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
             m_clusterRenderer->cullOccluded(occlusionCmd);
             m_treeRenderer->cullOccluded(occlusionCmd);
         });
-    if (shadows) {
+    if (shadowPages) {
+        m_renderer.beginShadowPages();
+        m_virtualShadows->clear(cmd);
+        m_terrainRenderer->renderShadowPages(cmd, grassParams);
+        m_meshRenderer->renderShadowPages(cmd);
+        m_clusterRenderer->renderShadowPages(cmd);
+        m_renderer.endShadowPass();
+    } else if (shadows) {
         for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(ShadowCascades::kCount); ++c) {
             m_renderer.beginShadowPass(c);
             m_terrainRenderer->renderShadow(cmd, c, cascades.casterFrustum[c], m_origin.origin());
@@ -328,7 +403,6 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     }
 
     m_renderer.beginMainPass();
-    const bool water = terrain.enabled && terrain.water;
     m_terrainRenderer->render(frame, frustum, m_origin.origin(), options.wireframe, water,
                               terrain.grass ? terrain.wind : -1.0f);
     m_renderer.gpuPhase(GpuPhase::Grass);
@@ -364,6 +438,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_stats.trees = m_treeRenderer->stats();
     m_stats.clusters = m_clusterRenderer->stats();
     m_stats.meshes = m_meshRenderer->stats();
+    m_stats.shadows = m_virtualShadows ? m_virtualShadows->stats() : VirtualShadowStats{};
 }
 
 void SceneRenderer::gatherLights(scene::Scene& scene, const FlyCamera& camera, const Frustum& frustum,

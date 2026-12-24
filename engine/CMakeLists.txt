@@ -17,6 +17,7 @@ add_library(kaput_core STATIC
     src/core/StbImageImpl.cpp
     src/math/Frustum.cpp
     src/math/ShadowCascades.cpp
+    src/math/ShadowClipmap.cpp
     src/math/LightClusters.cpp
     src/math/Ray.cpp
     src/geometry/Primitives.cpp
@@ -84,6 +85,7 @@ add_library(kaput STATIC
     src/render/SceneRenderer.cpp
     src/render/TreeRenderer.cpp
     src/render/DepthPyramid.cpp
+    src/render/VirtualShadowMap.cpp
     src/render/GpuTimer.cpp
     src/render/ClusterRenderer.cpp
     src/render/ClusterTestForest.cpp
@@ -140,6 +142,16 @@ kaput_compile_shaders(kaput
     shaders/forest_proxy_bake.comp
     shaders/forest_proxy.vert
     shaders/forest_proxy.frag
+    shaders/shadow_pages.comp
+    shaders/shadow_mark.comp
+    shaders/shadow_clear.vert
+    shaders/shadow_page_terrain.comp
+    shaders/shadow_page_terrain.vert
+    shaders/shadow_page_mesh.comp
+    shaders/shadow_page_mesh.vert
+    shaders/cluster_page.vert
+    shaders/grass_page.comp
+    shaders/grass_page.vert
 )
 
 # Implementacje VMA i stb_image to kod zewnetrzny - bez ostrzezen.

@@ -186,15 +186,19 @@ zob. [SCENE_FORMAT.md](SCENE_FORMAT.md)). Ścieżki tekstur zapisują się tak, 
 | Zasób | Gdzie | Zawartość |
 |---|---|---|
 | set 0, binding 0 | `engine/shaders/common/frame.glsl` → `frame` | `viewProj`, `cameraPos`, `sunDir`, `skyFog`, `time` (x = s, y = dt), `origin`, `shadowMatrices[4]`, `cascadeSplits`, `cascadeTexel`, `shadowParams`, `viewport`, `clusterGrid`, `clusterDepth`, `cameraForward`, `invViewProj`, `sceneParams`, `cloudParams`, `cloudOrigin`, `prevViewProj`, `taaParams`, `envParams`, `windParams`, `foliageParams` |
-| set 0, binding 1 | `kaputShadowMap` | mapa cieni słońca (`sampler2DArrayShadow`, warstwa = kaskada) – używaj przez `shadowFactor` |
+| set 0, binding 1 | `kaputShadowMap` | mapa cieni słońca (`sampler2DArrayShadow`): pula stron wirtualnej mapy (jedna warstwa) albo kaskady (warstwa = kaskada) – używaj **tylko** przez `shadowFactor` |
 | set 0, binding 2–4 | SSBO świateł | lampy (`KaputLight`), klastry (offset, liczba), lista indeksów – używaj przez `kaputPointLights` |
 | set 0, binding 5–6 | `kaputSceneColor`, `kaputSceneDepth` | kopia sceny przed przezroczystymi: kolor HDR z mipmapami i głębia reverse-Z – używaj przez `sceneColor` / `sceneDepth` |
 | set 0, binding 7–8 | `kaputEnvSpecular`, `kaputEnvIrradiance` | oświetlenie z otoczenia (IBL): cubemapa odbić z mipami wg chropowatości i światło rozproszone – używaj przez `environment` / `environmentDiffuse` |
+| set 0, binding 10 | `kaputPages` | strony wirtualnej mapy cieni (tylko odczyt, dane wewnętrzne) – używaj przez `shadowFactor` |
 | wyjście | location 0 | obraz HDR (RGBA16F, liniowy) – zapis przez `kaputOutput` |
 | set 1, binding 0 | generowany z `uniform`-ów materiału | parametry (UBO **dynamiczny**, std140: wspólny bufor klatki, blok na materiał + blok na Part z własnymi wartościami) |
 | set 1, binding 1–8 | `uniform sampler2D` (kolejno) | tekstury materiału (`COMBINED_IMAGE_SAMPLER`, nieużyte = biała 1×1) |
 | push constants | ≤ 128 B | `mat4 model` + `vec4 color` (80 B) |
 | wejścia wierzchołka | `geometry::Vertex` | `position` (location 0), `normal` (location 1), `uv` (location 2) (później: tangent) |
+
+`frame.shadowParams.x`: 0 = bez cieni, 1 = kaskady, 2 = wirtualna mapa cieni (domyślnie). `shadowMatrices`, `cascadeSplits`
+i `cascadeTexel` opisują mapę cieni tylko przy wartości 1; `shadowFactor(pos, normal)` działa zawsze.
 
 Zasady zgodności: pola w `FrameUniforms` / `frame.glsl` tylko **dopisujemy na końcu** (pilnuje tego
 `static_assert` w `Renderer.h`); numery setów się nie zmieniają; nowe dane wierzchołka dostają nowe `location`.

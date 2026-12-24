@@ -151,7 +151,7 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 }
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Epicka: TAA + MSAA 4x, SSAO, mapa cieni 4096, dalsze cienie, do 1024 świateł.");
+                ImGui::SetTooltip("Epicka: TAA + MSAA 4x, SSAO, ostre i dalsze cienie, do 1024 świateł.");
             ImGui::Separator();
             GraphicsSettings custom = g;
             if (ImGui::BeginMenu("Antyaliasing (MSAA)")) {
@@ -172,7 +172,7 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Mniej niż 100%% = szybciej: z TAA obraz składany do pełnej rozdzielczości z kolejnych klatek\n(upscaling TAA), bez TAA zwykłe skalowanie. Więcej = ostrzej (supersampling).\nInterfejs zawsze w pełnej rozdzielczości.");
-            if (ImGui::BeginMenu("Mapa cieni")) {
+            if (ImGui::BeginMenu("Mapa cieni (kaskady)", !ctx.engine->renderer().virtualShadows())) {
                 for (std::uint32_t size : {1024u, 2048u, 4096u}) {
                     const std::string label = std::to_string(size) + " px";
                     if (ImGui::MenuItem(label.c_str(), nullptr, g.shadowMapSize == size)) custom.shadowMapSize = size;
@@ -217,7 +217,7 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
                 ImGui::SetTooltip("Zasięg i gęstość źdźbeł trawy. Trawę w scenie włącza Terrain → Trawa.");
             ImGui::MenuItem("Cienie trawy", nullptr, &custom.grassShadows);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Źdźbła rzucają cień (na siebie i teren) w bliskich kaskadach cieni.");
+                ImGui::SetTooltip("Źdźbła rzucają cień (na siebie i teren) w pobliżu kamery.");
             if (ImGui::BeginMenu("Drzewa")) {
                 const std::pair<float, const char*> levels[] = {{0.0f, "Wyłączone"},
                                                                  {500.0f, "Niska (500 m)"},
@@ -327,6 +327,19 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Od jakiej odległości las rysują kolumny zamiast drzew: gdy kolumna 2 m ma na ekranie\n"
                                   "najwyżej tyle pikseli (w obrazie 1080p). Większy próg = bliżej (mniej szczegółów).");
+            ImGui::MenuItem("Wirtualna mapa cieni", nullptr, &custom.virtualShadows, ctx.engine->renderer().context().clipDistance());
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Ostre cienie słońca tylko tam, gdzie je widać: mapa podzielona na strony, które zostają\n"
+                                  "w pamięci, dopóki nic się pod nimi nie zmieni. Wyłączone = cztery kaskady.");
+            if (ImGui::BeginMenu("Ostrość cieni", custom.virtualShadows)) {
+                const std::pair<float, const char*> levels[] = {
+                    {0.5f, "0,5 px (najostrzej)"}, {1.0f, "1 px"}, {1.5f, "1,5 px"}, {2.0f, "2 px"}, {3.0f, "3 px (najszybciej)"}};
+                for (const auto& [px, label] : levels)
+                    if (ImGui::MenuItem(label, nullptr, g.shadowTexels == px)) custom.shadowTexels = px;
+                ImGui::EndMenu();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Największy rozmiar teksela cienia na ekranie. Mniejszy = ostrzejszy cień, więcej stron.");
             if (!(custom == g)) {
                 custom.quality = GraphicsQuality::Custom;
                 g = custom;
@@ -334,8 +347,8 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             }
             if (changed) {
                 ctx.engine->setGraphics(g);
-                log::info("Grafika: {} (MSAA {}x, skala {:.0f}%, cienie {} px)", qualityName(g.quality), g.msaa,
-                          g.renderScale * 100.0f, g.shadowMapSize);
+                log::info("Grafika: {} (MSAA {}x, skala {:.0f}%, cienie: {})", qualityName(g.quality), g.msaa, g.renderScale * 100.0f,
+                          g.virtualShadows ? "wirtualna mapa" : "kaskady " + std::to_string(g.shadowMapSize) + " px");
             }
             ImGui::EndMenu();
         }

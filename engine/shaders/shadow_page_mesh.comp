@@ -1,0 +1,46 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#define KAPUT_SHADOW_PAGES_ACCESS
+#include "common/frame.glsl"
+#include "common/shadow_pages.glsl"
+
+// Party klasyczne (MeshRenderer) w stronach cieni (1.12): Y grupy = obiekt, watek = rysowana strona; kula obiektu dotyka
+// strony -> instancja (numer strony na wlasnym odcinku listy obiektu, polecenie rysowania posredniego na obiekt).
+layout(local_size_x = 64) in;
+
+struct Caster {
+    vec4 sphere; // przestrzen renderowania
+    uvec4 info;  // x: liczba indeksow
+};
+struct Draw { // VkDrawIndexedIndirectCommand
+    uint indexCount, instanceCount, firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Casters { Caster casters[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Draws { Draw draws[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer PageList { uint pages[]; };
+layout(push_constant) uniform Push {
+    uvec2 casters;
+    uvec2 draws; // wyzerowane przez CPU
+    uvec2 list;
+    uint stride; // miejsc na liscie na obiekt (= najwiekszy budzet stron)
+} pc;
+
+void main() {
+    uint caster = gl_WorkGroupID.y, i = gl_GlobalInvocationID.x;
+    Caster c = Casters(pc.casters).casters[caster];
+    Draws d = Draws(pc.draws);
+    if (i == 0u) d.draws[caster].indexCount = c.info.x;
+    if (i >= min(kaputPages.counters.x, pc.stride)) return;
+    uint page = kaputPages.drawList[i];
+    vec4 view = kaputPages.views[page];
+    uint level = uint(view.z);
+    vec2 corner = vec2(page % kaputPages.pool.y, page / kaputPages.pool.y) * float(kShadowPageSize);
+    ivec2 window = ivec2(round((corner + float(kShadowPageBorder) - view.xy) / float(kShadowPageContent)));
+    float radius = c.sphere.w / shadowPageTexel(level);
+    if (radius < 0.5 || !shadowCircleOnPage(shadowPagePoint(level, c.sphere.xyz), radius, window)) return;
+    PageList(pc.list).pages[caster * pc.stride + atomicAdd(d.draws[caster].instanceCount, 1u)] = page;
+}

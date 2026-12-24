@@ -1,0 +1,258 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#define KAPUT_SHADOW_PAGES_ACCESS
+#include "common/frame.glsl"
+#include "common/shadow_pages.glsl"
+
+// Strony wirtualnej mapy cieni (1.12, VirtualShadowMap): przydzial i wybor stron do narysowania. Etapy (pc.cfg.x):
+//   0 - poczatek klatki (1 watek): budzet stron - po przepelnieniu list o polowe mniejszy, potem powoli rosnie
+//       (inaczej ta sama za duza praca wracalaby co klatke);
+//   1 - pudelka z CPU (zmienione obiekty, chunki): dotkniete strony = nieaktualne;
+//   2 - miejsca tablicy: strony spoza przesunietego okna wracaja do puli, zadane (piksele poprzedniej klatki albo zapas
+//       wokol kamery) dostaja date uzycia; zliczanie klas pracy (brakujace od najgrubszych, nieaktualne, animowane);
+//   3 - strony puli: listy do wziecia (wolne, dawno nieuzywane, pozostale);
+//   4 - przydzial w kolejnosci klas do budzetu -> lista stron do narysowania;
+//   5 - maski blokow i polecenie czyszczenia stron;
+//   6 - (po scenie, razem z shadow_mark.comp) zadania stron dla przezroczystych obiektow.
+// Dla kazdej strony i kazdego miejsca w danym etapie pisze jeden watek (numery kolejne z licznikow klas).
+
+layout(local_size_x = 64) in;
+
+struct Box {
+    vec4 center; // przestrzen renderowania
+    vec4 extent; // polowa rozmiaru
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Boxes { Box boxes[]; };
+
+layout(push_constant) uniform Push {
+    uvec4 cfg;    // x: etap, y: liczba pudelek
+    uvec2 boxes;
+} pc;
+
+const uint kKeepRequested = 4u;  // klatki: strona zadana ostatnio nadal jest odswiezana (piksele losowane co 4 klatki)
+const uint kKeepMapped = 8u;     // klatki: dopiero starsza moze oddac miejsce innej
+const uint kRefreshFrames = 256u; // klatki: kazda strona rysowana od nowa co najmniej tak czesto (siatka bezpieczenstwa)
+const uint kNoClass = 0xFFFFFFFFu;
+
+ivec2 slotPage(uint level, uint slot) { // numer bezwzgledny strony, ktora w biezacym oknie zajmuje to miejsce
+    ivec2 t = ivec2(int(slot % kShadowWindow), int((slot / kShadowWindow) % kShadowWindow));
+    ivec2 o = kaputPages.levels[level].origin.xy;
+    return o + ((t - o) & ivec2(int(kShadowWindow) - 1));
+}
+uint packPage(ivec2 p) { return (uint(p.x) & 0xFFFFu) | (uint(p.y) << 16); }
+
+// Strony zapasowe: kolo wokol kamery na poziomie, do ktorego siega odczyt, gdy drobniejszej strony brakuje.
+bool spare(uint level, ivec2 page) {
+    float radius = float(kaputPages.levels[level].origin.z);
+    if (radius <= 0.0) return false;
+    vec2 t = shadowPagePoint(level, frame.cameraPos.xyz);
+    vec2 lo = vec2(page - kaputPages.levels[level].origin.xy) * float(kShadowPageContent);
+    vec2 d = t - clamp(t, lo, lo + float(kShadowPageContent));
+    return dot(d, d) <= radius * radius;
+}
+bool requestedNow(uint slot, uint level, ivec2 page) {
+    return ((kaputPages.requested[slot >> 5] >> (slot & 31u)) & 1u) != 0u || spare(level, page);
+}
+
+uint hash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+
+// Klasa pracy miejsca po etapie 2 (ta sama w etapach 2 i 4). Brakujace: od najgrubszego poziomu.
+uint workClass(uint slot, uint level, ivec2 page) {
+    uint entry = kaputPages.table[slot];
+    uint frameNo = kaputPages.control.x;
+    if ((entry & kShadowPageMask) == 0u) return requestedNow(slot, level, page) ? kaputPages.control.z - 1u - level : kNoClass;
+    uvec4 owner = kaputPages.owners[(entry & kShadowPageMask) - 1u];
+    if (owner.x != slot + 1u) return kNoClass; // etap 4: strone wlasnie przejmuje inne miejsce
+    if (frameNo - owner.y > kKeepRequested) return kNoClass;
+    if ((entry & kShadowPageStale) != 0u) return kShadowClasses - 2u;
+    uint age = frameNo - owner.z;
+    // Animowane: ruch lisci na wietrze (do ~0,3 m/s) miedzy odswiezeniami nie wiekszy od teksela - poziom k co 2^(k+1) klatek.
+    uint period = min(2u << level, 32u);
+    uint phase = hash(slot);
+    if ((entry & kShadowPageDynamic) != 0u && (age >= 2u * period || (frameNo + phase) % period == 0u)) return kShadowClasses - 1u;
+    if (age >= kRefreshFrames && (frameNo + phase) % 64u == 0u) return kShadowClasses - 1u;
+    return kNoClass;
+}
+
+void begin() {
+    if (gl_LocalInvocationIndex != 0u) return;
+    uint most = kaputPages.control.w, budget = kaputPages.state.x;
+    if (budget == 0u || budget > most) budget = most;
+    else if (kaputPages.state.y != 0u || kaputPages.state.z != 0u) budget = max(budget / 2u, 48u);
+    else if ((kaputPages.control.y & 5u) != 0u) budget = most; // wszystko od nowa: komplet stron od razu
+    else budget = min(budget + 8u, most);
+    kaputPages.state.x = budget;
+}
+
+void invalidate() {
+    if (gl_LocalInvocationIndex >= kShadowLevels || gl_WorkGroupID.x >= pc.cfg.y) return;
+    uint k = gl_LocalInvocationIndex;
+    if (k >= kaputPages.control.z) return;
+    Box box = Boxes(pc.boxes).boxes[gl_WorkGroupID.x];
+    KaputShadowLevel l = kaputPages.levels[k];
+    vec2 t = shadowPagePoint(k, box.center.xyz);
+    vec2 h = vec2(dot(abs(l.x.xyz), box.extent.xyz), dot(abs(l.y.xyz), box.extent.xyz)) + float(kShadowPageBorder);
+    ivec2 a = ivec2(clamp(floor((t - h) / float(kShadowPageContent)), vec2(-1.0), vec2(kShadowWindow)));
+    ivec2 b = ivec2(clamp(floor((t + h) / float(kShadowPageContent)), vec2(-1.0), vec2(kShadowWindow)));
+    a = max(a, ivec2(0));
+    b = min(b, ivec2(int(kShadowWindow) - 1));
+    for (int y = a.y; y <= b.y; ++y)
+        for (int x = a.x; x <= b.x; ++x) {
+            uint slot = shadowWindowSlot(k, ivec2(x, y));
+            if ((kaputPages.table[slot] & kShadowPageMask) != 0u) shadowPageFlag(slot, kShadowPageStale);
+        }
+}
+
+void slots() {
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= kShadowSlots) return;
+    uint level = slot / (kShadowWindow * kShadowWindow);
+    uint entry = kaputPages.table[slot];
+    uint page = (entry & kShadowPageMask) - 1u; // wazne tylko dla przydzielonych
+    uint frameNo = kaputPages.control.x;
+    ivec2 absolute = slotPage(level, slot);
+    if ((entry & kShadowPageMask) != 0u) {
+        uvec4 owner = kaputPages.owners[page];
+        if ((kaputPages.control.y & 2u) != 0u) entry |= kShadowPageStale;
+        if (kaputPages.state.z != 0u && frameNo - owner.z <= 1u) entry |= kShadowPageStale; // zgubione obiekty poprzedniej klatki
+        bool drop = (kaputPages.control.y & 1u) != 0u || level >= kaputPages.control.z ||
+                    kaputPages.coords[slot] != packPage(absolute) || owner.x != slot + 1u ||
+                    // Nieaktualna i dawno niewidziana: po powrocie lepszy swiezy grubszy poziom niz stara tresc.
+                    ((entry & kShadowPageStale) != 0u && frameNo - owner.y > kKeepRequested);
+        if (drop) {
+            if (owner.x == slot + 1u) kaputPages.owners[page] = uvec4(0u);
+            entry = 0u;
+        }
+        kaputPages.table[slot] = entry;
+    }
+    if (level >= kaputPages.control.z) return;
+    if (requestedNow(slot, level, absolute)) {
+        atomicAdd(kaputPages.counters.y, 1u);
+        if (entry != 0u) {
+            // Wraca po przerwie: animowana tresc ma stary wiatr - od razu do odswiezenia (wiek liczony od rysowania).
+            kaputPages.owners[page].y = frameNo;
+        }
+    }
+    uint c = workClass(slot, level, absolute);
+    if (c != kNoClass) atomicAdd(kaputPages.classes[c].x, 1u);
+}
+
+void pages() {
+    uint p = gl_GlobalInvocationID.x;
+    if (p >= kaputPages.pool.x) return;
+    uvec4 owner = kaputPages.owners[p];
+    uint age = kaputPages.control.x - owner.y;
+    if (owner.x != 0u && age <= kKeepMapped) {
+        atomicAdd(kaputPages.candidates.w, 1u);
+        return;
+    }
+    uint bucket = owner.x == 0u ? 0u : (age > 120u ? 1u : 2u);
+    uint i = atomicAdd(kaputPages.candidates[bucket], 1u);
+    kaputPages.candidateList[bucket * kShadowMaxPages + i] = p;
+}
+
+void allocate() {
+    // Co klatke inny poczatek: gdy pracy jest wiecej niz budzetu, kolejne klatki biora inne strony.
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= kShadowSlots) return;
+    slot = (slot + hash(kaputPages.control.x) % kShadowSlots) % kShadowSlots;
+    uint level = slot / (kShadowWindow * kShadowWindow);
+    if (level >= kaputPages.control.z) return;
+    ivec2 absolute = slotPage(level, slot);
+    uint c = workClass(slot, level, absolute);
+    if (c == kNoClass) return;
+    uint order = atomicAdd(kaputPages.classes[c].y, 1u);
+    uint missing = 0u;
+    for (uint i = 0u; i < min(c, kaputPages.control.z); ++i) missing += kaputPages.classes[i].x;
+    if (c >= kaputPages.control.z) { // brakujace, dla ktorych nie ma miejsca w puli, nie zabieraja budzetu odswiezaniu
+        missing = min(missing, kaputPages.candidates.x + kaputPages.candidates.y + kaputPages.candidates.z);
+        for (uint i = kaputPages.control.z; i < c; ++i) missing += kaputPages.classes[i].x;
+    }
+    order += missing;
+    uint entry = kaputPages.table[slot];
+    if (order >= kaputPages.state.x) {
+        if ((entry & kShadowPageMask) == 0u) atomicAdd(kaputPages.counters.z, 1u);
+        return;
+    }
+    uint page = (entry & kShadowPageMask) - 1u;
+    if ((entry & kShadowPageMask) == 0u) { // brakujace maja pierwsze klasy: order = numer kandydata
+        uint i = order, bucket = 0u;
+        while (bucket < 3u && i >= kaputPages.candidates[bucket]) i -= kaputPages.candidates[bucket++];
+        if (bucket == 3u) { // pula pelna - odczyt siegnie grubszego poziomu
+            atomicAdd(kaputPages.counters.z, 1u);
+            return;
+        }
+        page = kaputPages.candidateList[bucket * kShadowMaxPages + i];
+        uint previous = kaputPages.owners[page].x;
+        if (previous != 0u) kaputPages.table[previous - 1u] = 0u; // nieuzywana - jej watek tu nic nie robi
+        kaputPages.coords[slot] = packPage(absolute);
+    }
+    uint frameNo = kaputPages.control.x;
+    kaputPages.owners[page] = uvec4(slot + 1u, frameNo, frameNo, 0u);
+    kaputPages.table[slot] = page + 1u; // flagi od nowa - ustawi je wybor obiektow tej klatki
+    ivec2 window = absolute - kaputPages.levels[level].origin.xy;
+    vec2 corner = vec2(page % kaputPages.pool.y, page / kaputPages.pool.y) * float(kShadowPageSize);
+    kaputPages.views[page] = vec4(corner + float(kShadowPageBorder) - vec2(window) * float(kShadowPageContent), float(level), 0.0);
+    kaputPages.drawList[atomicAdd(kaputPages.counters.x, 1u)] = page;
+    uint row = level * kShadowWindow + uint(window.y);
+    if (window.x < 32) atomicOr(kaputPages.drawn[row].x, 1u << uint(window.x));
+    else atomicOr(kaputPages.drawn[row].y, 1u << uint(window.x - 32));
+}
+
+// Pudelka przezroczystych obiektow (nie ma ich w kopii glebi): zadaja stron, z ktorych przeczytaja cien w nastepnej klatce.
+void receivers() {
+    if (gl_WorkGroupID.x >= pc.cfg.y) return;
+    Box box = Boxes(pc.boxes).boxes[gl_WorkGroupID.x];
+    vec3 cam = frame.cameraPos.xyz, c = box.center.xyz, h = box.extent.xyz;
+    float near = length(max(abs(cam - c) - h, vec3(0.0)));
+    if (near >= kaputPages.params.z) return;
+    uint k0 = kaputShadowLevel(near), k1 = kaputShadowLevel(min(length(abs(cam - c) + h), kaputPages.params.z));
+    uint index = gl_WorkGroupID.y * 64u + gl_LocalInvocationIndex;
+    for (uint k = k0; k < kaputPages.control.z; ++k) {
+        ivec4 rect;
+        if (!shadowBoxRect(k, c, h, rect)) {
+            if (k >= k1) return;
+            continue;
+        }
+        uvec2 size = uvec2(rect.zw - rect.xy + 1);
+        if (size.x * size.y > gl_NumWorkGroups.y * 64u) continue; // za duzo stron - grubszy poziom
+        if (index < size.x * size.y) {
+            uint slot = shadowWindowSlot(k, rect.xy + ivec2(index % size.x, index / size.x));
+            atomicOr(kaputPages.requested[slot >> 5], 1u << (slot & 31u));
+        }
+        if (k >= k1) return;
+    }
+}
+
+void finish() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row == 0u) {
+        kaputPages.clearDraw = uvec4(6u, kaputPages.counters.x, 0u, 0u);
+        kaputPages.state.yz = uvec2(0u); // przepelnienia tej klatki zapisze wybor obiektow
+    }
+    if (row >= kShadowLevels * kShadowWindow) return;
+    uint level = row / kShadowWindow, y = (row % kShadowWindow) >> 3;
+    uvec2 bits = kaputPages.drawn[row];
+    if (bits == uvec2(0u)) return;
+    uint columns = 0u;
+    for (uint b = 0u; b < 8u; ++b)
+        if ((((b < 4u ? bits.x : bits.y) >> ((b & 3u) * 8u)) & 0xFFu) != 0u) columns |= 1u << b;
+    if (y < 4u) atomicOr(kaputPages.blocks[level].x, columns << (y * 8u));
+    else atomicOr(kaputPages.blocks[level].y, columns << ((y - 4u) * 8u));
+    atomicOr(kaputPages.counters.w, 1u << level);
+}
+
+void main() {
+    if (pc.cfg.x == 0u) begin();
+    else if (pc.cfg.x == 1u) invalidate();
+    else if (pc.cfg.x == 2u) slots();
+    else if (pc.cfg.x == 3u) pages();
+    else if (pc.cfg.x == 4u) allocate();
+    else if (pc.cfg.x == 5u) finish();
+    else receivers();
+}

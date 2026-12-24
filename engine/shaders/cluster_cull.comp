@@ -2,10 +2,12 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
+#define KAPUT_SHADOW_PAGES_ACCESS
 #include "common/frame.glsl"
 #include "common/cluster.glsl"
 #include "common/cluster_wind.glsl"
 #include "common/shadow_cull.glsl"
+#include "common/shadow_pages.glsl"
 
 // Wybor klastrow wirtualnej geometrii (ClusterRenderer). Etapy (pc.cfg.x):
 //   0 - instancje: watek na instancje (pc.cfg.y = 0: instancje CPU, 1: generowane na GPU - dispatch posredni
@@ -21,6 +23,10 @@
 //       lista zaslonietych; kaskady cieni -> lista kaskady z wlasnym, grubszym cieciem (shadowAccept).
 //   2 - przebieg 2 (po zbudowaniu piramidy tej klatki): zasloniete z przebiegu 1 sprawdzane z biezaca piramida,
 //       odsloniete -> lista przebiegu 2.
+// Cienie w stronach (1.12, shadowPagesActive): zamiast kaskad rysowane strony wirtualnej mapy cieni, ktorych dotyka kula
+// obiektu. Tresc strony zostaje na wiele klatek, wiec ciecie cieni zalezy tylko od teksela poziomu, nie od kamery; kadr
+// i cienie schodza w hierarchii niezaleznie (kClusterNoView / kClusterNoShadow). Wpis listy = (instancja, klaster |
+// strona puli << 21), cala pojemnosc czterech kaskad.
 // Przejscie BVH w kolejnych dispatchach (jeden na poziom drzewa) zamiast trwalych watkow - bez zalozen
 // o postepie watkow na GPU; liczba grup dispatchu = atomicMax w naglowku kolejki.
 
@@ -129,6 +135,7 @@ void appendQueue(uint stage, uvec2 item) {
     if (slot >= pc.cfg.w) {
         atomicAdd(st.queues[stage].w, 0xFFFFFFFFu);
         atomicOr(st.generatedInfo.z, kClusterOverflowQueue);
+        if (shadowPagesActive() && (item.x & kClusterNoShadow) == 0u) atomicOr(kaputPages.state.z, 1u); // strony tej klatki moga byc niepelne - narysuj od nowa
         return;
     }
     atomicMax(st.queues[stage].x, slot / 64u + 1u);
@@ -241,6 +248,46 @@ bool emitVoxels(uint i, ClusterInstance inst, ClusterAsset asset, vec3 c, float 
     return true;
 }
 
+// Cienie w stronach: prog ciecia (m) na poziomie k.
+float shadowPageThreshold(uint k, bool foliage) {
+    return shadowPageTexel(k) * uintBitsToFloat(pc.caps.w) * (foliage ? pc.raster.w : 1.0);
+}
+// Czy galaz o bledzie error (m swiata) jest jeszcze potrzebna stronom: najdrobniejsza dotknieta strona chce mniejszego.
+bool shadowPagesNeed(vec3 c, float r, float error, bool foliage) {
+    uint levels = shadowPageLevels(c, r);
+    return levels != 0u && error > shadowPageThreshold(uint(findLSB(levels)), foliage);
+}
+
+// Instancja z cieniami w stronach (1.12): zasieg rysowania i wielkosc na ekranie dotycza tylko kadru.
+void pagedInstance(uint i, ClusterInstance inst, ClusterAsset asset, vec3 c, float r) {
+    float d = length(c - pc.camera.xyz), limit = abs(inst.params.w);
+    float dist = max(d - r, 0.0);
+    bool foliage = (asset.flags & 2u) != 0u;
+    // params.w < 0: tylko cien (drzewo zastapione dalekim lasem albo poza zasiegiem, tree_cull.comp).
+    bool inView = inst.params.w >= 0.0 && (limit <= 0.0 || dist <= limit) && sphereInFrustum(c, r);
+    if (inView && (inst.info.x & kClusterInstanceSmallCull) != 0u && r * pc.view.x < pc.raster.z * dist) inView = false;
+    bool shadow = pc.view.w > 0.0;
+    if (shadow && limit > 0.0 && !clusterWindInstance(inst)) { // Part z wlasnym zasiegiem: poza nim takze bez cienia
+        bool now = dist <= limit, before = max(length(c - kaputPages.prevCamera.xyz) - r, 0.0) <= limit;
+        if (now != before) shadowPagesInvalidate(c, r);
+        shadow = now;
+    }
+    uint levels = shadow ? shadowPageLevels(c, r) : 0u;
+    if (!inView && levels == 0u) return;
+    atomicAdd(ClusterState(pc.state).counters2.x, 1u);
+    if (inView && emitVoxels(i, inst, asset, c, r)) inView = false;
+    float threshold = levels != 0u ? shadowPageThreshold(uint(findLSB(levels)), foliage) : 0.0;
+    vec3 camLocal = clusterToLocal(inst, pc.camera.xyz);
+    float znear = pc.view.y / inst.posScale.w;
+    float aniso = clusterAnisotropy(inst);
+    for (uint l = 0u; l < asset.levelCount; ++l) {
+        ClusterNode root = ClusterNodes(pc.nodes).nodes[asset.rootNode + l];
+        bool view = inView && clusterProjectedError(root.sphere, root.error, camLocal, pc.view.x, znear) * aniso > pc.camera.w;
+        bool caster = levels != 0u && root.error * inst.posScale.w > threshold;
+        if (view || caster) appendQueue(0u, uvec2(i | (view ? 0u : kClusterNoView) | (caster ? 0u : kClusterNoShadow), asset.rootNode + l));
+    }
+}
+
 void instances() {
     uint i = gl_GlobalInvocationID.x;
     if (pc.cfg.y == 1u) {
@@ -255,6 +302,10 @@ void instances() {
     ClusterAsset asset = ClusterAssets(pc.assets).assets[clusterMesh(inst)];
     vec3 c = clusterToWorld(inst, asset.bounds.xyz);
     float r = asset.bounds.w * inst.posScale.w + clusterWindReach(inst, asset.bounds.y + asset.bounds.w);
+    if (shadowPagesActive()) {
+        pagedInstance(i, inst, asset, c, r);
+        return;
+    }
     // Odrzucanie z odleglosci (math/DistanceCulling.h, ze sfera zamiast AABB): ani kadr, ani cienie.
     float dist = max(length(c - pc.camera.xyz) - r, 0.0);
     if (inst.params.w > 0.0 && dist > inst.params.w) return;
@@ -286,8 +337,47 @@ bool shadowAccept(float error, vec4 sphere, float scale, float camErr, uint k, f
     return camErr <= pc.camera.w || error * scale <= frame.cascadeTexel[k] * texels;
 }
 
-// Klaster z grupy odwiedzonej przy przejsciu (bledy rodzicow powyzej progu kamery).
-void emitCluster(uint instIndex, bool noView, ClusterInstance inst, ClusterAsset asset, uint clusterIndex, vec3 camLocal,
+// Klaster do stron cieni: na kazdym poziomie, na ktorym nalezy do ciecia, kazda rysowana strona pod jego kula.
+void emitShadowPages(uint instIndex, ClusterInstance inst, ClusterAsset asset, uint clusterIndex, MeshCluster cl, vec3 c, float r,
+                     bool foliage, bool sunSide) {
+    float scale = inst.posScale.w;
+    bool animated = clusterWindInstance(inst) && frame.windParams.x > 0.0;
+    uint halfCap = pc.caps.y * 2u, base = itemBase(kClusterListShadow), back = kClusterShadowBackCommand;
+    bool counted = false;
+    for (uint left = kaputPages.counters.w; left != 0u; left &= left - 1u) {
+        uint k = uint(findLSB(left));
+        float threshold = shadowPageThreshold(k, foliage);
+        if (cl.refined >= 0 && cl.lodError * scale > threshold) continue; // za gruby na tym poziomie
+        if (cl.parentError * scale <= threshold) break;                   // rodzic wystarcza - na grubszych tez
+        float radius = r / shadowPageTexel(k);
+        if (radius < 0.5) break;
+        vec2 t = shadowPagePoint(k, c);
+        ivec4 rect;
+        if (!shadowPageRect(t, radius, rect)) continue;
+        uvec2 columns = shadowRowMask(rect.x, rect.z);
+        for (int y = rect.y; y <= rect.w; ++y) {
+            uvec2 bits = kaputPages.drawn[k * kShadowWindow + uint(y)] & columns;
+            while (any(notEqual(bits, uvec2(0u)))) {
+                int x = bits.x != 0u ? findLSB(bits.x) : 32 + findLSB(bits.y);
+                if (bits.x != 0u) bits.x &= bits.x - 1u;
+                else bits.y &= bits.y - 1u;
+                if (!shadowCircleOnPage(t, radius, ivec2(x, y))) continue;
+                uint slot = shadowWindowSlot(k, ivec2(x, y));
+                if (animated) shadowPageFlag(slot, kShadowPageDynamic);
+                uvec2 item = uvec2(instIndex, clusterIndex | (shadowPhysicalPage(slot) << kClusterPageShift));
+                uint first = sunSide ? kClusterListShadow : back, second = sunSide ? back : kClusterListShadow;
+                if (!appendDrawAt(first, base + (sunSide ? 0u : halfCap), kClusterListShadow, item, halfCap, cl.triangleCount, false) &&
+                    !appendDrawAt(second, base + (sunSide ? halfCap : 0u), kClusterListShadow, item, halfCap, cl.triangleCount, true))
+                    shadowPageOverflow(slot);
+                if (!counted) atomicAdd(ClusterState(pc.state).counters2.y, 1u);
+                counted = true;
+            }
+        }
+    }
+}
+
+// Klaster z grupy odwiedzonej przy przejsciu (noView = false: blad rodzica powyzej progu kamery).
+void emitCluster(uint instIndex, bool noView, bool noShadow, ClusterInstance inst, ClusterAsset asset, uint clusterIndex, vec3 camLocal,
                  float znear) {
     MeshCluster cl = MeshClusters(pc.clusters).clusters[clusterIndex];
     vec3 c = clusterToWorld(inst, cl.bounds.xyz);
@@ -297,10 +387,16 @@ void emitCluster(uint instIndex, bool noView, ClusterInstance inst, ClusterAsset
     float lodErr = cl.refined < 0 ? 0.0 : clusterProjectedError(cl.lodSphere, cl.lodError, camLocal, pc.view.x, znear) * aniso;
     float parentErr = clusterProjectedError(cl.parentSphere, cl.parentError, camLocal, pc.view.x, znear) * aniso;
     bool foliage = (asset.flags & 2u) != 0u;
-    uint shadow = cascadeMask(c, r, foliage);
+    bool paged = shadowPagesActive();
+    uint shadow = paged ? 0u : cascadeMask(c, r, foliage);
     // Kolejnosc w cieniach: najpierw klastry od strony slonca (polowa zasobu blizej slonca), potem reszta -
     // zaslaniane karty lisci odpadaja na wczesnym tescie glebi zamiast liczyc alpha test (wypelnianie map).
     bool sunSide = dot(c - clusterToWorld(inst, asset.bounds.xyz), frame.sunDir.xyz) >= 0.0;
+    if (paged && !noShadow) {
+        vec3 center = clusterToWorld(inst, cl.bounds.xyz);
+        float reach = cl.bounds.w * scale + clusterWindBounds(inst, asset.extra.x, cl.bounds, frame.time.x, center);
+        emitShadowPages(instIndex, inst, asset, clusterIndex, cl, center, reach, foliage, sunSide);
+    }
     uint halfCap = pc.caps.y / 2u;
     bool counted = false;
     float texels = uintBitsToFloat(pc.caps.w) * (foliage ? pc.raster.w : 1.0);
@@ -348,18 +444,27 @@ void nodes() {
     ClusterNode node = ClusterNodes(pc.nodes).nodes[item.y];
     vec3 camLocal = clusterToLocal(inst, pc.camera.xyz);
     float znear = pc.view.y / inst.posScale.w;
-    if (clusterProjectedError(node.sphere, node.error, camLocal, pc.view.x, znear) * clusterAnisotropy(inst) <= pc.camera.w)
-        return;
+    bool cameraDone = clusterProjectedError(node.sphere, node.error, camLocal, pc.view.x, znear) * clusterAnisotropy(inst) <= pc.camera.w;
+    bool paged = shadowPagesActive(), noShadow = (item.x & kClusterNoShadow) != 0u;
+    if (cameraDone && !paged) return;
     // Wezel poza kadrem i cieniami - cale poddrzewo (sfera obejmuje geometrie grup).
     vec3 c = clusterToWorld(inst, node.sphere.xyz);
     float r = node.sphere.w * inst.posScale.w + clusterWindReach(inst, asset.bounds.y + asset.bounds.w);
-    if ((noView || !sphereInFrustum(c, r)) && cascadeMask(c, r, (asset.flags & 2u) != 0u) == 0u) return;
+    uint head = item.x;
+    if (paged) { // kadr i cienie osobno: powod, ktory tu sie konczy, nie wraca nizej (bledy i sfery maleja)
+        noView = noView || cameraDone || !sphereInFrustum(c, r);
+        noShadow = noShadow || !shadowPagesNeed(c, r, node.error * inst.posScale.w, (asset.flags & 2u) != 0u);
+        if (noView && noShadow) return;
+        head = instIndex | (noView ? kClusterNoView : 0u) | (noShadow ? kClusterNoShadow : 0u);
+    } else if ((noView || !sphereInFrustum(c, r)) && cascadeMask(c, r, (asset.flags & 2u) != 0u) == 0u) {
+        return;
+    }
     if (node.group < 0) {
-        for (uint k = 0u; k < node.childCount; ++k) appendQueue(s + 1u, uvec2(item.x, node.childOffset + k));
+        for (uint k = 0u; k < node.childCount; ++k) appendQueue(s + 1u, uvec2(head, node.childOffset + k));
         return;
     }
     ClusterGroup g = ClusterGroups(pc.groups).groups[uint(node.group)];
-    for (uint k = 0u; k < g.clusterCount; ++k) emitCluster(instIndex, noView, inst, asset, g.clusterOffset + k, camLocal, znear);
+    for (uint k = 0u; k < g.clusterCount; ++k) emitCluster(instIndex, noView, noShadow, inst, asset, g.clusterOffset + k, camLocal, znear);
 }
 
 void secondPass() {

@@ -9,6 +9,7 @@
 #include "kaput/render/Renderer.h"
 #include "kaput/render/TerrainRenderer.h"
 #include "kaput/render/TreeRenderer.h"
+#include "kaput/render/VirtualShadowMap.h"
 #include "kaput/scene/Scene.h"
 #include "kaput/world/FloatingOrigin.h"
 #include "kaput/world/TerrainGenerator.h"
@@ -32,6 +33,7 @@ struct SceneRenderStats {
     TreeRenderStats trees;
     ClusterRenderStats clusters;
     MeshRenderStats meshes;
+    VirtualShadowStats shadows; // strony wirtualnej mapy cieni (1.12)
     world::StreamingStats streaming;
 };
 
@@ -68,6 +70,8 @@ public:
     void setAssetRoot(const std::filesystem::path& root) { m_textures->setAssetRoot(root); }
 
 private:
+    void addChunkShadowDirty(world::ChunkCoord coord); // cienie chunka i lasu na nim do przerysowania
+    [[nodiscard]] std::uint64_t shadowCasterKey(const scene::TerrainSettings& terrain) const;
     void rebuildTerrain(const scene::TerrainSettings& settings);
     // 1.9b: siatki drzew geometrycznych (JobSystem) -> zasoby ClusterRenderer + generator instancji lasu.
     // Zwraca, czy las klastrowy jest gotowy.
@@ -87,6 +91,8 @@ private:
     std::unique_ptr<ClusterRenderer> m_clusterRenderer;
     std::unique_ptr<MeshRenderer> m_meshRenderer;
     std::unique_ptr<EnvironmentRenderer> m_environment;
+    std::unique_ptr<VirtualShadowMap> m_virtualShadows; // brak, gdy GPU nie ma shaderClipDistance (kaskady)
+    std::uint64_t m_terrainVersion = 0;
     std::optional<scene::TerrainSettings> m_appliedTerrain;
     std::shared_ptr<ForestMeshes> m_forestMeshes; // budowane w watkach (zostaja do zarejestrowania)
     bool m_forestRegistered = false;

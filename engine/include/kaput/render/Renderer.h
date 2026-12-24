@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kaput/math/ShadowClipmap.h"
 #include "kaput/render/DepthPyramid.h"
 #include "kaput/render/GpuTimer.h"
 #include "kaput/render/GraphicsSettings.h"
@@ -137,6 +138,19 @@ public:
     // Przebiegi (zob. opis klasy). beginShadowPass ustawia viewport na cala mape cieni (Y bez odwracania).
     void beginShadowPass(std::uint32_t cascade);
     void endShadowPass();
+    // Wirtualna mapa cieni (1.12, GraphicsSettings::virtualShadows): zamiast kaskad jeden przebieg na cala pule stron,
+    // z zachowana trescia (zmieniane strony czysci i rysuje VirtualShadowMap); konczy go endShadowPass.
+    void beginShadowPages();
+    [[nodiscard]] bool virtualShadows() const { return m_shadowVirtual; }
+    [[nodiscard]] std::uint32_t shadowPoolPages() const { return m_shadowPoolPages; }
+    [[nodiscard]] VkExtent2D shadowPoolExtent() const { return m_shadowExtent; }
+    [[nodiscard]] std::uint64_t shadowGeneration() const { return m_shadowGeneration; } // zmiana = nowy, pusty obraz
+    [[nodiscard]] const GpuBuffer& shadowPages() const { return m_shadowPages; }        // set 0 / binding 10
+    // Oznaczanie stron potrzebnych pikselom (compute, poza renderowaniem): wolane w beginTransparentPass zaraz po kopii
+    // glebi sceny (binding 6). Wazne tylko w tej klatce.
+    void setShadowMarkPass(std::function<void(VkCommandBuffer)> mark) { m_shadowMark = std::move(mark); }
+    static constexpr std::uint32_t kShadowPoolRow = 64;           // stron w wierszu puli
+    static constexpr VkDeviceSize kShadowPagesBytes = 437024;     // frame.glsl: KaputShadowPages
     void beginMainPass();
     // Po nieprzezroczystych: kopiuje kolor (z mipami) i glebie sceny do tekstur czytanych w shaderach
     // (sceneColor/sceneDepth w frame.glsl) i wznawia rysowanie w tym samym celu. Najwyzej raz na klatke.
@@ -263,7 +277,9 @@ private:
     void copyDepth(VkCommandBuffer cmd);
     void copySceneColor(VkCommandBuffer cmd);
     void beginSceneRendering(bool load);
-    void createShadowMap(std::uint32_t size);
+    void createShadowMap();
+    void beginShadowRendering(std::uint32_t layer, VkAttachmentLoadOp loadOp);
+    [[nodiscard]] bool wantsVirtualShadows() const { return m_graphics.virtualShadows && m_context->clipDistance(); }
     void destroyShadowMap();
     void createSwapchainResources();
     void destroySwapchainResources();
@@ -333,6 +349,13 @@ private:
     // Mapa cieni: tablica glebi (warstwa = kaskada), miedzy klatkami w SHADER_READ_ONLY_OPTIMAL.
     VkFormat m_shadowFormat = VK_FORMAT_UNDEFINED;
     std::uint32_t m_shadowSize = 0;
+    bool m_shadowVirtual = false;       // pula stron zamiast kaskad
+    std::uint32_t m_shadowPoolPages = 0;
+    std::uint32_t m_shadowLayers = kShadowCascades;
+    VkExtent2D m_shadowExtent{};
+    std::uint64_t m_shadowGeneration = 0;
+    GpuBuffer m_shadowPages; // tablica stron (binding 10)
+    std::function<void(VkCommandBuffer)> m_shadowMark;
     VkImage m_shadowImage = VK_NULL_HANDLE;
     VmaAllocation m_shadowAllocation = nullptr;
     VkImageView m_shadowArrayView = VK_NULL_HANDLE;

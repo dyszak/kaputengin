@@ -88,6 +88,9 @@ public:
     void cullOccluded(VkCommandBuffer cmd);
     void renderOccluded(VkCommandBuffer cmd);
 
+    // Najwyzsze drzewo i najszersza korona (m) - obrys lasu nad chunkiem (uniewaznianie stron cieni).
+    [[nodiscard]] float highestTree() const { return m_clusterTop; }
+    [[nodiscard]] float widestCrown() const { return m_clusterCrown; }
     // Poza przebiegami, po setFrameUniforms i przed ClusterRenderer::prepare: wybor komorek (compute).
     void prepare(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const world::WorldPos& camera,
                  const TreeParams& params);

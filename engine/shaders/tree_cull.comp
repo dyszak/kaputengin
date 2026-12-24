@@ -2,11 +2,13 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
+#define KAPUT_SHADOW_PAGES_ACCESS
 #include "common/frame.glsl"
 #include "common/forest.glsl"
 #include "common/cluster.glsl"
 #include "common/forest_proxy.glsl"
 #include "common/shadow_cull.glsl"
+#include "common/shadow_pages.glsl"
 
 // Las swiata w wirtualnej geometrii (GPU-driven, bez danych instancji z CPU). Etapy (pc.cfg.x):
 //   0 - komorki (TreeRenderer::prepare): watek na komorke lasu 32 x 32 m chunka w zasiegu. Obrys komorki (grunt
@@ -20,6 +22,9 @@
 //       wezly wybranego poziomu w kadrze -> wpisy pikseli na liscie wokseli ClusterRenderer. Zasloniete wg Hi-Z
 //       poprzedniej klatki ida na liste etapu 5.
 //   5 - przebieg 2 (cullOccluded): wezly odsloniete wg piramidy tej klatki -> polecenie rysowania (forest_proxy.vert).
+// Cienie w stronach (1.12, shadowPagesActive): cien rzuca kazde drzewo komorki, ktorego kula dotyka rysowanej strony - bez
+// zasiegu rysowania i zastapienia dalekim lasem (strony zostaja na wiele klatek, a te zaleza od kamery). Drzewo tylko do
+// cieni ma ujemny zasieg (ClusterInstance::params.w).
 // W komorkach zastapionych przez proxy etap 0 zostawia tylko krzewy i mlode drzewa (nie ma ich w proxy).
 // Grupa zlicza swoje drzewa w pamieci wspolnej, potem jeden atomicAdd na naglowek.
 
@@ -71,6 +76,12 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Cl
 layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer GenInstances { vec4 v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer GenHeader { uvec4 generated; };
 
+// Zapas kuli drzewa na wychylenie na wietrze (zob. clusterWindReach: wysokosc <= 2 promienie).
+float windReserve(float radius) {
+    float w = frame.windParams.x;
+    return w > 0.0 ? (w + 0.08) * 0.06 * radius + 0.12 * (w + 0.1) + 0.06 * w + 0.01 : 0.0;
+}
+
 shared uint sGenCount, sGenBase, sGenPresent;
 
 void clusterTrees() {
@@ -92,8 +103,9 @@ void clusterTrees() {
     vec3 root = vec3(0.0);
     vec4 q = vec4(0.0, 0.0, 0.0, 1.0);
     ClusterTreeKind k;
+    bool paged = shadowPagesActive(), view = false;
     if (forestPlace(ch, pc.cfg.z, ix, iz, tr) && tr.presence < pc.params.y &&
-        ((item.z & 4u) == 0u || !forestInProxy(tr.geoKind))) {
+        ((item.z & 4u) == 0u || paged || !forestInProxy(tr.geoKind))) {
         atomicAdd(sGenPresent, 1u);
         k = ClusterTreeKinds(pc.kinds).kinds[min(tr.geoKind, 31u)];
         root = ch.offset.xyz + tr.local;
@@ -103,8 +115,12 @@ void clusterTrees() {
         vec3 center = root + s + 2.0 * cross(q.xyz, cross(q.xyz, s) + q.w * s);
         float radius = k.sphere.w * tr.scale;
         float dist = max(length(center - pc.camera.xyz) - radius, 0.0);
-        if (dist <= pc.params.x * k.info.y) {
-            bool view = (item.z & 1u) != 0u && inFrustum(center, radius);
+        if (paged) {
+            view = (item.z & 1u) != 0u && dist <= pc.params.x * k.info.y && ((item.z & 4u) == 0u || !forestInProxy(tr.geoKind)) &&
+                   inFrustum(center, radius);
+            emitTree = view || ((item.z & 2u) != 0u && shadowPageLevels(center, radius + windReserve(radius)) != 0u);
+        } else if (dist <= pc.params.x * k.info.y) {
+            view = (item.z & 1u) != 0u && inFrustum(center, radius);
             bool shadow = (item.z & 2u) != 0u && dist < pc.params.z && shadowReceiverMask(center, radius, true) != 0u;
             emitTree = view || shadow;
         }
@@ -117,6 +133,7 @@ void clusterTrees() {
         uint base = n > 0u ? atomicAdd(header.generated.w, n) : 0u;
         uint end = min(base + n, pc.target.y);
         if (n > 0u && end > base) atomicMax(header.generated.x, (end + 63u) / 64u);
+        if (shadowPagesActive() && base + n > pc.target.y) atomicOr(kaputPages.state.z, 1u); // zgubione cienie - strony od nowa
         sGenBase = base;
         if (sGenPresent > 0u) atomicAdd(st.counters.z, sGenPresent);
         if (n > 0u) atomicAdd(st.counters.y, n);
@@ -130,7 +147,8 @@ void clusterTrees() {
     inst.v[i * 4u + 0u] = vec4(root, tr.scale);
     inst.v[i * 4u + 1u] = q;
     inst.v[i * 4u + 2u] = uintBitsToFloat(uvec4((floatBitsToUint(k.info.x) & 0x3FFFFFu) | 0x400000u, scaleBits, scaleBits, scaleBits));
-    inst.v[i * 4u + 3u] = vec4(k.info.z, tr.tint, fract(tr.presence * 97.31 + tr.rotation) * 13.0, pc.params.x * k.info.y);
+    inst.v[i * 4u + 3u] = vec4(k.info.z, tr.tint, fract(tr.presence * 97.31 + tr.rotation) * 13.0,
+                                  view || !paged ? pc.params.x * k.info.y : -1.0);
     GenInstances extra = GenInstances(pc.target.zw);
     extra.v[i * 3u + 0u] = vec4(root, 0.0); // w = 0: bez bloku parametrow
     extra.v[i * 3u + 1u] = q;
@@ -262,17 +280,25 @@ void cells() {
     vec3 bmax = ch.offset.xyz + vec3(float(cx + 1u) * kForestCell + crown, hy.y + pc.bounds.x, float(cz + 1u) * kForestCell + crown);
     vec3 cam = pc.camera.xyz;
     float dist = length(clamp(cam, bmin, bmax) - cam);
+    if (shadowPagesActive()) { // komorka przekroczyla zasieg drzew: strony pod nia maja je z poprzedniego stanu
+        vec3 prev = kaputPages.prevCamera.xyz;
+        if ((dist <= pc.params.x) != (length(clamp(prev, bmin, bmax) - prev) <= pc.params.x))
+            shadowPagesInvalidate((bmin + bmax) * 0.5, length(bmax - bmin) * 0.5);
+    }
     if (dist > pc.params.x) return;
     // Daleki las (1.11): drzewa komorki rysuja kolumny proxy; krzewow i mlodych drzew w nich nie ma - zostaja do konca
     // swojego zasiegu.
     bool proxied = pc.bounds.z > 0.0 &&
                    forestProxyHidesTrees(proxyRule(), cam - ch.offset.xyz, uvec2(cx, cz), ch.finest, crown, ch.heights.xy);
-    if (proxied && dist > pc.params.x * kUnderstoryRange) return;
+    bool paged = shadowPagesActive();
+    bool hidden = proxied && dist > pc.params.x * kUnderstoryRange;
+    if (hidden && !paged) return;
     vec3 center = (bmin + bmax) * 0.5;
     float radius = length(bmax - bmin) * 0.5;
 
-    bool view = inFrustum(center, radius);
-    bool shadow = pc.params.z > 0.0 && dist < pc.params.z && shadowReceiverMask(center, radius, true) != 0u;
+    bool view = !hidden && inFrustum(center, radius);
+    bool shadow = pc.params.z > 0.0 && (paged ? shadowPageLevels(center, radius) != 0u
+                                              : dist < pc.params.z && shadowReceiverMask(center, radius, true) != 0u);
 
     uint flags = (view ? 1u : 0u) | (shadow ? 2u : 0u);
     if (flags == 0u) return;
@@ -280,6 +306,7 @@ void cells() {
     uint slot = atomicAdd(st.list.x, 1u);
     if (slot >= pc.cfg.y) {
         atomicAdd(st.list.x, 0xFFFFFFFFu); // pelna - licznik wraca do pojemnosci
+        if (paged) atomicOr(kaputPages.state.z, 1u);
         return;
     }
     st.items[slot] = uvec4(chunkIndex, cell, flags | (proxied ? 4u : 0u), 0u);

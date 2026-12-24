@@ -78,7 +78,7 @@ Renderer::Renderer(Window& window, const RendererDesc& desc) : m_window(window) 
     m_gpuTimer = std::make_unique<GpuTimer>(*m_context, kFramesInFlight);
     writeEnvironmentDescriptors();
     createSwapchainResources();
-    createShadowMap(m_graphics.shadowMapSize);
+    createShadowMap();
 
     const float anisotropy = std::min(m_context->maxAnisotropy(), 8.0f);
     const VkSamplerCreateInfo samplerInfo{
@@ -124,6 +124,7 @@ Renderer::~Renderer() {
         for (GpuBuffer* b : {&f.lights, &f.clusters, &f.lightIndices})
             vmaDestroyBuffer(m_context->allocator(), b->buffer, b->allocation);
     }
+    vmaDestroyBuffer(m_context->allocator(), m_shadowPages.buffer, m_shadowPages.allocation);
     vkDestroyDescriptorPool(dev, m_descriptorPool, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_frameSetLayout, nullptr);
     m_swapchain.reset();
@@ -139,6 +140,7 @@ void Renderer::createFrames() {
     // Binding 5-6: kopia koloru i glebi sceny (beginTransparentPass), zapisywane w createSwapchainResources.
     // Binding 7-8: oswietlenie z otoczenia (SkyProbe: odbicia, swiatlo rozproszone).
     // Binding 9: piramida Hi-Z (DepthPyramid), zapisywana w createSwapchainResources.
+    // Binding 10: strony wirtualnej mapy cieni (frame.glsl: KaputShadowPages; VirtualShadowMap).
     // Wszystkie widoczne tez w compute (np. niebo do SkyProbe).
     constexpr VkShaderStageFlags kFrameStages =
         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
@@ -183,17 +185,21 @@ void Renderer::createFrames() {
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
          .descriptorCount = 1,
          .stageFlags = kFrameStages},
+        {.binding = 10,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorCount = 1,
+         .stageFlags = kFrameStages},
     };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 10,
+        .bindingCount = 11,
         .pBindings = bindings,
     };
     KAPUT_VK_CHECK(vkCreateDescriptorSetLayout(dev, &layoutInfo, nullptr, &m_frameSetLayout));
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * 6},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight * 3}};
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight * 4}};
     const VkDescriptorPoolCreateInfo descPoolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = kFramesInFlight,
@@ -219,6 +225,12 @@ void Renderer::createFrames() {
     copySampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     copySampler.maxLod = 0.0f;
     KAPUT_VK_CHECK(vkCreateSampler(dev, &copySampler, nullptr, &m_depthSampler));
+
+    // Wyzerowany: bez wirtualnych cieni shadery go nie czytaja, ale wiazanie musi byc wazne.
+    const std::vector<std::byte> zeros(kShadowPagesBytes, std::byte{0});
+    m_shadowPages = createBuffer(zeros.data(), zeros.size(),
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 
     for (auto& f : m_frames) {
         const VkBufferCreateInfo bufferInfo{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -262,19 +274,20 @@ void Renderer::createFrames() {
         flushMappedBuffer(f.clusters);
         const VkDescriptorBufferInfo storage[] = {{f.lights.buffer, 0, VK_WHOLE_SIZE},
                                                   {f.clusters.buffer, 0, VK_WHOLE_SIZE},
-                                                  {f.lightIndices.buffer, 0, VK_WHOLE_SIZE}};
-        VkWriteDescriptorSet writes[3];
-        for (std::uint32_t i = 0; i < 3; ++i) {
+                                                  {f.lightIndices.buffer, 0, VK_WHOLE_SIZE},
+                                                  {m_shadowPages.buffer, 0, VK_WHOLE_SIZE}};
+        VkWriteDescriptorSet writes[4];
+        for (std::uint32_t i = 0; i < 4; ++i) {
             writes[i] = VkWriteDescriptorSet{
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .dstSet = f.frameSet,
-                .dstBinding = 2 + i,
+                .dstBinding = i < 3 ? 2 + i : 10,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                 .pBufferInfo = &storage[i],
             };
         }
-        vkUpdateDescriptorSets(dev, 3, writes, 0, nullptr);
+        vkUpdateDescriptorSets(dev, 4, writes, 0, nullptr);
     }
 
     for (auto& f : m_frames) {
@@ -496,17 +509,23 @@ void Renderer::destroyShadowMap() {
 
 int Renderer::maxMsaa() const { return static_cast<int>(pickSamples(m_context->msaaCounts(), 8)); }
 
-void Renderer::createShadowMap(std::uint32_t size) {
+void Renderer::createShadowMap() {
     VkDevice dev = m_context->device();
     m_shadowFormat = pickShadowFormat(m_context->physicalDevice());
-    m_shadowSize = size;
+    m_shadowSize = m_graphics.shadowMapSize;
+    m_shadowVirtual = wantsVirtualShadows();
+    m_shadowPoolPages = m_graphics.shadowPages;
+    ++m_shadowGeneration;
+    m_shadowLayers = m_shadowVirtual ? 1u : kShadowCascades;
+    m_shadowExtent = m_shadowVirtual ? VkExtent2D{kShadowPoolRow * vsm::kPageSize, m_shadowPoolPages / kShadowPoolRow * vsm::kPageSize}
+                                     : VkExtent2D{m_shadowSize, m_shadowSize};
     const VkImageCreateInfo imageInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = m_shadowFormat,
-        .extent = {size, size, 1},
+        .extent = {m_shadowExtent.width, m_shadowExtent.height, 1},
         .mipLevels = 1,
-        .arrayLayers = kShadowCascades,
+        .arrayLayers = m_shadowLayers,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -522,10 +541,10 @@ void Renderer::createShadowMap(std::uint32_t size) {
         .image = m_shadowImage,
         .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
         .format = m_shadowFormat,
-        .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kShadowCascades},
+        .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, m_shadowLayers},
     };
     KAPUT_VK_CHECK(vkCreateImageView(dev, &viewInfo, nullptr, &m_shadowArrayView));
-    for (std::uint32_t i = 0; i < kShadowCascades; ++i) {
+    for (std::uint32_t i = 0; i < m_shadowLayers; ++i) {
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1};
         KAPUT_VK_CHECK(vkCreateImageView(dev, &viewInfo, nullptr, &m_shadowLayerViews[i]));
@@ -593,11 +612,13 @@ FrameContext* Renderer::beginFrame() {
         m_samples = wantSamples;
         createSwapchainResources();
     }
-    if (m_graphics.shadowMapSize != m_shadowSize) {
+    if (wantsVirtualShadows() != m_shadowVirtual ||
+        (m_shadowVirtual ? m_graphics.shadowPages != m_shadowPoolPages : m_graphics.shadowMapSize != m_shadowExtent.width)) {
         vkDeviceWaitIdle(m_context->device());
         destroyShadowMap();
-        createShadowMap(m_graphics.shadowMapSize);
-        log::info("Mapa cieni: {} px", m_shadowSize);
+        createShadowMap();
+        if (m_shadowVirtual) log::info("Wirtualna mapa cieni: {} stron", m_shadowPoolPages);
+        else log::info("Mapa cieni: {} px", m_shadowSize);
     }
     const VkExtent2D extent = m_swapchain->extent();
     if (m_swapchainDirty || static_cast<std::uint32_t>(size.x) != extent.width ||
@@ -668,7 +689,7 @@ FrameContext* Renderer::beginFrame() {
                                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
                                                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                                                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        b.subresourceRange.layerCount = kShadowCascades;
+        b.subresourceRange.layerCount = m_shadowLayers;
         barriers[barrierCount++] = b;
         m_shadowInitialized = true;
     }
@@ -681,7 +702,7 @@ FrameContext* Renderer::beginFrame() {
         barriers[barrierCount++] = b;
         barriers[barrierCount++] =
             imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         m_copiesInitialized = true;
     }
@@ -701,6 +722,7 @@ FrameContext* Renderer::beginFrame() {
     m_envUpdated = false;
     m_velocityDraw = nullptr;
     m_occlusionPass = nullptr;
+    m_shadowMark = nullptr;
     // TAA: przesuniecie subpikselowe tej klatki (NDC) - SceneRenderer dokleja je do macierzy kamery.
     if (m_graphics.taa) {
         const glm::vec2 j = ScreenEffects::jitter(m_frameNumber);
@@ -714,8 +736,19 @@ FrameContext* Renderer::beginFrame() {
 }
 
 void Renderer::beginShadowPass(std::uint32_t cascade) {
-    if (!m_inFrame || m_mainDone || m_pass != Pass::None || cascade >= kShadowCascades)
-        throw std::logic_error("Renderer::beginShadowPass: zla kolejnosc przebiegow");
+    if (m_shadowVirtual || cascade >= kShadowCascades)
+        throw std::logic_error("Renderer::beginShadowPass: brak takiej kaskady");
+    beginShadowRendering(cascade, VK_ATTACHMENT_LOAD_OP_CLEAR);
+}
+
+void Renderer::beginShadowPages() {
+    if (!m_shadowVirtual) throw std::logic_error("Renderer::beginShadowPages: wirtualne cienie wylaczone");
+    beginShadowRendering(0, VK_ATTACHMENT_LOAD_OP_LOAD); // zapamietane strony zostaja
+}
+
+void Renderer::beginShadowRendering(std::uint32_t layer, VkAttachmentLoadOp loadOp) {
+    if (!m_inFrame || m_mainDone || m_pass != Pass::None)
+        throw std::logic_error("Renderer: przebieg cieni w zlej kolejnosci");
     m_gpuTimer->phase(m_current.cmd, GpuPhase::Prepare); // IBL (SkyProbe) liczy sie do przygotowania
     updateEnvironment();
     VkCommandBuffer cmd = m_current.cmd;
@@ -728,7 +761,7 @@ void Renderer::beginShadowPass(std::uint32_t cascade) {
             VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, depthStages,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-        b.subresourceRange.layerCount = kShadowCascades;
+        b.subresourceRange.layerCount = m_shadowLayers;
         const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
                                    .imageMemoryBarrierCount = 1,
                                    .pImageMemoryBarriers = &b};
@@ -737,22 +770,22 @@ void Renderer::beginShadowPass(std::uint32_t cascade) {
     }
     VkRenderingAttachmentInfo depth{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = m_shadowLayerViews[cascade],
+        .imageView = m_shadowLayerViews[layer],
         .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .loadOp = loadOp,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
     };
     depth.clearValue.depthStencil = {0.0f, 0}; // reverse-Z
     const VkRenderingInfo info{
         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-        .renderArea = {{0, 0}, {m_shadowSize, m_shadowSize}},
+        .renderArea = {{0, 0}, m_shadowExtent},
         .layerCount = 1,
         .pDepthAttachment = &depth,
     };
     vkCmdBeginRendering(cmd, &info);
-    const auto size = static_cast<float>(m_shadowSize);
-    const VkViewport viewport{0.0f, 0.0f, size, size, 0.0f, 1.0f};
-    const VkRect2D scissor{{0, 0}, {m_shadowSize, m_shadowSize}};
+    const VkViewport viewport{0.0f, 0.0f, static_cast<float>(m_shadowExtent.width), static_cast<float>(m_shadowExtent.height),
+                              0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, m_shadowExtent};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     m_pass = Pass::Shadow;
@@ -778,7 +811,7 @@ void Renderer::beginMainPass() {
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        b.subresourceRange.layerCount = kShadowCascades;
+        b.subresourceRange.layerCount = m_shadowLayers;
         const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
                                    .imageMemoryBarrierCount = 1,
                                    .pImageMemoryBarriers = &b};
@@ -848,6 +881,12 @@ void Renderer::beginTransparentPass() {
     vkCmdEndRendering(cmd);
     m_gpuTimer->phase(cmd, GpuPhase::Occlusion);
     copySceneForTransparent(cmd);
+    if (m_shadowMark) { // strony cieni potrzebne pikselom tej klatki
+        m_gpuTimer->phase(cmd, GpuPhase::ShadowPages);
+        m_shadowMark(cmd);
+        m_shadowMark = nullptr;
+        m_gpuTimer->phase(cmd, GpuPhase::Occlusion);
+    }
     // Piramida Hi-Z z glebi nieprzezroczystych, potem drugi przebieg odrzucania zaslonietych (setOcclusionPass).
     if (m_graphics.occlusionCulling) {
         m_hiz->build(cmd);
@@ -877,6 +916,8 @@ void Renderer::copyDepth(VkCommandBuffer cmd) {
     const VkPipelineStageFlags2 attachmentStages = depthStages | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     const VkAccessFlags2 attachmentWrite =
         VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    // Czytaja shadery fragmentow i oznaczanie stron cieni (setShadowMarkPass, compute).
+    constexpr VkPipelineStageFlags2 kReaders = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     auto barrier = [cmd](std::initializer_list<VkImageMemoryBarrier2> list) {
         const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
                                    .imageMemoryBarrierCount = static_cast<std::uint32_t>(list.size()),
@@ -892,7 +933,7 @@ void Renderer::copyDepth(VkCommandBuffer cmd) {
                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
                  imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                              VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                              VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, kReaders,
                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, attachmentStages, attachmentWrite)});
         VkRenderingAttachmentInfo depth{
             .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
@@ -914,7 +955,7 @@ void Renderer::copyDepth(VkCommandBuffer cmd) {
         vkCmdEndRendering(cmd);
         barrier({imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, attachmentStages, attachmentWrite,
-                              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
+                              kReaders, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
                  imageBarrier(m_depthImage, depthAspect, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                               VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depthStages,
                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthStages,
@@ -926,7 +967,7 @@ void Renderer::copyDepth(VkCommandBuffer cmd) {
                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
                               VK_ACCESS_2_TRANSFER_READ_BIT),
                  imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kReaders,
                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
                               VK_ACCESS_2_TRANSFER_WRITE_BIT)});
         const VkImageCopy region{.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
@@ -941,7 +982,7 @@ void Renderer::copyDepth(VkCommandBuffer cmd) {
                                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
                  imageBarrier(m_depthCopyImage, depthAspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                              VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                              VK_ACCESS_2_TRANSFER_WRITE_BIT, kReaders,
                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)});
     }
 }

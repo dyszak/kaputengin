@@ -3,6 +3,7 @@
 #include "kaput/geometry/ClusterMesh.h"
 #include "kaput/geometry/VoxelMesh.h"
 #include "kaput/render/Renderer.h"
+#include "kaput/render/VirtualShadowMap.h"
 #include "kaput/world/WorldTypes.h"
 
 #include <array>
@@ -140,6 +141,12 @@ public:
     // (wylaczony / brak atomikow 64-bit) render rysuje klastry bezposrednio.
     void rasterize(VkCommandBuffer cmd);
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade);
+    // 1.12: klastry w rysowanych stronach wirtualnej mapy cieni (Renderer::beginShadowPages) - wybor w prepare, gdy
+    // FrameUniforms::shadowParams.x = 2 (VirtualShadowMap::prepare wczesniej w klatce).
+    void renderShadowPages(VkCommandBuffer cmd);
+    // Zmiany instancji od poprzedniego odbioru (stare i nowe obrysy) i wersja puli zasobow - do uniewaznienia stron.
+    [[nodiscard]] ShadowDirtyBoxes& shadowDirty() { return m_shadowDirty; }
+    [[nodiscard]] std::uint64_t poolVersion() const { return m_poolVersion; }
     void render(VkCommandBuffer cmd);
     // 1.8b: materialy uzytkownika z bufora widocznosci. W przebiegu glownym po render(): dla kazdego numeru
     // materialu (ClusterInstance::material) pipeline materialu (wierzcholki cluster_resolve.vert, fragment
@@ -200,6 +207,9 @@ private:
     VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
     std::vector<Mesh> m_meshes;
     void markDirty(InstanceId id);
+    void addShadowDirty(const ClusterInstance& instance);
+    ShadowDirtyBoxes m_shadowDirty;
+    std::uint64_t m_poolVersion = 0;
 
     std::vector<ClusterInstance> m_instances; // sloty (takze wolne)
     std::vector<std::uint8_t> m_alive;
@@ -238,6 +248,7 @@ private:
     VkPipelineLayout m_voxelLayout = VK_NULL_HANDLE;
     VkPipeline m_voxelPipeline = VK_NULL_HANDLE;  // raymarching cegielek wokseli (1.10)
     VkPipeline m_cull = VK_NULL_HANDLE, m_pipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE;
+    VkPipeline m_pagePipeline = VK_NULL_HANDLE; // strony wirtualnej mapy cieni
     VkPipeline m_visPipeline = VK_NULL_HANDLE, m_classify = VK_NULL_HANDLE, m_resolvePipeline = VK_NULL_HANDLE;
     VkPipeline m_velocityPipeline = VK_NULL_HANDLE;
 

@@ -259,6 +259,14 @@
      alokowanych tylko tam, gdzie piksele ekranu ich potrzebują; strony z cache – przerysowywane tylko po zmianie
      (ruch słońca, ruchome obiekty, wiatr blisko kamery); rasteryzacja tym samym potokiem klastrów (1.7), daleko
      cień z wokseli i proxy. Ostre cienie liści blisko i cień lasu do horyzontu.
+     - [x] 1.12a **Strony, cache i próbkowanie** w dzisiejszym zasięgu cieni – clipmapa 10 poziomów (teksel od 0,8 cm),
+       strony 128 px z puli 128 MB (Epicka; kaskady: 256 MB), żądania z głębi sceny, odświeżanie tylko zmienionych stron,
+       wiatr okresowo, klastry/teren/Party/trawa w jednym przebiegu, przełącznik w edytorze, kaskady jako zapas. Epicka
+       w gęstym lesie: cienie 2,5 → 0,5 ms (klatka 16,4 → 14,3), nad lasem 1,9 → 0,3. Szybki ruch słońca droższy niż
+       w kaskadach (nad lasem 1,6 → 2,5–3,9 ms) – do 1.12b.
+     - [ ] 1.12b **Cień po horyzont** – daleki las w grubych poziomach z kolumn koron i wokseli (1.10–1.11) zamiast tysięcy
+       drzew: zasięg do końca terenu i tani ruch słońca (dziś grube strony z drzewami to prawie cały jego koszt).
+     - [ ] 1.12c **Raster programowy cieni** – drobne klastry stron w compute (jak 1.7d), jeśli pomiar pokaże zysk.
    - [ ] 1.13 **Hybrydowe GI (ekran + woksele, bez raytracingu)** – clipmapa wokseli wokół kamery wypełniana
      z tych samych danych co 1.10–1.11 (teren, drzewa, Party), oświetlona słońcem z VSM; SSGI po Hi-Z, promienie
      wychodzące poza ekran lub zasłonięte dokańczane w wokselach; akumulacja w czasie (sondy / radiance cache)

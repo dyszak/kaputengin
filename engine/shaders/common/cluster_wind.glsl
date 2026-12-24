@@ -27,16 +27,22 @@ float clusterGust(vec2 world, float t) {
     return smoothstep(0.25, 0.85, g);
 }
 
-// Przesuniecie (przestrzen swiata) wierzcholka o pozycji local (uklad siatki) i danych wiatru wind w chwili t.
-vec3 clusterWindOffset(ClusterInstance inst, vec4 wind, vec3 local, float t) {
-    float strength0 = frame.windParams.x;
-    if (!clusterWindInstance(inst) || strength0 <= 0.0 || wind.x + wind.y <= 0.0) return vec3(0.0);
+// Sila powiewu nad instancja i kolysanie pnia w chwili t.
+float clusterWindSway(ClusterInstance inst, float t, out float strength) {
     float hash = fract(inst.params.z * 0.6180340 + inst.params.y * 0.37);
     vec2 world = inst.posScale.xz + frame.origin.xz;
-    float strength = strength0 * (0.35 + 0.65 * clusterGust(world, t));
+    strength = frame.windParams.x * (0.35 + 0.65 * clusterGust(world, t));
+    return strength * (0.75 + 0.25 * sin(t * (0.6 + 0.3 * hash) + hash * 6.2831853)) + 0.08 * sin(t * 0.8 + hash * 9.0);
+}
+
+// Przesuniecie (przestrzen swiata) wierzcholka o pozycji local (uklad siatki) i danych wiatru wind w chwili t.
+vec3 clusterWindOffset(ClusterInstance inst, vec4 wind, vec3 local, float t) {
+    if (!clusterWindInstance(inst) || frame.windParams.x <= 0.0 || wind.x + wind.y <= 0.0) return vec3(0.0);
+    float hash = fract(inst.params.z * 0.6180340 + inst.params.y * 0.37);
+    float strength;
+    float sway = clusterWindSway(inst, t, strength);
     vec3 dir = vec3(kClusterWindDir.x, 0.0, kClusterWindDir.y);
     float scale = inst.posScale.w;
-    float sway = strength * (0.75 + 0.25 * sin(t * (0.6 + 0.3 * hash) + hash * 6.2831853)) + 0.08 * sin(t * 0.8 + hash * 9.0);
     vec3 offset = dir * (sway * wind.x * scale * 0.03);
     float branch = wind.y * (strength + 0.1);
     offset += (dir * 0.7 + vec3(0.0, 0.45, 0.0)) * (sin(t * (1.6 + hash) + wind.z * 6.2831853) * branch * 0.12);
@@ -59,4 +65,18 @@ float clusterWindReach(ClusterInstance inst, float top) {
     if (!clusterWindInstance(inst) || frame.windParams.x <= 0.0) return 0.0;
     float w = frame.windParams.x;
     return (w + 0.08) * 0.03 * top * inst.posScale.w + 0.12 * (w + 0.1) + 0.06 * w + 0.01;
+}
+
+// Ciasniejszy obrys klastra w chwili t (cienie w malych stronach): przesuwa srodek c o ugiecie pnia na wysokosci klastra i
+// zwraca zapas promienia (roznica ugiecia w klastrze, galezie, liscie). bounds = sfera klastra (uklad siatki), height =
+// wysokosc drzewa (ClusterAsset::extra.x; ugiecie wierzcholka = y^2 / height, TreeGeometry).
+float clusterWindBounds(ClusterInstance inst, float height, vec4 bounds, float t, inout vec3 c) {
+    if (!clusterWindInstance(inst) || frame.windParams.x <= 0.0) return 0.0;
+    float strength;
+    float bend = clusterWindSway(inst, t, strength) * 0.03 * inst.posScale.w;
+    float h = max(height, 0.1);
+    float low = clamp(bounds.y - bounds.w, 0.0, h), high = clamp(bounds.y + bounds.w, 0.0, h);
+    float a = low * low / h, b = high * high / h;
+    c += vec3(kClusterWindDir.x, 0.0, kClusterWindDir.y) * (bend * 0.5 * (a + b));
+    return abs(bend) * 0.5 * (b - a) + 0.1 * (strength + 0.1) + 1.7321 * (0.03 * strength + 0.004) + 0.005;
 }

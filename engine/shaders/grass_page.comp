@@ -1,0 +1,58 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#define KAPUT_SHADOW_PAGES_ACCESS
+#define KAPUT_GRASS_PAGES
+#define KAPUT_GRASS_COMPUTE
+#include "common/frame.glsl"
+#include "common/terrain.glsl"
+#include "common/shadow_pages.glsl"
+#include "common/grass.glsl"
+
+// Trawa w stronach cieni (1.12): zdzbla kadru jednego poziomu szczegolowosci -> pary (zdzblo, strona) dla rysowanych stron
+// poziomow czytanych w tej odleglosci. Strona z trawa jest animowana (odswiezana okresowo) - zdzbla zaleza od kamery.
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer GrassDraws { uint words[]; };
+
+// Zdzblo w kadrze poprzedniej klatki (zapas mniejszy niz w grass_cull.comp - wtedy na pewno bylo na liscie)?
+bool seenBefore(vec3 root, float height) {
+    vec4 p = frame.prevViewProj * vec4(root + vec3(0.0, height * 0.5, 0.0), 1.0);
+    return p.w > 0.0 && all(lessThanEqual(abs(p.xy), vec2(p.w)));
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint lod = uint(pc.lod.w);
+    if (i >= GrassDraws(pc.pageSource).words[lod * 4u + 1u]) return;
+    Blade b = Blades(pc.blades).blades[pc.base + i];
+    float dist = length(b.root.xyz - frame.cameraPos.xyz);
+    if (grassShadowReach(dist, pc.params.y) <= 0.0) return;
+    // Cien niskiego zdzbla pada kilka metrow dalej - tez strony sasiedniego poziomu.
+    uint k0 = kaputShadowLevel(max(dist - 4.0, 0.0)), k1 = min(kaputShadowLevel(dist + 4.0), kaputPages.control.z - 1u);
+    vec3 c = b.root.xyz + vec3(0.0, b.root.w * 0.5, 0.0);
+    GrassPageList list = GrassPageList(pc.pages);
+    for (uint k = k0; k <= k1; ++k) {
+        ivec4 rect;
+        if (!shadowPageRect(shadowPagePoint(k, c), b.root.w * 0.9 / shadowPageTexel(k), rect)) continue;
+        for (int y = rect.y; y <= rect.w; ++y)
+            for (int x = rect.x; x <= rect.z; ++x) {
+                uint slot = shadowWindowSlot(k, ivec2(x, y));
+                uint entry = kaputPages.table[slot];
+                if ((entry & kShadowPageMask) == 0u) continue;
+                if (!shadowPageDrawn(k, ivec2(x, y))) {
+                    // Strona narysowana, gdy tych zdzbel nie bylo na liscie (poza kadrem) - raz od nowa.
+                    if ((entry & kShadowPageDynamic) == 0u || !seenBefore(b.root.xyz, b.root.w)) shadowPageFlag(slot, kShadowPageStale);
+                    continue;
+                }
+                shadowPageFlag(slot, kShadowPageDynamic);
+                uint n = atomicAdd(list.draws[lod].y, 1u);
+                if (n >= kGrassPagePairs) {
+                    atomicAdd(list.draws[lod].y, 0xFFFFFFFFu);
+                    continue;
+                }
+                list.items[lod * kGrassPagePairs + n] = uvec2(pc.base + i, (entry & kShadowPageMask) - 1u);
+            }
+    }
+}

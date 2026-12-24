@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -72,6 +73,13 @@ public:
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum,
                       const world::WorldPos& floatingOrigin);
 
+    // 1.12: teren i trawa w stronach wirtualnej mapy cieni. prepareShadowPages (compute, po VirtualShadowMap::prepare
+    // i prepareGrass) wybiera kafle i zdzbla rysowanych stron, renderShadowPages w Renderer::beginShadowPages.
+    void prepareShadowPages(VkCommandBuffer cmd, const world::WorldPos& floatingOrigin, const GrassParams& grass);
+    void renderShadowPages(VkCommandBuffer cmd, const GrassParams& grass);
+    // Obrys chunka na GPU (min, max; swiat), pusty - gdy go nie ma.
+    [[nodiscard]] std::optional<std::pair<glm::dvec3, glm::dvec3>> chunkBounds(world::ChunkCoord coord) const;
+
     [[nodiscard]] const TerrainRenderStats& stats() const { return m_stats; }
     // Adres wierzcholkow siatki chunka na GPU (siatka wysokosci = pierwsze (res+1)^2) i jej rozdzielczosc;
     // {0, 0}, gdy chunka nie ma. Wazny do nastepnego onChunkReady/onChunkUnloaded tego chunka.
@@ -113,6 +121,10 @@ private:
     VkPipeline m_grassPipeline = VK_NULL_HANDLE;
     VkPipeline m_grassVelocityPipeline = VK_NULL_HANDLE;
     VkPipeline m_grassShadowPipeline = VK_NULL_HANDLE;
+    struct GrassDrawPush; // push constants trawy (TerrainRenderer.cpp)
+    struct GrassPagePush;
+    [[nodiscard]] GrassDrawPush grassPush(std::uint32_t lod, const GrassParams& params, float cascade) const;
+    [[nodiscard]] GrassPagePush grassPagePush(std::uint32_t lod, const GrassParams& params) const;
     void drawGrass(VkCommandBuffer cmd, std::uint32_t lods, const GrassParams& params, float cascade);
     VkPipelineLayout m_grassCullLayout = VK_NULL_HANDLE;
     VkPipeline m_grassCull = VK_NULL_HANDLE;
@@ -122,6 +134,15 @@ private:
     std::array<void*, Renderer::kFramesInFlight> m_grassTilesMapped{};
     std::array<GpuBuffer, Renderer::kFramesInFlight> m_grassBenders{}; // obiekty przygniatajace trawe
     std::array<void*, Renderer::kFramesInFlight> m_grassBendersMapped{};
+    // Strony cieni (1.12): lista chunkow klatki, pary (kafel, strona) i (zdzblo, strona).
+    VkPipelineLayout m_pageLayout = VK_NULL_HANDLE;
+    VkPipeline m_pageCull = VK_NULL_HANDLE, m_pagePipeline = VK_NULL_HANDLE;
+    VkPipeline m_grassPageCull = VK_NULL_HANDLE, m_grassPagePipeline = VK_NULL_HANDLE;
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_pageChunks{};
+    std::array<void*, Renderer::kFramesInFlight> m_pageChunksMapped{};
+    std::array<std::uint32_t, Renderer::kFramesInFlight> m_pageChunkCapacity{};
+    GpuBuffer m_pageList, m_grassPageList;
+    bool m_pagesReady = false, m_grassPagesReady = false;
     bool m_grassReady = false; // prepareGrass w tej klatce cos wyslal
     float m_grassDistance = 0.0f; // zasieg trawy tej klatki (grunt pod trawa ciemniejszy)
     VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT; // z jakim MSAA zbudowano pipeline'y

@@ -67,6 +67,20 @@ public:
     void prepare(scene::Scene& scene, const Frustum& frustum, const world::WorldPos& floatingOrigin,
                  entt::entity selected, bool wireframe, const ObjectCulling& culling = {});
     void renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, const Frustum& casterFrustum);
+    // 1.12: Party klasyczne w stronach wirtualnej mapy cieni. setShadowPages przed prepare; prepareShadowPages (compute,
+    // po VirtualShadowMap::prepare) wybiera strony kazdego obiektu, renderShadowPages w Renderer::beginShadowPages.
+    // reach = VirtualShadowMap::casterReach (dalej od kamery, prostopadle do slonca, obiekt nie trafi do zadnej strony).
+    void setShadowPages(bool enabled, const glm::vec3& sun = {}, float reach = 0.0f) {
+        m_pagesEnabled = enabled;
+        m_pageSun = sun;
+        m_pageReach = reach;
+    }
+    // Przezroczyste Party w kadrze (pary min/max, przestrzen renderowania) - odbiorcy cieni spoza glebi sceny. Po prepare.
+    [[nodiscard]] const std::vector<glm::vec4>& transparentBounds() const { return m_transparentBounds; }
+    void prepareShadowPages(VkCommandBuffer cmd);
+    void renderShadowPages(VkCommandBuffer cmd);
+    // Party klasyczne, ktorych cien sie zmienil od poprzedniego odbioru (stare i nowe obrysy).
+    [[nodiscard]] ShadowDirtyBoxes& shadowDirty() { return m_shadowDirty; }
     void renderOpaque(VkCommandBuffer cmd);
     void renderTransparent(VkCommandBuffer cmd);
     // Wektory ruchu (TAA, Renderer::setVelocityPass): nieprzezroczyste Party, ktore poruszyly sie od poprzedniej
@@ -209,6 +223,29 @@ private:
     std::size_t m_firstTransparent = 0;
     std::vector<Caster> m_casters;
     std::vector<Moving> m_moving;
+    // Cienie w stronach (1.12): wszystkie klasyczne Party rzucajace cien i ich stan z poprzedniej klatki.
+    struct PageCaster {
+        glm::dmat4 world{1.0};
+        glm::dvec3 min{0.0}, max{0.0};
+        const GpuMesh* mesh = nullptr;
+        std::uint64_t stamp = 0;
+    };
+    void trackPageCaster(entt::entity handle, const GpuMesh& mesh, const glm::dmat4& world, const glm::vec3& min,
+                         const glm::vec3& max);
+    bool m_pagesEnabled = false, m_pageLimitLogged = false;
+    glm::vec3 m_pageSun{0.0f, 1.0f, 0.0f}, m_pageCamera{0.0f};
+    float m_pageReach = 0.0f;
+    std::vector<glm::vec4> m_transparentBounds;
+    std::unordered_map<entt::entity, PageCaster> m_pageCasters;
+    std::vector<Caster> m_pageDraws;
+    ShadowDirtyBoxes m_shadowDirty;
+    VkPipelineLayout m_pageLayout = VK_NULL_HANDLE;
+    VkPipeline m_pageCull = VK_NULL_HANDLE, m_pagePipeline = VK_NULL_HANDLE;
+    std::array<GpuBuffer, Renderer::kFramesInFlight> m_pageCasterBuffer{};
+    std::array<void*, Renderer::kFramesInFlight> m_pageCasterMapped{};
+    std::array<std::uint32_t, Renderer::kFramesInFlight> m_pageCasterCapacity{};
+    GpuBuffer m_pageCommands, m_pageList;
+    std::uint32_t m_pageCapacity = 0;
     ClusterRenderer* m_clusters = nullptr;
     std::array<std::uint32_t, static_cast<std::size_t>(geometry::PrimitiveShape::Count)> m_clusterMeshes{};
     bool m_clusterPartsEnabled = true;

@@ -20,10 +20,25 @@ layout(push_constant) uniform Push {
     uint verts;   // wierzcholkow na zdzblo
     vec4 params;  // x: wiatr 0..1, y: zasieg trawy (m), z: kaskada cieni (grass_shadow.vert)
     vec4 lod;     // xy: odleglosc, na ktorej ksztalt przechodzi w nizszy poziom (od x do y; y = granica poziomu),
-                  // z: cienie trawy wlaczone (1/0)
+                  // z: cienie trawy wlaczone (1/0), w: numer poziomu (grass_page)
+#ifdef KAPUT_GRASS_PAGES
+    uvec2 pages;      // GrassPageList
+    uvec2 pageSource; // polecenia rysowania zdzbel kadru (3 x VkDrawIndirectCommand; grass_page.comp)
+#endif
 } pc;
 
+#ifdef KAPUT_GRASS_PAGES
+// Cienie trawy w stronach wirtualnej mapy cieni (1.12): pary (zdzblo, strona puli) na poziom szczegolowosci.
+const uint kGrassPagePairs = 262144u; // TerrainRenderer.cpp
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer GrassPageList {
+    uvec4 draws[4]; // VkDrawIndirectCommand poziomow 0-2
+    uvec2 items[];
+};
+#endif
+
+#ifndef KAPUT_GRASS_COMPUTE
 Blade grassBlade() { return Blades(pc.blades).blades[pc.base + uint(gl_InstanceIndex)]; }
+#endif
 
 vec3 grassGroundNormal(Blade b) {
     vec2 xz = unpackSnorm2x16(floatBitsToUint(b.ground.z));
@@ -56,6 +71,7 @@ void bladeAxis(vec3 p0, vec3 p1, vec3 p2, vec3 p3, float baseWidth, float s, out
     width = baseWidth * (1.0 - h * h * 0.8) * (s >= 1.0 ? 0.0 : 1.0); // zweza sie do zera na czubku
 }
 
+#ifndef KAPUT_GRASS_COMPUTE
 // Wierzcholek gl_VertexIndex zdzbla b w chwili t. Zdzblo: (segmenty - 1) czworokatow + trojkat na czubku;
 // wierzcholkow = 6 * (segmenty - 1) + 3 (15, 9 lub 3). h = polozenie na zdzble 0..1 (0 = nasada),
 // side = strona 0..1 (w poprzek), faceNormal = normalna plaszczyzny zdzbla (bez zaokraglenia).
@@ -143,3 +159,4 @@ vec3 grassVertex(Blade b, float t, out vec3 normal, out vec3 faceNormal, out flo
     pos += viewAcross * ((side - 0.5) * width * edgeOn * edgeOn * 0.5);
     return pos;
 }
+#endif

@@ -43,6 +43,8 @@ Nowy plik `.cpp` silnika dopisz do odpowiedniej listy w `engine/CMakeLists.txt`
    `kaputOutput(color, alpha)`, `desc.samples = renderer.sampleCount()` i przebudowa, gdy MSAA się zmieni
    (wzór: `TerrainRenderer::render`). Do mapy cieni: bez fragment shadera, `colorFormat` = UNDEFINED,
    `depthFormat = renderer.shadowFormat()`, ujemny depth bias (reverse-Z), `depthClamp`.
+   Wirtualna mapa cieni (domyślna) nie używa tego przebiegu: obiekt musi też trafić do stron – wzór `shadow_page_mesh.comp/.vert`
+   (wybór stron) i zgłaszanie zmian do `ShadowDirtyBoxes`; zob. ARCHITECTURE.md, „Cienie: wirtualna mapa cieni”.
 4. Układ: set 0 = `Renderer::frameSetLayout()` (uniformy klatki, mapa cieni, światła, kopia sceny), set 1 zarezerwowany dla materiałów,
    dane per obiekt w push constants (≤ 128 B).
 5. Nowe dane klatki: pole na **końcu** `FrameUniforms` i bloku `FrameData` w `frame.glsl` (popraw `static_assert`).

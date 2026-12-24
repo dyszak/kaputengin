@@ -516,3 +516,41 @@ Gęstość 2 przy zasięgu 32 chunków (8 km), gęstość 1 przy 12 chunkach (3 
 - **Przejście drzewa → kolumny w locie** (40 m/s, 12 klatek, zmiany kierunku jasności): 704 tys. z kolumnami i 704 tys.
   bez nich – przejście nie dodaje migania.
 - **Co zostaje**: raster gęstych koron (5,2 ms), niebo (3,6 ms → 1.18), cienie (2,3 ms → 1.12).
+
+## 1.12a – wirtualna mapa cieni (strony z cache)
+
+Epicka, 1600×900, RTX 4060, bez VSync, gęstość 2, 32 chunki, wiatr 0,4; 3–5 s pomiaru. „Cienie” = etapy „Cienie” + „Cienie - strony”
+(ms), kaskady (`--vsm 0`) → wirtualna mapa (`--vsm 1`).
+
+| Ujęcie | Cienie | GPU razem | Klatki > 16,7 ms |
+|---|---|---|---|
+| nad lasem | 1.91 → **0.32** | 12.58 → **10.14** | 0 → 0% |
+| las z bliska | 2.08 → **0.47** | 10.71 → **9.72** | 0 → 0,2% |
+| z góry | 0.64 → **0.13** | 9.30 → **8.98** | 0 → 0% |
+| horyzont (średnia z 2) | 0.49 → **0.10** | 10.68 → **10.21** | 0,2 → 0% |
+| skraj | 2.44 → **0.92** | 12.59 → **12.11** | 0,3 → 0% |
+| korony (najcięższe) | 2.48 → **0.46** | 16.43 → **14.25** | 28,7 → 0% |
+| lot nad lasem → korony, 40 m/s | 2.46 → **0.88** | 15.88 → **14.23** | 19 → 6% |
+
+| Słońce w ruchu | Cienie | GPU, 99. percentyl klatki |
+|---|---|---|
+| nad lasem, 0,3°/s | 1.70 → **0.40** | 11.53 → 10.27, p99 14,7 → 14,1 |
+| korony, 0,3°/s | 2.67 → **1.04** | 17.51 → 15.95, p99 19,2 → **21,9** |
+| nad lasem, 5°/s | **1.58** → 2.5–3.9 | 11.51 → 12.4–13.9 |
+| korony, 5°/s | **2.47** → 6.27 | 16.72 → 21.26 |
+
+- **Zysk z pamiętania stron**: nieruchoma scena z wiatrem rysuje średnio 1–90 stron z 77–650 używanych. Do tego cienie są
+  ostrzejsze: teksel ≤ 1 px ekranu (z bliska 0,8 cm), pula 128 MB zamiast 256 MB kaskad.
+- **Niższe presety** (skraj): Niska 0.12 → 0.15, Średnia 0.21 → 0.23, Wysoka 0.67 → 0.75 ms – kaskady były tam małe i tanie;
+  strony dają ostrość, nie czas.
+- **Słońce w ruchu to słaby punkt**: każda zmiana kierunku unieważnia wszystko, a grube strony (do 240 m) mieszczą tysiące drzew
+  z najgrubszym cięciem klastrów. Pomogło: bez stron zapasowych w ruchu, teksele 2× grubsze przy szybkim (nad lasem 6,5 →
+  2,5–3,9 ms). Bez drzew 0,23 ms – właściwe rozwiązanie to kolumny koron i woksele w grubych poziomach (1.12b).
+- **Lot**: nagle odsłonięty widok to ponad 300 nowych stron w jednej klatce (najdłuższa klatka 25 ms). Limit 192 stron na klatkę
+  (poza ruchem słońca) rozkłada to na dwie: 20 ms; kaskady 17,9 ms.
+- **Wnętrze lasu**: strony z wiatrem odświeżane co 2–32 klatki wg poziomu i ciasne obrysy ugięcia: 4,8 → 1,5 ms.
+- **Miganie** (12 klatek, zmiany kierunku jasności, skraj −8°, kaskady / strony): bez wiatru 10 432 / 11 942, słońce 1°/s
+  1,16 / 1,26 mln, lot 8 m/s 1,25 / 1,26 mln.
+- **20 000 ruchomych Partów** (z bliska, zasięg domyślny): 1,88 → 2,11 ms, wszystkie strony nieaktualne co klatkę.
+- Mierzone tylko na RTX 4060 i 1600×900. Limit 192 stron doszedł po serii pomiarów; powtórzone po nim: skraj, las z bliska, lot
+  (średnia i procent) i szybkie słońce nad lasem.

@@ -13,6 +13,7 @@
 #include <kaput/math/LightClusters.h>
 #include <kaput/render/GraphicsSettings.h>
 #include <kaput/math/ShadowCascades.h>
+#include <kaput/math/ShadowClipmap.h>
 #include <kaput/math/Ray.h>
 #include <kaput/physics/PhysicsWorld.h>
 #include <kaput/scene/Scene.h>
@@ -38,6 +39,7 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <set>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
 #include <thread>
@@ -1656,6 +1658,67 @@ void materialData() {
 }
 
 // Grafika: kaskady cieni (stabilne, obejmuja bryle kamery), ustawienia Lighting/Terrain, PBR w shaderach.
+// 1.12: uklad stron wirtualnej mapy cieni - tozsamosc stron w swiecie, okna, wybor poziomu.
+void shadowClipmap() {
+    const glm::vec3 sun = glm::normalize(glm::vec3(0.4f, 0.6f, 0.3f));
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    // Strona i miejsce w niej dla punktu swiata: te same mimo ruchu kamery i floating origin.
+    struct Texel {
+        glm::ivec2 page;
+        glm::dvec2 inside;
+        float depth;
+    };
+    const auto locate = [](const ShadowClipmap& m, std::uint32_t k, const glm::dvec3& world, const glm::dvec3& origin) {
+        const glm::vec3 p(world - origin);
+        const ShadowClipLevel& l = m.levels()[k];
+        const glm::dvec2 t(glm::dot(glm::vec3(l.x), p) + l.x.w, glm::dot(glm::vec3(l.y), p) + l.y.w);
+        const glm::dvec2 page = glm::floor(t / double(vsm::kPageContent));
+        return Texel{glm::ivec2(page) + l.origin, t - page * double(vsm::kPageContent),
+                     glm::dot(glm::vec3(m.depthRow()), p) + m.depthRow().w};
+    };
+    const glm::dvec3 camA(51234.5, 80.0, -78123.25), originA(51200.0, 0.0, -78080.0);
+    const glm::dvec3 camB = camA + glm::dvec3(9.0, 1.5, -6.0), originB(51712.0, 0.0, -78592.0);
+    ShadowClipmap a, b;
+    CHECK(a.update(sun, camA, originA)); // pierwsza klatka: wszystko niewazne
+    CHECK(!a.update(sun, camA + glm::dvec3(100.0, 0.0, 0.0), originB)); // ruch kamery i origin - strony zostaja
+    CHECK(!a.update(sun, camA, originA));
+    CHECK(b.update(sun, camB, originB));
+    for (int i = 0; i < 4000; ++i) {
+        const auto k = static_cast<std::uint32_t>(i) % vsm::kLevels;
+        const double reach = 1300.0 * shadowClipTexel(k); // najdalszy odbiorca poziomu (1 / kat piksela)
+        const glm::dvec3 world = camA + glm::normalize(glm::dvec3(unit(rng), unit(rng), unit(rng)) + 1e-6) * reach * std::abs(unit(rng));
+        const Texel ta = locate(a, k, world, originA), tb = locate(b, k, world, originB);
+        const glm::dvec2 d = glm::dvec2(ta.page - tb.page) * double(vsm::kPageContent) + ta.inside - tb.inside;
+        CHECK(std::abs(d.x) < 0.1 && std::abs(d.y) < 0.1);
+        CHECK(std::abs(ta.depth - tb.depth) < 3e-7f); // ~5 mm
+        const glm::ivec2 window = ta.page - a.levels()[k].origin;
+        CHECK(window.x >= 0 && window.y >= 0 && window.x < int(vsm::kWindow) && window.y < int(vsm::kWindow));
+        // Kula wokol punktu obejmuje jego strone; blizej slonca = wieksza glebia.
+        const glm::ivec4 rect = a.pageRect(k, glm::vec3(world - originA), 0.01f);
+        CHECK(rect.x <= window.x && window.x <= rect.z && rect.y <= window.y && window.y <= rect.w);
+        CHECK(locate(a, k, world + a.sun() * 2.0, originA).depth > ta.depth);
+    }
+    CHECK(!a.update(glm::normalize(sun + glm::vec3(1e-5f, 0.0f, 0.0f)), camA, originA)); // drgniecie slonca
+    CHECK(a.update(glm::normalize(sun + glm::vec3(0.01f, 0.0f, 0.0f)), camA, originA));
+    CHECK(a.update(glm::vec3(0.0f, 1.0f, 0.0f), camA, originA)); // slonce w zenicie
+    CHECK(std::abs(glm::length(glm::vec3(a.levels()[0].x)) - 128.0f) < 1e-2f);
+    a.invalidate();
+    CHECK(a.update(glm::vec3(0.0f, 1.0f, 0.0f), camA, originA));
+    // Poziom: teksel nie wiekszy niz piksel, ale najwyzej 2 x drobniejszy (poza koncami zakresu).
+    const float pixel = 2.0f / (1.428f * 900.0f);
+    for (float d = 6.0f; d < 2500.0f; d *= 1.07f) {
+        const std::uint32_t k = shadowClipLevel(d, pixel, 1.0f);
+        CHECK(shadowClipTexel(k) <= d * pixel * 1.0001 && shadowClipTexel(k) * 2.0 > d * pixel * 0.9999);
+    }
+    CHECK(shadowClipLevel(0.0f, pixel, 1.0f) == 0 && shadowClipLevel(1e6f, pixel, 1.0f) == vsm::kLevels - 1);
+    // Tablica toroidalna: 64 x 64 kolejnych stron (takze ujemnych) - kazda w innym miejscu.
+    std::set<std::uint32_t> slots;
+    for (int y = -70; y < -70 + int(vsm::kWindow); ++y)
+        for (int x = -3; x < -3 + int(vsm::kWindow); ++x) slots.insert(shadowPageSlot(3, {x, y}));
+    CHECK(slots.size() == vsm::kWindow * vsm::kWindow && *slots.rbegin() < vsm::kSlots);
+}
+
 void graphics() {
     ShadowCascadeDesc desc;
     desc.view = glm::lookAt(glm::vec3(3.0f, 2.0f, 5.0f), glm::vec3(10.0f, 0.0f, -20.0f), glm::vec3(0.0f, 1.0f, 0.0f));
@@ -1994,6 +2057,7 @@ int main() {
         {"surfaceShader", surfaceShader},     {"materials", materials},
         {"shaderCompletion", shaderCompletion}, {"shaderFeatures", shaderFeatures},
         {"materialData", materialData},     {"graphics", graphics},
+        {"shadowClipmap", shadowClipmap},
         {"lights", lights},
     };
 

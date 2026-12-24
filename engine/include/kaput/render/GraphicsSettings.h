@@ -58,6 +58,10 @@ struct GraphicsSettings {
                                         // wymaga bufora widocznosci, bez niego las konczy sie na treeDistance
     float forestProxyPixels = 1.0f;     // prog: kolumna 2 m na ekranie <= tyle px (obrazu 1080p; wieksza rozdzielczosc -
                                         // ten sam kat); wiecej = proxy blizej (taniej)
+    bool virtualShadows = true;         // 1.12: wirtualna mapa cieni slonca - strony tylko tam, gdzie widac ich piksele,
+                                        // zapamietane miedzy klatkami; false = cztery kaskady (shadowMapSize)
+    std::uint32_t shadowPages = 2048;   // pula stron 128 x 128 (64 KB kazda; do 2048), za mala = grubsze cienie
+    float shadowTexels = 1.0f;          // teksel cienia na ekranie <= tyle px (poziomy co 2x); wiecej = taniej
 };
 
 inline const char* qualityName(GraphicsQuality q) {
@@ -81,6 +85,8 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s.voxelPixels = 1.5f;
         s.forestProxyPixels = 1.5f;
         s.nearVoxels = false;
+        s.shadowPages = 512;
+        s.shadowTexels = 3.0f;
         break;
     case GraphicsQuality::Medium:
         s = {q, 1, 0.75f, 1024, 0.75f, true, 128, false, 16, true, false, 8, 45.0f, 30.0f, true, false, 0.004f, 900.0f, true, 1.5f, true, 3.0f}; // upscaling TAA
@@ -89,6 +95,8 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s.voxelPixels = 1.5f;
         s.forestProxyPixels = 1.5f;
         s.nearVoxels = false;
+        s.shadowPages = 1024;
+        s.shadowTexels = 2.0f;
         break;
     case GraphicsQuality::High:
         s = {q, 1, 1.0f, 2048, 1.0f, true, 512, true, 32, true, true, 12, 70.0f, 45.0f, true, true, 0.0025f, 1500.0f, true, 1.0f, true, 2.0f};
@@ -96,6 +104,8 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s.farVoxels = true;
         s.voxelPixels = 1.0f;
         s.nearVoxels = true;
+        s.shadowPages = 1536;
+        s.shadowTexels = 1.5f;
         break;
     case GraphicsQuality::Epic:
         s = {q, 4, 1.0f, 4096, 1.5f, true, 1024, true, 48, true, true, 16, 110.0f, 70.0f, true, true, 0.0015f, 2500.0f, true, 1.0f, true, 1.5f};
@@ -103,6 +113,8 @@ inline GraphicsSettings graphicsPreset(GraphicsQuality q) {
         s.farVoxels = true;
         s.voxelPixels = 1.0f;
         s.nearVoxels = true;
+        s.shadowPages = 2048;
+        s.shadowTexels = 1.0f;
         break;
     default:
         break;
@@ -127,6 +139,8 @@ inline GraphicsSettings sanitized(GraphicsSettings s) {
     s.clusterShadowError = std::clamp(s.clusterShadowError, 0.25f, 16.0f);
     s.foliageShadowError = std::clamp(s.foliageShadowError, 1.0f, 16.0f);
     s.voxelPixels = std::clamp(s.voxelPixels, 0.25f, 8.0f);
+    s.shadowPages = std::clamp<std::uint32_t>(s.shadowPages, 256, 2048) / 64 * 64;
+    s.shadowTexels = std::clamp(s.shadowTexels, 0.5f, 8.0f);
     s.forestProxyPixels = std::clamp(s.forestProxyPixels, 0.25f, 8.0f);
     return s;
 }

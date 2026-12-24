@@ -53,6 +53,7 @@ struct ClusterAsset {
     uint levelCount;
     uint flags;  // 1 = odrzucanie stozkiem normalnych (siatki jednostronne), 2 = liscie (grubsze ciecie w cieniach)
     uint voxels; // 1.10: woksele zasobu - pierwszy poziom w puli | liczba poziomow << 24 (0 = brak)
+    vec4 extra;  // x = wysokosc drzewa dla wiatru (clusterWindBounds), 0 = bez danych wiatru
 };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterAssets { ClusterAsset assets[]; };
 
@@ -132,6 +133,11 @@ uint clusterHash(uint x) {
 // Wpis listy rysowania: x = instancja, y = klaster. Kolejki wezlow: bit kClusterNoView w x - instancja rysowana
 // wokselami (1.10), trojkaty tylko do cieni.
 const uint kClusterInstanceMask = 0x0FFFFFFFu, kClusterNoView = 0x10000000u;
+// 1.12: galaz hierarchii potrzebna tylko kadrowi (cieniom wystarcza grubsza) - razem z kClusterNoView kadr i cienie maja
+// osobne powody zejscia nizej.
+const uint kClusterNoShadow = 0x20000000u;
+// Wpis listy cieni ze stronami (cluster_page.vert): klaster (21 bitow) | strona puli << 21.
+const uint kClusterPageShift = 21u, kClusterPageClusterMask = 0x1FFFFFu;
 const uint kClusterListMain = 0u, kClusterListShadow = 1u, kClusterListSecond = 5u, kClusterListOccluded = 6u;
 const uint kClusterShadowBackCommand = 6u; // polecenie drugiej polowy listy kaskady k: 6 + k
 const uint kClusterSoftwareRow = 512u;     // grupy rastra programowego w wierszu dispatchu (limit 65535 na os)

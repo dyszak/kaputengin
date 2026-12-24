@@ -17,6 +17,8 @@
 #include "shaders/mesh.frag.h"
 #include "shaders/mesh.vert.h"
 #include "shaders/shadow_mesh.vert.h"
+#include "shaders/shadow_page_mesh.comp.h"
+#include "shaders/shadow_page_mesh.vert.h"
 #include "shaders/velocity.frag.h"
 #include "shaders/velocity_mesh.vert.h"
 
@@ -79,6 +81,38 @@ bool decompose(const glm::dmat4& world, ClusterInstance& out) {
     return true;
 }
 
+// Cienie w stronach (1.12): shadow_page_mesh.comp (Push, Caster), shadow_page_mesh.vert (Push).
+constexpr VkShaderStageFlags kPageStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+struct PageCasterGpu {
+    glm::vec4 sphere;
+    glm::uvec4 info;
+};
+struct PageCullPush {
+    std::uint32_t casters[2], draws[2], list[2];
+    std::uint32_t stride, pad;
+};
+struct PageDrawPush {
+    glm::mat4 model;
+    std::uint32_t list[2], pad[2];
+};
+static_assert(sizeof(PageCullPush) <= sizeof(PageDrawPush) && sizeof(PageDrawPush) == 80);
+
+void splitAddress(VkDeviceAddress a, std::uint32_t (&out)[2]) {
+    out[0] = static_cast<std::uint32_t>(a & 0xffffffffu);
+    out[1] = static_cast<std::uint32_t>(a >> 32);
+}
+
+void pageBarrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
+                 VkAccessFlags2 dstAccess) {
+    const VkMemoryBarrier2 b{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                             .srcStageMask = srcStage,
+                             .srcAccessMask = srcAccess,
+                             .dstStageMask = dstStage,
+                             .dstAccessMask = dstAccess};
+    const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &b};
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
 } // namespace
 
 MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs, TextureCache& textures)
@@ -129,6 +163,25 @@ MeshRenderer::MeshRenderer(Renderer& renderer, JobSystem& jobs, TextureCache& te
         .pPushConstantRanges = &pushRange,
     };
     KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &layoutInfo, nullptr, &m_layout));
+    const VkDescriptorSetLayout frameLayout = renderer.frameSetLayout();
+    const VkPushConstantRange pageRange{kPageStages, 0, sizeof(PageDrawPush)};
+    const VkPipelineLayoutCreateInfo pageLayoutInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                                    .setLayoutCount = 1,
+                                                    .pSetLayouts = &frameLayout,
+                                                    .pushConstantRangeCount = 1,
+                                                    .pPushConstantRanges = &pageRange};
+    KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &pageLayoutInfo, nullptr, &m_pageLayout));
+    const VkShaderModule pageModule = vk::createShaderModule(dev, kSpv_shadow_page_mesh_comp);
+    const VkComputePipelineCreateInfo pageInfo{
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                  .module = pageModule,
+                  .pName = "main"},
+        .layout = m_pageLayout,
+    };
+    KAPUT_VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pageInfo, nullptr, &m_pageCull));
+    vkDestroyShaderModule(dev, pageModule, nullptr);
     createPipelines();
 }
 
@@ -164,6 +217,11 @@ void MeshRenderer::createPipelines() {
     shadow.depthBiasSlope = -2.0f;
     shadow.depthClamp = m_renderer.context().depthClampSupported();
     m_shadowPipeline = vk::createGraphicsPipeline(dev, shadow);
+    if (m_renderer.context().clipDistance()) {
+        shadow.vertexSpirv = kSpv_shadow_page_mesh_vert;
+        shadow.layout = m_pageLayout;
+        m_pagePipeline = vk::createGraphicsPipeline(dev, shadow);
+    }
 
     vk::GraphicsPipelineDesc velocity;
     velocity.vertexSpirv = kSpv_velocity_mesh_vert;
@@ -183,7 +241,7 @@ void MeshRenderer::createPipelines() {
 
 void MeshRenderer::destroyPipelines() {
     VkDevice dev = m_renderer.device();
-    for (VkPipeline* p : {&m_pipeline, &m_outlinePipeline, &m_shadowPipeline, &m_velocityPipeline}) {
+    for (VkPipeline* p : {&m_pipeline, &m_outlinePipeline, &m_shadowPipeline, &m_pagePipeline, &m_velocityPipeline}) {
         if (!*p) continue;
         VkPipeline old = *p;
         m_renderer.deferDestroy([dev, old] { vkDestroyPipeline(dev, old, nullptr); });
@@ -209,6 +267,11 @@ MeshRenderer::~MeshRenderer() {
     destroyPipelines();
     VkDevice dev = m_renderer.device();
     vkDestroyPipelineLayout(dev, m_layout, nullptr);
+    vkDestroyPipeline(dev, m_pageCull, nullptr);
+    vkDestroyPipelineLayout(dev, m_pageLayout, nullptr);
+    for (GpuBuffer& b : m_pageCasterBuffer) m_renderer.destroyBuffer(b);
+    m_renderer.destroyBuffer(m_pageCommands);
+    m_renderer.destroyBuffer(m_pageList);
     vkDestroyDescriptorPool(dev, m_materialPool, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_materialSetLayout, nullptr);
 }
@@ -791,6 +854,9 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
 
     m_draws.clear();
     m_casters.clear();
+    m_pageDraws.clear();
+    m_transparentBounds.clear();
+    m_pageCamera = culling.camera;
     m_moving.clear();
     m_origin = floatingOrigin;
     ++m_stamp;
@@ -854,6 +920,10 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
             if (it != m_materials.end() && it->second.pipeline && it->second.sets[frameIndex])
                 material = &it->second;
         }
+        // Strony cieni zostaja na wiele klatek: rzucanie cienia nie zalezy od kamery (poza wlasnym zasiegiem Partu).
+        if (m_pagesEnabled && !(material && material->transparent) &&
+            (handle == selected || visibleAtDistance(ObjectCulling{.camera = culling.camera}, mn, mx, part.drawDistance)))
+            trackPageCaster(handle, mesh, c.world, mn, mx);
         // Za daleko albo za maly na ekranie: ani w kadrze, ani w cieniach (zaznaczony zawsze widoczny).
         if (handle != selected && !visibleAtDistance(culling, mn, mx, part.drawDistance)) {
             ++m_stats.distanceCulled;
@@ -867,11 +937,23 @@ void MeshRenderer::prepare(scene::Scene& scene, const Frustum& frustum, const wo
         const auto* overrides = material && !part.materialParams.empty() && material->info.uniformSize > 0
                                     ? &part.materialParams
                                     : nullptr;
+        if (material && material->transparent) {
+            m_transparentBounds.emplace_back(mn, 0.0f);
+            m_transparentBounds.emplace_back(mx, 0.0f);
+        }
         m_draws.push_back({&mesh, model, glm::vec4(part.color, 1.0f), material, overrides, distance});
         ++m_stats.drawnParts;
         // Ruch od poprzedniej klatki (poprzednie polozenie w biezacej przestrzeni renderowania).
         if (!(material && material->transparent) && c.movedStamp == m_stamp)
             m_moving.push_back({&mesh, model, glm::mat4(toRender * c.prevWorld)});
+    }
+    for (auto it = m_pageCasters.begin(); it != m_pageCasters.end();) { // znikly, schowane, przeszly do klastrow
+        if (it->second.stamp == m_stamp) {
+            ++it;
+            continue;
+        }
+        m_shadowDirty.add(it->second.min, it->second.max);
+        it = m_pageCasters.erase(it);
     }
     // Obrys zaznaczenia (klasycznie, takze dla Partow w klastrach).
     if (const PartCache* c = selected != entt::null ? cacheOf(selected) : nullptr) {
@@ -1016,6 +1098,93 @@ void MeshRenderer::renderShadow(VkCommandBuffer cmd, std::uint32_t cascade, cons
     const glm::vec4 cascadeIndex(static_cast<float>(cascade), 0.0f, 0.0f, 0.0f);
     for (const Caster& c : m_casters)
         if (casterFrustum.intersectsAabb(c.min, c.max)) draw(cmd, *c.mesh, c.model, cascadeIndex);
+}
+
+void MeshRenderer::trackPageCaster(entt::entity handle, const GpuMesh& mesh, const glm::dmat4& world, const glm::vec3& min,
+                                   const glm::vec3& max) {
+    PageCaster& c = m_pageCasters[handle];
+    if (c.stamp == 0 || c.mesh != &mesh || c.world != world) {
+        if (c.stamp != 0) m_shadowDirty.add(c.min, c.max);
+        c.world = world;
+        c.mesh = &mesh;
+        c.min = glm::dvec3(min) + m_origin;
+        c.max = glm::dvec3(max) + m_origin;
+        m_shadowDirty.add(c.min, c.max);
+    }
+    c.stamp = m_stamp;
+    const glm::vec3 d = (min + max) * 0.5f - m_pageCamera;
+    const float side = glm::length(d - m_pageSun * glm::dot(d, m_pageSun)) - 0.5f * glm::length(max - min);
+    if (side > m_pageReach) return;
+    if (m_pageDraws.size() >= 65535) {
+        if (!m_pageLimitLogged) log::warn("Cienie: ponad 65535 klasycznych Partow w zasiegu - reszta bez cienia");
+        m_pageLimitLogged = true;
+        return;
+    }
+    m_pageDraws.push_back({&mesh, glm::mat4(glm::translate(glm::dmat4(1.0), -m_origin) * world), min, max});
+}
+
+void MeshRenderer::prepareShadowPages(VkCommandBuffer cmd) {
+    const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(m_pageDraws.size(), 65535));
+    if (count == 0 || !m_pagePipeline) return;
+    constexpr std::uint32_t stride = VirtualShadowMap::kPageBudget;
+    const std::uint32_t fi = m_renderer.frameIndex();
+    constexpr VkBufferUsageFlags kAddressed = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    if (m_pageCasterCapacity[fi] < count) {
+        m_renderer.destroyBuffer(m_pageCasterBuffer[fi]);
+        m_pageCasterCapacity[fi] = std::max(count + count / 2, 256u);
+        m_pageCasterBuffer[fi] = m_renderer.createMappedBuffer(sizeof(PageCasterGpu) * m_pageCasterCapacity[fi], kAddressed,
+                                                               &m_pageCasterMapped[fi]);
+    }
+    if (m_pageCapacity < count) {
+        m_renderer.destroyBuffer(m_pageCommands);
+        m_renderer.destroyBuffer(m_pageList);
+        m_pageCapacity = std::max(count + count / 2, 256u);
+        m_pageCommands = m_renderer.createDeviceBuffer(sizeof(VkDrawIndexedIndirectCommand) * m_pageCapacity,
+                                                       kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                                           VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        m_pageList = m_renderer.createDeviceBuffer(sizeof(std::uint32_t) * VkDeviceSize(stride) * m_pageCapacity, kAddressed);
+    }
+    auto* out = static_cast<PageCasterGpu*>(m_pageCasterMapped[fi]);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const Caster& c = m_pageDraws[i];
+        out[i] = {glm::vec4((c.min + c.max) * 0.5f, glm::length(c.max - c.min) * 0.5f), glm::uvec4(c.mesh->indexCount, 0u, 0u, 0u)};
+    }
+    m_renderer.flushMappedBuffer(m_pageCasterBuffer[fi]);
+    pageBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, 0,
+                VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);
+    vkCmdFillBuffer(cmd, m_pageCommands.buffer, 0, sizeof(VkDrawIndexedIndirectCommand) * count, 0);
+    pageBarrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    PageCullPush push{};
+    splitAddress(m_renderer.bufferAddress(m_pageCasterBuffer[fi]), push.casters);
+    splitAddress(m_renderer.bufferAddress(m_pageCommands), push.draws);
+    splitAddress(m_renderer.bufferAddress(m_pageList), push.list);
+    push.stride = stride;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pageCull);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pageLayout, 0, 1, &frameSet, 0, nullptr);
+    vkCmdPushConstants(cmd, m_pageLayout, kPageStages, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, (stride + 63) / 64, count, 1);
+}
+
+void MeshRenderer::renderShadowPages(VkCommandBuffer cmd) {
+    const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(m_pageDraws.size(), 65535));
+    if (count == 0 || !m_pagePipeline) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pagePipeline);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pageLayout, 0, 1, &frameSet, 0, nullptr);
+    const VkDeviceAddress list = m_renderer.bufferAddress(m_pageList);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const Caster& c = m_pageDraws[i];
+        PageDrawPush push{c.model, {}, {}};
+        splitAddress(list + sizeof(std::uint32_t) * VkDeviceSize(VirtualShadowMap::kPageBudget) * i, push.list);
+        vkCmdPushConstants(cmd, m_pageLayout, kPageStages, 0, sizeof(push), &push);
+        const VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &c.mesh->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, c.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirect(cmd, m_pageCommands.buffer, sizeof(VkDrawIndexedIndirectCommand) * i, 1,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+    }
 }
 
 } // namespace kaput

@@ -41,11 +41,11 @@ Renderer::endFrame                    submit + present
   (`GLM_FORCE_DEPTH_ZERO_TO_ONE`).
 - **Uniformy klatki** (`FrameUniforms`, set 0 / binding 0): `viewProj`, pozycja kamery, kierunek słońca + ambient,
   kolor nieba + gęstość mgły, czas, floating origin, macierze i granice kaskad cieni, rozmiar obrazu sceny, siatka
-  klastrów świateł. Set 0 / binding 1: mapa cieni (`sampler2DArrayShadow`), binding 2–4: światła (zob. niżej). Wspólny kod (oświetlenie PBR `shade`, cienie `shadowFactor`, niebo `skyColor`, mgła):
+  klastrów świateł. Set 0 / binding 1: mapa cieni (`sampler2DArrayShadow`: pula stron albo kaskady), binding 10: tablica stron cieni, binding 2–4: światła (zob. niżej). Wspólny kod (oświetlenie PBR `shade`, cienie `shadowFactor`, niebo `skyColor`, mgła):
   `engine/shaders/common/frame.glsl`.
 - **Push constants** dla danych per obiekt: chunk terenu (48 B: offset, współrzędne tekstur, warstwy),
   macierz modelu + kolor Partu (80 B; w przebiegu cieni `color.x` = kaskada).
-- **Przebiegi klatki**: `beginFrame` → [`beginShadowPass(k)` … `endShadowPass` dla 4 kaskad] → `beginMainPass`
+- **Przebiegi klatki**: `beginFrame` → [`beginShadowPages` – strony wirtualnej mapy cieni, albo `beginShadowPass(k)` … `endShadowPass` dla 4 kaskad] → `beginMainPass`
   (scena do obrazu **HDR** `kSceneColorFormat` = RGBA16F w rozdzielczości `sceneExtent` = okno × `renderScale`;
   przy MSAA obraz wielopróbkowy rozwiązywany do HDR; w środku `beginTransparentPass`: kopia sceny, piramida Hi-Z
   i drugi przebieg odrzucania zasłoniętych, SSAO) →
@@ -430,7 +430,36 @@ granice), tekstury bez widocznego powtarzania (dwie próbki obrócone, mieszane 
 relief z jasności tekstur (bump mapping z pochodnych ekranowych), mokry piasek przy wodzie i kaustyki na dnie.
 Wszystkie skale tekstur i szumu dzielą okres `kTilePeriod` (2952 m), żeby nie było szwów.
 
-## Cienie (CSM)
+## Cienie: wirtualna mapa cieni (VSM)
+
+Domyślna technika cieni słońca (`GraphicsSettings::virtualShadows`, `render/VirtualShadowMap`, `math/ShadowClipmap`).
+Zamiast kilku map na sztywno – **clipmapa 10 poziomów** o tekselu 2^k/128 m, podzielona na **strony 128 px** (120 px treści
++ 4 px obwódki na filtr). Każdy poziom ma okno 64×64 stron wokół kamery (adresowanie toroidalne: ruch kamery nie przesuwa
+stron, tylko odsłania nowe). Pamięć mają tylko strony potrzebne pikselom: wspólna **pula** D32 (`shadowPages`: 512–2048 stron,
+Epicka 128 MB zamiast 256 MB kaskad 4096²).
+
+- **Dane** (set 0 / binding 10, `KaputShadowPages` w `common/frame.glsl`, bufor w `Renderer`): tablica stron (miejsce →
+  strona puli + flagi), właściciele stron, żądania (bit na miejsce), liczniki, lista rysowanych. Reguła poziomu i miejsca:
+  `math/ShadowClipmap` = `kaputShadowLevel`/`kaputShadowSlot` + `common/shadow_pages.glsl` (zmieniaj oba, test `shadowClipmap`).
+- **Klatka**: `shadow_pages.comp` (etapy: zmiany z CPU → żądania i stan miejsc → klasy pracy → przydział stron i budżet → maski
+  i polecenia) → wybór rzucających cień (compute) → jeden przebieg głębi do puli (`beginShadowPages`: czyszczenie samych
+  rysowanych stron `shadow_clear.vert`, klastry, teren, Party klasyczne, trawa; obcięcie do strony `gl_ClipDistance`) → scena
+  czyta strony (`kaputPagedShadow`) → po kopii głębi `shadow_mark.comp` zapisuje, których stron potrzebują piksele (także pod
+  wodą; przezroczyste obiekty zgłaszają swoje pudełka: `setReceivers`). **Żądania działają od następnej klatki.**
+- **Cache**: strona zostaje, dopóki nic się pod nią nie zmieni. Unieważniają ją: pudełka zmian (`ShadowDirtyBoxes`: ruch
+  i edycja Partów, wczytanie i zmiana chunków), komórki lasu wchodzące w zasięg drzew, zmiana słońca (wszystko od nowa).
+  Strony z wiatrem i trawą są **animowane**: odświeżane co 2, 4, 8… 32 klatki wg poziomu; pozostałe najrzadziej co 256.
+- **Budżet 192 stron na klatkę** (384 po zmianie słońca lub ustawień, gdy nie ma starych stron), kolejność: brakujące (od najgrubszych), nieaktualne, animowane; początek listy zmienia się co
+  klatkę, więc przy przeciążeniu nic nie zostaje zamrożone. Przepełnienie list klastrów: budżet o połowę i strony od nowa.
+- **Brak strony**: piksel czyta poziom drobniejszy, potem coraz grubsze; najgrubszy używany jest zawsze gotowy wokół kamery.
+- **Ruch słońca** unieważnia wszystko przy każdej zmianie kierunku. Wtedy: bez stron zapasowych (piksele przy brzegu kadru
+  proszą też o strony tuż za nim), a przy szybkim ruchu lub zbyt wielu stronach teksele dwa razy grubsze.
+- **Rzucający cień nie mogą zależeć od kamery** (strona żyje wiele klatek): bez testu kadru, Hi-Z i wielkości na ekranie.
+  Szczegółowość geometrii wynika z teksela strony. Nowy rodzaj obiektów w cieniach = własny wybór stron
+  (`shadowPageRect` + `shadowPageDrawn` w `common/shadow_pages.glsl`, `shadowPageFlag(…, kShadowPageDynamic)` dla ruchomych) + zgłaszanie zmian do `ShadowDirtyBoxes`.
+- GPU bez `shaderClipDistance` albo wyłączony przełącznik: kaskady (niżej). `frame.shadowParams.x`: 0 brak, 1 kaskady, 2 strony.
+
+## Cienie: kaskady (CSM, zapasowe)
 
 Słońce ma 4 kaskady w jednej tablicy głębi (`RendererDesc::shadowMapSize`, domyślnie 2048²). `math/ShadowCascades`
 (w `kaput_core`, testowane) dzieli zasięg cieni (`Lighting.shadowDistance`) na kaskady (podział mieszany
