@@ -17,8 +17,11 @@ inline constexpr std::uint32_t kPageBorder = 4;  // obwodka z kazdej strony (PCF
 inline constexpr std::uint32_t kPageContent = kPageSize - 2 * kPageBorder;
 inline constexpr std::uint32_t kSlots = kLevels * kWindow * kWindow;
 inline constexpr double kFinestTexel = 1.0 / 128.0; // m; poziom k: kFinestTexel * 2^k
-inline constexpr double kDepthRange = 16384.0;      // m wzdluz promienia slonca (wspolny zakres glebi)
+inline constexpr double kDepthRange = 32768.0;      // m wzdluz promienia slonca (wspolny zakres glebi)
 inline constexpr double kDepthSnap = 2048.0;
+inline constexpr std::uint32_t kForestLevel = 7;     // od tego poziomu (teksel 1 m) cien lasu rzucaja kolumny koron (1.12b)
+                                                     // (drobniejszego, gdy ten zaczyna sie dopiero za zasiegiem drzew)
+inline constexpr double kMaxDistance = 8000.0;       // m, najdalszy zasieg cieni (zakres glebi i okna poziomow)
 } // namespace vsm
 
 [[nodiscard]] inline double shadowClipTexel(std::uint32_t level) { return vsm::kFinestTexel * static_cast<double>(1u << level); }

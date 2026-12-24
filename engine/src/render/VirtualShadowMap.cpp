@@ -3,6 +3,7 @@
 #include "kaput/render/vk/Pipeline.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <unordered_map>
@@ -149,38 +150,63 @@ void VirtualShadowMap::prepare(VkCommandBuffer cmd, const VirtualShadowParams& p
     readStats();
     m_stats.active = true;
     const std::uint32_t fi = m_renderer.frameIndex();
-    bool reset = m_map.update(params.sun, params.camera, params.floatingOrigin);
+    const bool moved = m_map.update(params.sun, params.camera, params.floatingOrigin);
+    bool reset = moved;
     if (m_key != params.casterKey || m_generation != m_renderer.shadowGeneration()) reset = true;
     m_key = params.casterKey;
     m_generation = m_renderer.shadowGeneration();
     if (reset) m_prevCamera = params.camera;
     // Ruch slonca uniewaznia wszystkie strony (co klatke albo, gdy wolny, co kilkanascie - tolerancja w ShadowClipmap):
-    // bez stron zapasowych (ogromne, pelne drzew; zamiast nich piksele przy brzegu kadru zadaja stron tuz poza nim,
+    // bez stron zapasowych, jesli sa pelne drzew (las bez kolumn koron; zamiast nich piksele przy brzegu kadru zadaja stron tuz poza nim,
     // shadow_mark.comp), a przy szybkim ruchu (albo zbyt wielu stronach) takze poziomy 2x grubsze (4x mniej stron).
-    if (reset && m_everReset) {
+    // Tylko slonce - zmiany ustawien i wczytywanie (casterKey) to nie ruch.
+    if (moved && m_everReset) {
         const std::uint32_t since = m_frame - m_lastReset;
         if (since <= kSunSlowFrames) m_sunSlowUntil = m_frame + kSunSlowFrames;
         if (since <= kSunFastFrames) m_sunFastUntil = m_frame + kSunFastFrames;
     }
-    if (reset) {
+    if (moved) {
         m_everReset = true;
         m_lastReset = m_frame;
     }
     const bool sunSlow = m_frame < m_sunSlowUntil, sunFast = m_frame < m_sunFastUntil;
     // Wolny ruch: grubiej tylko, gdy komplet stron nie miesci sie w budzecie jednej klatki (inaczej bliskie gasna po zmianie).
-    m_sunCoarse = sunSlow && (m_sunCoarse || sunFast || m_stats.requestedPages * 10 > kPageBudget * 9);
-    const float texels = params.texels * (m_sunCoarse ? 2.0f : 1.0f);
+    const bool coarse = sunSlow && (m_sunCoarse || sunFast || m_stats.requestedPages * 10 > kPageBudget * 9);
+    if (coarse != m_sunCoarse) m_biasFrame = m_frame + 16; // odczyt liczby stron jest jeszcze sprzed zmiany
+    m_sunCoarse = coarse;
+    // Pula za mala na zadane strony (4K, daleki zasieg): wszystkie poziomy grubsze po trochu (krok = ok. 2x mniej stron) -
+    // inaczej miejsca zabrakloby zawsze najdrobniejszym, czyli najblizszym cieniom.
+    if (m_frame >= m_biasFrame) {
+        // W ruchu slonca komplet stron musi sie zmiescic w budzecie jednej klatki, a mniej zadan nie znaczy, ze pula wystarczy
+        // po jego zatrzymaniu.
+        const std::uint32_t room = m_sunCoarse ? std::min(kPageBudget, m_renderer.shadowPoolPages()) : m_renderer.shadowPoolPages();
+        const float used = static_cast<float>(m_stats.requestedPages) / static_cast<float>(room);
+        const std::uint32_t bias = used > 0.9f                                     ? std::min(m_poolBias + 1, 6u)
+                                   : used < 0.35f && !sunSlow && m_poolBias > 0 ? m_poolBias - 1
+                                                                                : m_poolBias;
+        if (bias != m_poolBias) m_biasFrame = m_frame + 16; // zadania i odczyt spozniaja sie o kilka klatek
+        m_poolBias = bias;
+    }
+    const float texels = params.texels * (m_sunCoarse ? 2.0f : 1.0f) * std::exp2(0.5f * static_cast<float>(m_poolBias));
     ++m_frame;
 
-    // Poziomy: do zasiegu cieni i jeden grubszy - jego strony wokol kamery sa zawsze (gdy drobniejszej jeszcze nie ma).
+    // Poziomy: do zasiegu cieni. Zapas: strony o poziom grubsze niz na koncu bliskiego zasiegu (kSpareDistance), wokol
+    // kamery zawsze (gdy drobniejszej jeszcze nie ma); dalej piksele przy brzegu kadru zadaja stron tuz poza nim, a najgrubszy
+    // poziom trzyma strony do kSpareFarDistance (poza ruchem slonca). Okno najgrubszego poziomu musi objac caly zasieg.
     const float pixelAngle = 2.0f / std::max(params.projScale * params.sceneHeight, 1.0f);
-    const std::uint32_t last = std::min(shadowClipLevel(params.distance, pixelAngle, 1.0f / texels) + 1, vsm::kLevels - 1);
+    const float spareDistance = std::min(params.distance, kSpareDistance);
+    const std::uint32_t spareLevel = std::min(shadowClipLevel(spareDistance, pixelAngle, 1.0f / texels) + 1, vsm::kLevels - 1);
+    std::uint32_t last = std::max(shadowClipLevel(params.distance, pixelAngle, 1.0f / texels), spareLevel);
+    while (last + 1 < vsm::kLevels && (vsm::kWindow / 2 - 1) * shadowClipPage(last) < static_cast<double>(params.distance)) ++last;
+    const float spareFar = sunSlow || last == spareLevel ? 0.0f : std::min(params.distance, kSpareFarDistance);
+    const bool spare = !sunSlow || spareLevel >= params.forestLevel;
     GpuHeader header{};
     header.depthRow = m_map.depthRow();
     header.params = glm::vec4(pixelAngle * texels / static_cast<float>(vsm::kFinestTexel),
                               static_cast<float>(vsm::kFinestTexel), params.distance,
                               params.water ? static_cast<float>(*params.water - params.floatingOrigin.y) : -1e9f);
-    header.prevCamera = glm::vec4(glm::vec3(m_prevCamera - params.floatingOrigin), 0.0f);
+    header.prevCamera = glm::vec4(glm::vec3(m_prevCamera - params.floatingOrigin),
+                                  static_cast<float>(params.forestLevel));
     m_prevCamera = params.camera;
     const VkExtent2D pool = m_renderer.shadowPoolExtent();
     header.pool = glm::uvec4(m_renderer.shadowPoolPages(), Renderer::kShadowPoolRow, pool.width, pool.height);
@@ -190,8 +216,9 @@ void VirtualShadowMap::prepare(VkCommandBuffer cmd, const VirtualShadowParams& p
                                 std::min(reset || sunSlow ? kPageBudget : kPageBudget / 2, m_renderer.shadowPoolPages()));
     for (std::uint32_t k = 0; k < vsm::kLevels; ++k) {
         const ShadowClipLevel& l = m_map.levels()[k];
-        const auto spare = k == last && !sunSlow ? static_cast<std::int32_t>(params.distance / static_cast<float>(shadowClipTexel(k))) : 0;
-        header.levels[k] = {l.x, l.y, glm::ivec4(l.origin, spare, 0)};
+        const float metres = spare && k == spareLevel ? spareDistance : k == last ? spareFar : 0.0f;
+        const auto radius = static_cast<std::int32_t>(metres / static_cast<float>(shadowClipTexel(k)));
+        header.levels[k] = {l.x, l.y, glm::ivec4(l.origin, radius, spare ? static_cast<std::int32_t>(spareDistance) : 0)};
     }
 
     m_dirty.compact();
@@ -199,8 +226,8 @@ void VirtualShadowMap::prepare(VkCommandBuffer cmd, const VirtualShadowParams& p
     if (!reset && !m_dirty.all()) {
         auto* out = static_cast<GpuBox*>(m_boxesMapped[fi]);
         for (const ShadowDirtyBoxes::Box& b : m_dirty.boxes())
-            out[boxes++] = {glm::vec4(glm::vec3((b.min + b.max) * 0.5 - params.floatingOrigin), 0.0f),
-                            glm::vec4(glm::vec3((b.max - b.min) * 0.5) + 0.01f, 0.0f)};
+            out[boxes++] = {glm::vec4(glm::vec3((b.min + b.max) * 0.5 - params.floatingOrigin), static_cast<float>(b.minLevel)),
+                            glm::vec4(glm::vec3((b.max - b.min) * 0.5) + 0.01f, static_cast<float>(b.maxLevel))};
         if (boxes > 0) m_renderer.flushMappedBuffer(m_boxes[fi]);
     }
     m_stats.boxes = boxes;
@@ -287,10 +314,16 @@ void VirtualShadowMap::setReceivers(std::span<const glm::vec4> bounds, const glm
     m_renderer.flushMappedBuffer(m_boxes[fi]);
 }
 
+float VirtualShadowMap::farDistance(float sceneDistance, float terrainDistance, float fogDensity) {
+    // applyFog: exp(-(d * gestosc)^2) = 1/32.
+    const float fog = fogDensity > 1e-6f ? std::sqrt(std::log(32.0f)) / fogDensity : 1e9f;
+    return std::max(sceneDistance, std::min({terrainDistance, fog, static_cast<float>(vsm::kMaxDistance)}));
+}
+
 float VirtualShadowMap::casterReach(float distance, float projScale, float sceneHeight, float texels) {
-    // Najgrubszy uzywany poziom (takze przy 2x grubszych w ruchu slonca): strona wystaje poza zasieg o swoja przekatna.
+    // Najgrubszy uzywany poziom (takze przy grubszych w ruchu slonca i pelnej puli): strona wystaje poza zasieg o przekatna.
     const float pixelAngle = 2.0f / std::max(projScale * sceneHeight, 1.0f);
-    const std::uint32_t last = std::min(shadowClipLevel(distance, pixelAngle, 0.5f / texels) + 1, vsm::kLevels - 1);
+    const std::uint32_t last = std::min(shadowClipLevel(distance, pixelAngle, 0.0625f / texels) + 1, vsm::kLevels - 1);
     return distance + 1.5f * static_cast<float>(shadowClipPage(last));
 }
 
@@ -308,6 +341,8 @@ void ShadowDirtyBoxes::compact() {
                 Box& m = merged[it->second];
                 m.min = glm::min(m.min, b.min);
                 m.max = glm::max(m.max, b.max);
+                m.minLevel = std::min(m.minLevel, b.minLevel);
+                m.maxLevel = std::max(m.maxLevel, b.maxLevel);
             }
         }
         m_boxes = std::move(merged);

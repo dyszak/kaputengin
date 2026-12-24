@@ -253,8 +253,8 @@ float shadowPageThreshold(uint k, bool foliage) {
     return shadowPageTexel(k) * uintBitsToFloat(pc.caps.w) * (foliage ? pc.raster.w : 1.0);
 }
 // Czy galaz o bledzie error (m swiata) jest jeszcze potrzebna stronom: najdrobniejsza dotknieta strona chce mniejszego.
-bool shadowPagesNeed(vec3 c, float r, float error, bool foliage) {
-    uint levels = shadowPageLevels(c, r);
+bool shadowPagesNeed(ClusterInstance inst, vec3 c, float r, float error, bool foliage) {
+    uint levels = shadowPageLevels(c, r, shadowTreeLevels(clusterFineShadow(inst)));
     return levels != 0u && error > shadowPageThreshold(uint(findLSB(levels)), foliage);
 }
 
@@ -272,7 +272,7 @@ void pagedInstance(uint i, ClusterInstance inst, ClusterAsset asset, vec3 c, flo
         if (now != before) shadowPagesInvalidate(c, r);
         shadow = now;
     }
-    uint levels = shadow ? shadowPageLevels(c, r) : 0u;
+    uint levels = shadow ? shadowPageLevels(c, r, shadowTreeLevels(clusterFineShadow(inst))) : 0u;
     if (!inView && levels == 0u) return;
     atomicAdd(ClusterState(pc.state).counters2.x, 1u);
     if (inView && emitVoxels(i, inst, asset, c, r)) inView = false;
@@ -344,7 +344,7 @@ void emitShadowPages(uint instIndex, ClusterInstance inst, ClusterAsset asset, u
     bool animated = clusterWindInstance(inst) && frame.windParams.x > 0.0;
     uint halfCap = pc.caps.y * 2u, base = itemBase(kClusterListShadow), back = kClusterShadowBackCommand;
     bool counted = false;
-    for (uint left = kaputPages.counters.w; left != 0u; left &= left - 1u) {
+    for (uint left = kaputPages.counters.w & shadowTreeLevels(clusterFineShadow(inst)); left != 0u; left &= left - 1u) {
         uint k = uint(findLSB(left));
         float threshold = shadowPageThreshold(k, foliage);
         if (cl.refined >= 0 && cl.lodError * scale > threshold) continue; // za gruby na tym poziomie
@@ -453,7 +453,7 @@ void nodes() {
     uint head = item.x;
     if (paged) { // kadr i cienie osobno: powod, ktory tu sie konczy, nie wraca nizej (bledy i sfery maleja)
         noView = noView || cameraDone || !sphereInFrustum(c, r);
-        noShadow = noShadow || !shadowPagesNeed(c, r, node.error * inst.posScale.w, (asset.flags & 2u) != 0u);
+        noShadow = noShadow || !shadowPagesNeed(inst, c, r, node.error * inst.posScale.w, (asset.flags & 2u) != 0u);
         if (noView && noShadow) return;
         head = instIndex | (noView ? kClusterNoView : 0u) | (noShadow ? kClusterNoShadow : 0u);
     } else if ((noView || !sphereInFrustum(c, r)) && cascadeMask(c, r, (asset.flags & 2u) != 0u) == 0u) {

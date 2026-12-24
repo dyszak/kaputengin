@@ -147,6 +147,8 @@ kaput_compile_shaders(kaput
     shaders/shadow_clear.vert
     shaders/shadow_page_terrain.comp
     shaders/shadow_page_terrain.vert
+    shaders/shadow_page_forest.vert
+    shaders/shadow_page_forest.frag
     shaders/shadow_page_mesh.comp
     shaders/shadow_page_mesh.vert
     shaders/cluster_page.vert

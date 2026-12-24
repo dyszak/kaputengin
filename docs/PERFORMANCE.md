@@ -520,7 +520,8 @@ Gęstość 2 przy zasięgu 32 chunków (8 km), gęstość 1 przy 12 chunkach (3 
 ## 1.12a – wirtualna mapa cieni (strony z cache)
 
 Epicka, 1600×900, RTX 4060, bez VSync, gęstość 2, 32 chunki, wiatr 0,4; 3–5 s pomiaru. „Cienie” = etapy „Cienie” + „Cienie - strony”
-(ms), kaskady (`--vsm 0`) → wirtualna mapa (`--vsm 1`).
+(ms), kaskady (`--vsm 0`) → wirtualna mapa (`--vsm 1`). **Część wyników jest zaniżona** (korony, skraj, las z bliska, lot, Wysoka):
+zob. sprostowanie w 1.12b – w stanie ustalonym korony ok. 1,4 ms, skraj ok. 1,9 ms, nadal taniej niż kaskady (2,48 i 2,44 ms).
 
 | Ujęcie | Cienie | GPU razem | Klatki > 16,7 ms |
 |---|---|---|---|
@@ -554,3 +555,38 @@ Epicka, 1600×900, RTX 4060, bez VSync, gęstość 2, 32 chunki, wiatr 0,4; 3–
 - **20 000 ruchomych Partów** (z bliska, zasięg domyślny): 1,88 → 2,11 ms, wszystkie strony nieaktualne co klatkę.
 - Mierzone tylko na RTX 4060 i 1600×900. Limit 192 stron doszedł po serii pomiarów; powtórzone po nim: skraj, las z bliska, lot
   (średnia i procent) i szybkie słońce nad lasem.
+
+## 1.12b – cień po horyzont (daleki las z kolumn koron)
+
+Warunki jak w 1.12a: Epicka, 1600×900, RTX 4060, gęstość 2, 32 chunki, 2–5 s pomiaru. „Cienie” = „Cienie” + „Cienie - strony” (ms).
+
+**Sprostowanie do 1.12a**: wczytywanie świata było brane za ruch słońca, więc przez pierwsze ok. 1000 klatek cienie miały 2×
+grubsze teksele. Część wyników w tabeli 1.12a (korony, las z bliska, lot, Wysoka na skraju) zmierzono w tym stanie. Ta sama
+wersja mierzona 24 s: korony **1.39** zamiast 0.46, skraj **1.92** zamiast 0.92 (średnia razem z grubszym początkiem).
+Błąd jest poprawiony.
+
+| Ujęcie | Cienie 1.12a | Cienie 1.12b | GPU razem 1.12b |
+|---|---|---|---|
+| nad lasem | 0.32 | 0.38 | 9.97 |
+| las z bliska | 0.47¹ | 0.38 | 8.63 |
+| z góry | 0.13 | 0.11 | 8.63 |
+| horyzont | 0.10 | 0.10 | 9.86 |
+| skraj | 1.92² | 1.96 | 11.8 |
+| korony | 1.39² | 1.52 | 15.56 |
+| lot nad lasem → korony, 40 m/s (średnia z 2) | 0.86¹ | 1.19 | 14.60 (1.12a: 14.14) |
+| nad lasem, słońce 0,3°/s | 0.40 | **0.24** | 9.99 |
+| korony, słońce 0,3°/s | 1.04 | **0.77** | 14.51 |
+| nad lasem, słońce 5°/s | 2.5–3.9 | **1.20** | 10.92 |
+| korony, słońce 5°/s | 6.27 | **4.73** | 18.49 |
+
+¹ co najmniej częściowo z grubszymi tekselami. ² pomiar 24 s.
+
+- **Cienie na całym terenie prawie za darmo**: horyzont z `--far-shadows 1` / `0`: cała klatka 9,86 / 9,66 ms, stron w użyciu
+  450 / 77. Niska i Średnia: różnica w granicach błędu (1,47 / 1,50 i 2,74 / 2,66 ms), dlatego włączone we wszystkich presetach.
+- **Ruch słońca**: grube strony nie rysują już drzew. Zostają bliskie strony (poziomy do 6): w koronach przy 5°/s nadal drożej niż
+  kaskady (2,47 ms). Kolumny już od poziomu 5 dałyby 3,1 ms, ale byłyby widoczne jako klocki od ok. 160 m.
+- **Niskie słońce to słaby punkt** (korony, `--sun-height 8`): pas pod każdą stroną jest 7× dłuższy. Bez ruchu 4,7 ms (kaskady
+  5,9 ms), przy 5°/s 23,0 ms. Rzadsze odświeżanie wiatru nie pomogło. Wejście do 1.12c. 1.12a nie była tak mierzona.
+- **Pula**: `--scale 2` (jak 4K) na horyzoncie: 1190 z 2048 stron, 0,44 ms; przy puli 512 stron teksele same grubieją do 350 stron.
+- **Miganie** (skraj, słońce 0,3°/s, 8 klatek, zmiany kierunku jasności): 1.12a 584 tys., 1.12b 583 tys.
+- Mierzone tylko na RTX 4060. Prawdziwe 4K, ekran o innych proporcjach i mały kąt widzenia (zoom) sprawdzone tylko w kodzie.

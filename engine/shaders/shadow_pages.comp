@@ -21,8 +21,8 @@
 layout(local_size_x = 64) in;
 
 struct Box {
-    vec4 center; // przestrzen renderowania
-    vec4 extent; // polowa rozmiaru
+    vec4 center; // przestrzen renderowania; w: najdrobniejszy poziom, ktorego dotyczy zmiana
+    vec4 extent; // polowa rozmiaru; w: najgrubszy
 };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Boxes { Box boxes[]; };
 
@@ -94,6 +94,7 @@ void invalidate() {
     uint k = gl_LocalInvocationIndex;
     if (k >= kaputPages.control.z) return;
     Box box = Boxes(pc.boxes).boxes[gl_WorkGroupID.x];
+    if (float(k) < box.center.w || float(k) > box.extent.w) return;
     KaputShadowLevel l = kaputPages.levels[k];
     vec2 t = shadowPagePoint(k, box.center.xyz);
     vec2 h = vec2(dot(abs(l.x.xyz), box.extent.xyz), dot(abs(l.y.xyz), box.extent.xyz)) + float(kShadowPageBorder);

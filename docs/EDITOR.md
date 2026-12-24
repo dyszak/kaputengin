@@ -135,7 +135,8 @@ Szybki test z linii poleceń: `kaputstudio.exe --script Obrot` otwiera zakładk�
   (najdalszy las bez pojedynczych drzew: korony jako kolumny 2–8 m do końca terenu, także poza zasięgiem drzew) i **Próg
   lasu po horyzont** (0,5–4 px: większy = kolumny zamiast drzew bliżej), **Wirtualna mapa cieni** (ostre cienie słońca
   liczone tylko tam, gdzie je widać, i pamiętane między klatkami; wyłączona = cztery kaskady, wtedy działa **Mapa cieni
-  (kaskady)**) i **Ostrość cieni** (0,5–3 px: mniejsza = ostrzej i drożej) (wtedy jakość = Własna). Zmiana od razu; to
+  (kaskady)**), **Cienie do końca terenu** (z wirtualną mapą cieni: słońce rzuca cień także daleko poza zasięgiem cieni
+  sceny; daleki las z kolumn koron) i **Ostrość cieni** (0,5–3 px: mniejsza = ostrzej i drożej) (wtedy jakość = Własna). Zmiana od razu; to
   ustawienia komputera, nie sceny. W statystykach widoku: liczba świateł, Partów odrzuconych z odległości, drzew
   w zasięgu i drzew odrzuconych jako zasłonięte oraz czas GPU klatki z podziałem na etapy (cienie, teren, trawa,
   drzewa, niebo, TAA…; `docs/PERFORMANCE.md`).

@@ -331,6 +331,7 @@ void drawMenuBar(EditorContext& ctx, PanelVisibility& panels) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Ostre cienie słońca tylko tam, gdzie je widać: mapa podzielona na strony, które zostają\n"
                                   "w pamięci, dopóki nic się pod nimi nie zmieni. Wyłączone = cztery kaskady.");
+            ImGui::MenuItem("Cienie do końca terenu", nullptr, &custom.farShadows, custom.virtualShadows);
             if (ImGui::BeginMenu("Ostrość cieni", custom.virtualShadows)) {
                 const std::pair<float, const char*> levels[] = {
                     {0.5f, "0,5 px (najostrzej)"}, {1.0f, "1 px"}, {1.5f, "1,5 px"}, {2.0f, "2 px"}, {3.0f, "3 px (najszybciej)"}};

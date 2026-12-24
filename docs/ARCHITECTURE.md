@@ -443,7 +443,7 @@ Epicka 128 MB zamiast 256 MB kaskad 4096²).
   `math/ShadowClipmap` = `kaputShadowLevel`/`kaputShadowSlot` + `common/shadow_pages.glsl` (zmieniaj oba, test `shadowClipmap`).
 - **Klatka**: `shadow_pages.comp` (etapy: zmiany z CPU → żądania i stan miejsc → klasy pracy → przydział stron i budżet → maski
   i polecenia) → wybór rzucających cień (compute) → jeden przebieg głębi do puli (`beginShadowPages`: czyszczenie samych
-  rysowanych stron `shadow_clear.vert`, klastry, teren, Party klasyczne, trawa; obcięcie do strony `gl_ClipDistance`) → scena
+  rysowanych stron `shadow_clear.vert`, klastry, teren, Party klasyczne, trawa, daleki las z kolumn; obcięcie do strony `gl_ClipDistance`) → scena
   czyta strony (`kaputPagedShadow`) → po kopii głębi `shadow_mark.comp` zapisuje, których stron potrzebują piksele (także pod
   wodą; przezroczyste obiekty zgłaszają swoje pudełka: `setReceivers`). **Żądania działają od następnej klatki.**
 - **Cache**: strona zostaje, dopóki nic się pod nią nie zmieni. Unieważniają ją: pudełka zmian (`ShadowDirtyBoxes`: ruch
@@ -452,8 +452,20 @@ Epicka 128 MB zamiast 256 MB kaskad 4096²).
 - **Budżet 192 stron na klatkę** (384 po zmianie słońca lub ustawień, gdy nie ma starych stron), kolejność: brakujące (od najgrubszych), nieaktualne, animowane; początek listy zmienia się co
   klatkę, więc przy przeciążeniu nic nie zostaje zamrożone. Przepełnienie list klastrów: budżet o połowę i strony od nowa.
 - **Brak strony**: piksel czyta poziom drobniejszy, potem coraz grubsze; najgrubszy używany jest zawsze gotowy wokół kamery.
-- **Ruch słońca** unieważnia wszystko przy każdej zmianie kierunku. Wtedy: bez stron zapasowych (piksele przy brzegu kadru
-  proszą też o strony tuż za nim), a przy szybkim ruchu lub zbyt wielu stronach teksele dwa razy grubsze.
+- **Cień po horyzont** (`GraphicsSettings::farShadows`): zasięg do końca terenu albo do gęstej mgły (najwyżej 8 km) zamiast
+  `Lighting.shadowDistance` (ten zostaje dla kaskad). Od poziomu `forestLevel` (zwykle 7: teksel 1 m, strona 120 m; bliżej, gdy
+  zasięg drzew jest mniejszy; `prevCamera.w` w nagłówku stron) las rzuca cień z **kolumn koron** (1.11), nie z drzew:
+  `tree_cull.comp` etap 6 wypisuje pary węzeł kolumn ↔ rysowana strona, `shadow_page_forest.vert` rysuje 3 ściany pudełka węzła
+  od strony słońca, `.frag` maszeruje przez kolumny (2/4/8 m wg poziomu). Drzewa z generatora mają bit
+  `kClusterInstanceFineShadow` i trafiają tylko do drobniejszych poziomów. Chunk bez wypieczonych kolumn dostaje cień
+  w grubych stronach po wypieczeniu. Zmiany kolumn unieważniają tylko grube poziomy, zmiany drzew tylko drobne
+  (`ShadowDirtyBoxes::Box::minLevel/maxLevel`). Przesunięcia próbki są tam w metrach wg szerokości kolumny. Krzewów i młodych
+  drzewek nie ma w kolumnach, więc w grubych stronach nie rzucają cienia.
+- **Strony zapasowe**: do 900 m wokół kamery o poziom grubsze i do 2,6 km na najgrubszym poziomie; dalej piksele (także wody)
+  przy brzegu kadru proszą też o strony tuż za nim. **Pula za mała** (4K, daleki zasięg): wszystkie teksele grubsze po pół poziomu,
+  aż strony się zmieszczą (w ruchu słońca: w budżecie klatki).
+- **Ruch słońca** unieważnia wszystko przy każdej zmianie kierunku. Wtedy: bez dalekiego zapasu (bliski tylko, gdy leży na
+  poziomach z kolumn), a przy szybkim ruchu lub zbyt wielu stronach teksele dwa razy grubsze.
 - **Rzucający cień nie mogą zależeć od kamery** (strona żyje wiele klatek): bez testu kadru, Hi-Z i wielkości na ekranie.
   Szczegółowość geometrii wynika z teksela strony. Nowy rodzaj obiektów w cieniach = własny wybór stron
   (`shadowPageRect` + `shadowPageDrawn` w `common/shadow_pages.glsl`, `shadowPageFlag(…, kShadowPageDynamic)` dla ruchomych) + zgłaszanie zmian do `ShadowDirtyBoxes`.

@@ -18,14 +18,15 @@ class ShadowDirtyBoxes {
 public:
     struct Box {
         glm::dvec3 min, max;
+        std::uint32_t minLevel = 0, maxLevel = vsm::kLevels - 1; // poziomy stron, ktorych dotyczy zmiana
     };
     static constexpr std::size_t kMaxBoxes = 4096;    // wysylane na GPU
     static constexpr std::size_t kMaxStored = 131072; // ponad to - wszystko nieaktualne
 
-    void add(const glm::dvec3& min, const glm::dvec3& max) {
+    void add(const glm::dvec3& min, const glm::dvec3& max, std::uint32_t minLevel = 0, std::uint32_t maxLevel = vsm::kLevels - 1) {
         if (m_all) return;
         if (m_boxes.size() >= kMaxStored) addAll();
-        else m_boxes.push_back({min, max});
+        else m_boxes.push_back({min, max, minLevel, maxLevel});
     }
     void addAll() {
         m_all = true;
@@ -33,7 +34,7 @@ public:
     }
     void append(ShadowDirtyBoxes& other) {
         if (other.m_all) addAll();
-        for (const Box& b : other.m_boxes) add(b.min, b.max);
+        for (const Box& b : other.m_boxes) add(b.min, b.max, b.minLevel, b.maxLevel);
         other.clear();
     }
     void compact(); // laczy bliskie pudelka, az zostanie najwyzej kMaxBoxes
@@ -57,6 +58,8 @@ struct VirtualShadowParams {
     float sceneHeight = 1.0f;  // px
     float distance = 0.0f;     // zasieg cieni (m)
     float texels = 1.0f;       // teksel cienia na ekranie <= tyle px (GraphicsSettings::shadowTexels)
+    // Od tego poziomu cien lasu rzucaja kolumny koron (1.12b, TreeRenderer::prepareShadowPages); vsm::kLevels = nigdzie.
+    std::uint32_t forestLevel = vsm::kLevels;
     std::optional<double> water; // wysokosc wody (swiat) - jej powierzchnia tez zada stron
     // Ustawienia wplywajace na tresc stron (wiatr, las, progi ciecia, gotowosc zasobow...): zmiana = wszystko od nowa.
     std::uint64_t casterKey = 0;
@@ -102,10 +105,15 @@ public:
     void setReceivers(std::span<const glm::vec4> bounds, const glm::vec3& camera);
     static constexpr std::size_t kMaxReceivers = 1024;
 
+    // Zasieg cieni do konca terenu (1.12b): teren konczy sie na terrainDistance (m), a cien w mgle, ktora zostawia mniej niz
+    // 1/32 koloru sceny, nie jest widoczny. Nigdy krocej niz zasieg ze sceny.
+    [[nodiscard]] static float farDistance(float sceneDistance, float terrainDistance, float fogDensity);
     // Odleglosc (m) od kamery prostopadle do slonca, w ktorej obiekt moze jeszcze trafic do jakiejs strony.
     [[nodiscard]] static float casterReach(float distance, float projScale, float sceneHeight, float texels);
 
     [[nodiscard]] const VirtualShadowStats& stats() const { return m_stats; }
+    static constexpr float kSpareDistance = 900.0f;     // promien stron zapasowych wokol kamery (m)
+    static constexpr float kSpareFarDistance = 2600.0f; // to samo na najgrubszym poziomie
     static constexpr std::uint32_t kPageBudget = 384; // najwiecej stron rysowanych w klatce (zwykle polowa, zob. prepare)
 
 private:
@@ -119,6 +127,7 @@ private:
     static constexpr std::uint32_t kSunFastFrames = 64, kSunSlowFrames = 1024;
     std::uint32_t m_lastReset = 0, m_sunSlowUntil = 0, m_sunFastUntil = 0;
     bool m_everReset = false, m_sunCoarse = false;
+    std::uint32_t m_poolBias = 0, m_biasFrame = 0; // zgrubienie poziomow (pol poziomu na krok), gdy pula (w ruchu slonca: budzet klatki) jest za mala
     std::uint32_t m_receivers = 0;
     std::uint64_t m_key = 0, m_generation = 0;
     glm::dvec3 m_prevCamera{0.0};

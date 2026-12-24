@@ -35,9 +35,10 @@ void main() {
         vec3 p = kaputUnproject(uv, depth);
         d = length(p - cam);
         request(p, d);
-        // Slonce w ruchu - bez stron zapasowych: miejsca, ktore za chwile odsloni obrot kamery (ta sama glebia poza kadrem).
+        // Dalej niz strony zapasowe (albo bez nich - slonce w ruchu): miejsca, ktore za chwile odsloni obrot kamery (ta sama
+        // glebia poza kadrem).
         vec2 side = uv - 0.5;
-        if ((kaputPages.control.y & 4u) != 0u && max(abs(side.x), abs(side.y)) > 0.4) {
+        if (d > float(kaputPages.levels[0].origin.w) && max(abs(side.x), abs(side.y)) > 0.4) {
             vec3 q = kaputUnproject(uv + side * 0.25, depth);
             request(q, length(q - cam));
         }
@@ -47,7 +48,15 @@ void main() {
         float t = (kaputPages.params.w - cam.y) / (abs(dir.y) > 1e-9 ? dir.y : 1e-9);
         if (t > 0.0) {
             float reach = t * length(dir);
-            if (reach < d) request(cam + dir * t, reach);
+            if (reach < d) {
+                request(cam + dir * t, reach);
+                vec2 side = uv - 0.5; // jak wyzej: woda tuz poza kadrem
+                if (reach > float(kaputPages.levels[0].origin.w) && max(abs(side.x), abs(side.y)) > 0.4) {
+                    dir = kaputViewRay(uv + side * 0.25);
+                    t = (kaputPages.params.w - cam.y) / (abs(dir.y) > 1e-9 ? dir.y : 1e-9);
+                    if (t > 0.0) request(cam + dir * t, t * length(dir));
+                }
+            }
         }
     }
 }

@@ -1699,6 +1699,21 @@ void shadowClipmap() {
         CHECK(rect.x <= window.x && window.x <= rect.z && rect.y <= window.y && window.y <= rect.w);
         CHECK(locate(a, k, world + a.sun() * 2.0, originA).depth > ta.depth);
     }
+    // Najdalszy odbiorca (1.12b) miesci sie w zakresie glebi i oknie najgrubszego poziomu przy kazdej wysokosci slonca, takze
+    // gdy srodek zakresu jest jeszcze stary (histereza przesuniecia).
+    for (int i = 0; i < 2000; ++i) {
+        const double height = glm::radians(double(i % 91));
+        const glm::vec3 low(std::cos(height), std::sin(height), 0.0);
+        ShadowClipmap far;
+        far.update(low, camA, originA);
+        const glm::dvec3 moved = camA + far.sun() * (unit(rng) * 1.49 * vsm::kDepthSnap);
+        far.update(low, moved, originA);
+        const glm::dvec3 world = moved + glm::normalize(glm::dvec3(unit(rng), 0.1 * unit(rng), unit(rng)) + 1e-6) * vsm::kMaxDistance;
+        const Texel t = locate(far, vsm::kLevels - 1, world, originA);
+        CHECK(t.depth > 0.0f && t.depth < 1.0f);
+        const glm::ivec2 window = t.page - far.levels()[vsm::kLevels - 1].origin;
+        CHECK(window.x >= 0 && window.y >= 0 && window.x < int(vsm::kWindow) && window.y < int(vsm::kWindow));
+    }
     CHECK(!a.update(glm::normalize(sun + glm::vec3(1e-5f, 0.0f, 0.0f)), camA, originA)); // drgniecie slonca
     CHECK(a.update(glm::normalize(sun + glm::vec3(0.01f, 0.0f, 0.0f)), camA, originA));
     CHECK(a.update(glm::vec3(0.0f, 1.0f, 0.0f), camA, originA)); // slonce w zenicie

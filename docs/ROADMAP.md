@@ -262,11 +262,13 @@
      - [x] 1.12a **Strony, cache i próbkowanie** w dzisiejszym zasięgu cieni – clipmapa 10 poziomów (teksel od 0,8 cm),
        strony 128 px z puli 128 MB (Epicka; kaskady: 256 MB), żądania z głębi sceny, odświeżanie tylko zmienionych stron,
        wiatr okresowo, klastry/teren/Party/trawa w jednym przebiegu, przełącznik w edytorze, kaskady jako zapas. Epicka
-       w gęstym lesie: cienie 2,5 → 0,5 ms (klatka 16,4 → 14,3), nad lasem 1,9 → 0,3. Szybki ruch słońca droższy niż
+       w gęstym lesie: cienie 2,5 → 1,4 ms (sprostowane w 1.12b), nad lasem 1,9 → 0,3. Szybki ruch słońca droższy niż
        w kaskadach (nad lasem 1,6 → 2,5–3,9 ms) – do 1.12b.
-     - [ ] 1.12b **Cień po horyzont** – daleki las w grubych poziomach z kolumn koron i wokseli (1.10–1.11) zamiast tysięcy
-       drzew: zasięg do końca terenu i tani ruch słońca (dziś grube strony z drzewami to prawie cały jego koszt).
-     - [ ] 1.12c **Raster programowy cieni** – drobne klastry stron w compute (jak 1.7d), jeśli pomiar pokaże zysk.
+     - [x] 1.12b **Cień po horyzont** – daleki las w grubych stronach (teksel od 1 m) z kolumn koron (1.11) zamiast tysięcy
+       drzew, zasięg do końca terenu albo gęstej mgły (do 8 km), przełącznik w edytorze. Koszt dalekich cieni w ujęciu na
+       horyzont: +0,2 ms całej klatki; słońce 5°/s nad lasem 2,5–3,9 → 1,2 ms, w koronach 6,3 → 4,7 ms.
+     - [ ] 1.12c **Raster programowy cieni** – drobne klastry stron w compute (jak 1.7d), jeśli pomiar pokaże zysk. Najdroższe
+       są teraz bliskie strony (poziomy do 6) w gęstym lesie: niskie słońce (8°) 4,7 ms, z ruchem 5°/s ok. 23 ms.
    - [ ] 1.13 **Hybrydowe GI (ekran + woksele, bez raytracingu)** – clipmapa wokseli wokół kamery wypełniana
      z tych samych danych co 1.10–1.11 (teren, drzewa, Party), oświetlona słońcem z VSM; SSGI po Hi-Z, promienie
      wychodzące poza ekran lub zasłonięte dokańczane w wokselach; akumulacja w czasie (sondy / radiance cache)

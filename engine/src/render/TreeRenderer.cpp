@@ -13,6 +13,8 @@
 #include "shaders/forest_proxy.frag.h"
 #include "shaders/forest_proxy.vert.h"
 #include "shaders/forest_proxy_bake.comp.h"
+#include "shaders/shadow_page_forest.frag.h"
+#include "shaders/shadow_page_forest.vert.h"
 #include "shaders/tree_cull.comp.h"
 
 namespace kaput {
@@ -22,6 +24,7 @@ constexpr std::uint32_t kListCapacity = 65535; // komorek na liste (grupy dispat
 constexpr std::uint32_t kMaxChunks = 4096;     // zasieg widzenia do 32 chunkow = ~3500
 constexpr std::uint32_t kProxyListCapacity = 32768; // tree_cull.comp: kProxyListCapacity
 constexpr std::uint32_t kBakesPerFrame = 16;
+constexpr std::uint32_t kPagePairs = 1u << 16; // pary (wezel kolumn, strona cieni)
 constexpr VkDeviceSize kScratchBytes = 2ull * 128 * 128 * sizeof(std::uint32_t); // forest_proxy_bake.comp: Scratch
 constexpr VkDeviceSize kProxyHeaderBytes = world::kForestProxyNodes * 16ull;
 constexpr VkDeviceSize kProxyPageBytes = 256 * sizeof(std::uint32_t);
@@ -50,7 +53,7 @@ struct BakePush { // forest_proxy_bake.comp: Push
 };
 static_assert(sizeof(BakePush) == 72);
 struct ProxyDrawPush { // forest_proxy.vert/frag: Push
-    std::uint32_t list[2], proxies[2];
+    std::uint32_t list[2], proxies[2]; // takze common/shadow_page_forest.glsl
 };
 constexpr VkShaderStageFlags kDrawStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
@@ -141,6 +144,16 @@ TreeRenderer::TreeRenderer(Renderer& renderer, double chunkSize) : m_renderer(re
                                                      .pPushConstantRanges = &proxyRange};
     KAPUT_VK_CHECK(vkCreatePipelineLayout(dev, &proxyLayoutInfo, nullptr, &m_proxyLayout));
     createProxyPipeline();
+    if (renderer.context().clipDistance()) { // strony cieni (nie zaleza od MSAA)
+        vk::GraphicsPipelineDesc page;
+        page.vertexSpirv = kSpv_shadow_page_forest_vert;
+        page.fragmentSpirv = kSpv_shadow_page_forest_frag;
+        page.layout = m_proxyLayout;
+        page.depthFormat = renderer.shadowFormat();
+        page.cullMode = VK_CULL_MODE_NONE;
+        page.depthClamp = renderer.context().depthClampSupported();
+        m_pagePipeline = vk::createGraphicsPipeline(dev, page);
+    }
 
     m_state = renderer.createDeviceBuffer(kStateBytes,
                                           kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
@@ -160,7 +173,9 @@ TreeRenderer::~TreeRenderer() {
     vkDestroyPipeline(dev, m_bake, nullptr);
     vkDestroyPipelineLayout(dev, m_bakeLayout, nullptr);
     if (m_proxyPipeline) vkDestroyPipeline(dev, m_proxyPipeline, nullptr);
+    if (m_pagePipeline) vkDestroyPipeline(dev, m_pagePipeline, nullptr);
     vkDestroyPipelineLayout(dev, m_proxyLayout, nullptr);
+    m_renderer.destroyBuffer(m_pageList);
     m_renderer.destroyBuffer(m_clusterKinds);
     m_renderer.destroyBuffer(m_canopy);
     m_renderer.destroyBuffer(m_scratch);
@@ -281,18 +296,30 @@ void TreeRenderer::destroyProxy(Entry& e) {
     e.finest = world::kForestProxyNone;
 }
 
+// Tresc grubych stron cieni pod chunkiem zalezy od jego kolumn (albo ich braku - wtedy rzucaja go drzewa).
+void TreeRenderer::columnsChanged(const Entry& e, std::uint32_t maxLevel) {
+    const double side = static_cast<double>(m_clusterCrown) + 0.1 * static_cast<double>(m_clusterTop);
+    m_shadowDirty.add(e.origin + glm::dvec3(-side, static_cast<double>(e.heights.x) - 12.0, -side),
+                      e.origin + glm::dvec3(m_chunkSize + side, static_cast<double>(e.heights.y + m_clusterTop) + 10.0, m_chunkSize + side),
+                      std::min(m_shadowLevel, vsm::kLevels - 1), maxLevel);
+}
+
 int TreeRenderer::wantedProxyLevel(const Entry& e, double nearest, double farthest, const TreeParams& params) const {
     using namespace world;
-    if (e.mask == 0 || nearest > params.proxyReach) return kForestProxyNone;
-    // Caly chunk blizej niz przejscie - rysuja go drzewa (zapas na ruch kamery i czekanie na wypieczenie).
-    const double start = std::min(std::max(params.proxySwitch, std::min(params.shadowDistance, params.distance)), params.distance);
     const bool have = e.finest < kForestProxyNone;
-    if (farthest < start - (have ? 384.0 : 128.0)) return kForestProxyNone;
+    if (e.mask == 0 || nearest > params.proxyReach + (have ? 256.0 : 0.0)) return kForestProxyNone;
+    // Kolumny tylko do cieni (w kadrze wylaczone): las konczy sie na zasiegu drzew - cien tylko z chunkow lezacych w nim w
+    // calosci (bez cieni drzew, ktorych nie widac).
+    if (params.proxySwitch <= 0.0f && farthest > params.distance + (have ? 64.0 : 0.0)) return kForestProxyNone;
+    // Caly chunk blizej niz przejscie - rysuja go drzewa (zapas na ruch kamery i czekanie na wypieczenie); jego kolumny sa
+    // potrzebne tylko grubym stronom cieni.
+    const double start = std::min(std::max(params.proxySwitch, std::min(params.shadowDistance, params.distance)), params.distance);
+    if (params.shadowLevel >= vsm::kLevels && farthest < start - (have ? 384.0 : 128.0)) return kForestProxyNone;
     // Poziom l wystarcza w calym chunku, gdy poziom l + 1 nie jest potrzebny nigdzie blizej (histereza przy oddalaniu).
     int level = 0;
     while (level + 1 < kForestProxyLevels) {
         const double margin = 64.0 + (have && e.finest <= level ? 256.0 : 0.0);
-        if (nearest - margin < static_cast<double>(params.proxySwitch) * (2 << level)) break;
+        if (nearest - margin < static_cast<double>(params.columnSwitch) * (2 << level)) break;
         ++level;
     }
     return level;
@@ -338,6 +365,9 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
     m_pending = false;
     m_proxyActive = false;
     m_proxySecond = false;
+    m_columnsActive = false;
+    m_pagesReady = false;
+    m_shadowLevel = params.shadowLevel;
     m_stats = {};
     // Wyniki z klatki, ktora ostatnio uzywala tego frameIndex (juz zakonczona).
     const std::uint32_t fi = m_renderer.frameIndex();
@@ -350,11 +380,12 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
         m_lastStats.present = h.counters.z;
         m_readbackValid[fi] = false;
     }
-    const bool proxies = params.proxySwitch > 0.0f && m_canopy && m_chunkSize == world::kDefaultChunkSize;
+    const bool proxies = (params.proxySwitch > 0.0f || (params.shadowLevel < vsm::kLevels)) && m_canopy && m_chunkSize == world::kDefaultChunkSize;
     const bool active = !m_chunks.empty() && hasClusterKinds() && params.distance > 0.0f && params.density > 0.0f;
     if (m_hadProxies && !(active && proxies)) { // wylaczony: pamiec wraca od razu
         for (auto& [coord, e] : m_chunks) destroyProxy(e);
         m_renderer.destroyBuffer(m_scratch);
+        m_shadowDirty.addAll();
     }
     m_hadProxies = active && proxies;
     if (!active) return;
@@ -373,7 +404,10 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
             const double fz = std::max(std::abs(camera.z - e.origin.z), std::abs(camera.z - e.origin.z - m_chunkSize));
             const double fy = std::max(std::abs(camera.y - e.origin.y - e.heights.x), std::abs(camera.y - e.origin.y - e.heights.y)) + 64.0;
             item.wanted = wantedProxyLevel(e, item.distance, glm::length(glm::dvec3(fx, fy, fz)), params);
-            if (item.wanted == world::kForestProxyNone) destroyProxy(e);
+            if (item.wanted == world::kForestProxyNone && e.finest != world::kForestProxyNone) {
+                destroyProxy(e);
+                columnsChanged(e, vsm::kLevels - 1);
+            }
         }
         if (item.distance <= reach || item.wanted != world::kForestProxyNone) m_items.push_back(item);
     }
@@ -393,6 +427,10 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
                     e.bakedMaps == m_canopyVersion)
                     continue;
                 if (std::any_of(bakes.begin(), bakes.end(), [&](const auto& b) { return b.first == &e; })) continue;
+                // Ta sama siatka i gestosc: zmienia sie tylko poziom, ktorego najdrobniejsze strony juz (albo jeszcze) nie maja.
+                const bool same = !missing && e.bakedVersion == e.version && e.bakedDensity == params.density && e.bakedMaps == m_canopyVersion;
+                columnsChanged(e, same ? std::min(m_shadowLevel + static_cast<std::uint32_t>(std::max(e.finest, m_items[i].wanted)), vsm::kLevels) - 1
+                                       : vsm::kLevels - 1);
                 destroyProxy(e);
                 e.finest = m_items[i].wanted;
                 e.proxyBytes = kProxyHeaderBytes + kProxyPageBytes * static_cast<VkDeviceSize>(world::forestProxyPages(e.mask, e.finest));
@@ -452,7 +490,8 @@ void TreeRenderer::prepare(VkCommandBuffer cmd, const world::WorldPos& floatingO
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
-    m_proxyActive = proxies && m_stats.proxyChunks > 0;
+    m_proxyActive = params.proxySwitch > 0.0f && m_stats.proxyChunks > 0;
+    m_columnsActive = (params.shadowLevel < vsm::kLevels) && m_stats.proxyChunks > 0;
     m_proxyList = m_renderer.bufferAddress(m_chunkList[fi]) + sizeof(GpuChunk) * kMaxChunks;
     CullPush push{};
     push.camera = glm::vec4(glm::vec3(camera - floatingOrigin), static_cast<float>(count));
@@ -503,6 +542,47 @@ void TreeRenderer::generateClusterInstances(VkCommandBuffer cmd, const ClusterRe
         m_proxySecond = true;
     }
     copyStats(cmd);
+}
+
+bool TreeRenderer::canCastColumns() const {
+    return m_pagePipeline != VK_NULL_HANDLE && m_canopy && hasClusterKinds() && m_chunkSize == world::kDefaultChunkSize;
+}
+
+void TreeRenderer::prepareShadowPages(VkCommandBuffer cmd) {
+    if (!m_columnsActive || !m_pagePipeline) return;
+    if (!m_pageList)
+        m_pageList = m_renderer.createDeviceBuffer(sizeof(glm::uvec4) + sizeof(glm::uvec2) * kPagePairs,
+                                                   kAddressed | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, 0,
+                  VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);
+    const glm::uvec4 draw(18u, 0u, 0u, 0u); // trzy sciany pudelka wezla
+    vkCmdUpdateBuffer(cmd, m_pageList.buffer, 0, sizeof(draw), &draw);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    CullPush push;
+    std::memcpy(&push, m_cullPush.data(), sizeof(push));
+    push.cfg.x = 6;
+    push.cfg.y = kPagePairs;
+    splitAddress(m_proxyList, push.header);
+    splitAddress(m_renderer.bufferAddress(m_pageList), push.kinds);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cull);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullLayout, 0, 1, &frameSet, 0, nullptr);
+    vkCmdPushConstants(cmd, m_cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, (static_cast<std::uint32_t>(world::kForestProxyNodes) + 63) / 64, m_listCount, 1);
+    m_pagesReady = true; // bariere przed rysowaniem daje VirtualShadowMap::finish
+}
+
+void TreeRenderer::renderShadowPages(VkCommandBuffer cmd) {
+    if (!m_pagesReady) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pagePipeline);
+    const VkDescriptorSet frameSet = m_renderer.frameSet();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_proxyLayout, 0, 1, &frameSet, 0, nullptr);
+    ProxyDrawPush push{};
+    splitAddress(m_renderer.bufferAddress(m_pageList), push.list);
+    splitAddress(m_proxyList, push.proxies);
+    vkCmdPushConstants(cmd, m_proxyLayout, kDrawStages, 0, sizeof(push), &push);
+    vkCmdDrawIndirect(cmd, m_pageList.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
 }
 
 void TreeRenderer::cullOccluded(VkCommandBuffer cmd) {

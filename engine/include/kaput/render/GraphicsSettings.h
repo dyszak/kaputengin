@@ -62,6 +62,8 @@ struct GraphicsSettings {
                                         // zapamietane miedzy klatkami; false = cztery kaskady (shadowMapSize)
     std::uint32_t shadowPages = 2048;   // pula stron 128 x 128 (64 KB kazda; do 2048), za mala = grubsze cienie
     float shadowTexels = 1.0f;          // teksel cienia na ekranie <= tyle px (poziomy co 2x); wiecej = taniej
+    bool farShadows = true;             // 1.12b: cienie do konca terenu (albo mgly) zamiast zasiegu ze sceny; daleki las rzuca je
+                                        // z kolumn koron; tylko z virtualShadows
 };
 
 inline const char* qualityName(GraphicsQuality q) {

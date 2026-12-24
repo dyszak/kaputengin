@@ -244,6 +244,12 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const float shadowDistance = lighting.shadowDistance * m_renderer.graphics().shadowDistanceScale;
     const bool shadows = lighting.shadows && shadowDistance > 1.0f && sun.y > -0.05f && !options.wireframe;
     const bool shadowPages = shadows && m_virtualShadows && m_renderer.virtualShadows(); // 1.12, inaczej kaskady
+    // Zasieg: strony siegaja konca terenu albo mgly (1.12b), kaskady - zasiegu ze sceny.
+    const float shadowReach = shadowPages && m_renderer.graphics().farShadows && terrain.enabled
+                                  ? VirtualShadowMap::farDistance(shadowDistance,
+                                                                  static_cast<float>(std::max(2, terrain.viewDistance) * world::kDefaultChunkSize),
+                                                                  lighting.fogDensity)
+                                  : shadowDistance;
     ShadowCascades cascades;
     if (shadows) {
         ShadowCascadeDesc desc;
@@ -259,7 +265,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
         uniforms.cascadeSplits = cascades.splits;
         uniforms.cascadeTexel = cascades.texel;
         uniforms.shadowParams = glm::vec4(shadowPages ? 2.0f : 1.0f, 1.0f / static_cast<float>(m_renderer.shadowMapSize()),
-                                          shadowDistance, 1.0f);
+                                          shadowReach, 1.0f);
     }
     const VkExtent2D sceneExtent = frame.sceneExtent;
     uniforms.viewport = glm::vec4(static_cast<float>(sceneExtent.width), static_cast<float>(sceneExtent.height),
@@ -291,7 +297,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     m_meshRenderer->setClusterParts(m_renderer.graphics().partClusters);
     m_meshRenderer->setClusterMaterials(m_renderer.graphics().visibilityBuffer && m_renderer.context().int64Atomics());
     m_meshRenderer->setShadowPages(shadowPages, sun,
-                                   VirtualShadowMap::casterReach(shadowDistance, camera.projection(aspect)[1][1],
+                                   VirtualShadowMap::casterReach(shadowReach, camera.projection(aspect)[1][1],
                                                                  static_cast<float>(sceneExtent.height), m_renderer.graphics().shadowTexels));
     m_meshRenderer->prepare(scene, frustum, m_origin.origin(), options.selected, options.wireframe, culling);
 
@@ -299,11 +305,21 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const bool water = terrain.enabled && terrain.water;
     const bool trees = terrain.enabled && terrain.trees && !options.wireframe;
     const bool forest = updateClusterForest(trees);
+    // Las w grubych stronach z kolumn koron (1.12b) - od poziomu, ktory czytaja piksele jeszcze przed koncem zasiegu drzew
+    // (waskie pole widzenia, duza rozdzielczosc: poziomy zaczynaja sie dalej, a za zasiegiem drzew sa tylko kolumny).
+    const float proj = camera.projection(aspect)[1][1];
+    std::uint32_t forestLevel = vsm::kLevels;
+    if (shadowPages && forest && m_treeRenderer->canCastColumns())
+        forestLevel = std::min(vsm::kForestLevel,
+                               shadowClipLevel(0.9f * m_renderer.graphics().treeDistance,
+                                               2.0f / std::max(proj * static_cast<float>(sceneExtent.height), 1.0f),
+                                               1.0f / m_renderer.graphics().shadowTexels));
     // Wirtualna mapa cieni: ktore strony rysujemy w tej klatce - przed wyborem obiektow (compute), ktory z tego korzysta.
     if (m_virtualShadows) {
         ShadowDirtyBoxes& dirty = m_virtualShadows->dirty();
         dirty.append(m_clusterRenderer->shadowDirty());
         dirty.append(m_meshRenderer->shadowDirty());
+        dirty.append(m_treeRenderer->shadowDirty());
         if (shadowPages) {
             m_renderer.gpuPhase(GpuPhase::ShadowPages);
             m_virtualShadows->prepare(cmd, {.sun = sun,
@@ -311,10 +327,11 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
                                             .floatingOrigin = m_origin.origin(),
                                             .projScale = camera.projection(aspect)[1][1],
                                             .sceneHeight = static_cast<float>(sceneExtent.height),
-                                            .distance = shadowDistance,
+                                            .distance = shadowReach,
                                             .texels = m_renderer.graphics().shadowTexels,
+                                            .forestLevel = forestLevel,
                                             .water = water ? std::optional<double>(0.0) : std::nullopt,
-                                            .casterKey = shadowCasterKey(terrain)});
+                                            .casterKey = shadowCasterKey(terrain) ^ (forestLevel * 0x9E3779B97F4A7C15ull)});
             m_virtualShadows->setReceivers(m_meshRenderer->transparentBounds(), glm::vec3(uniforms.cameraPos));
             m_renderer.setShadowMarkPass([this](VkCommandBuffer markCmd) { m_virtualShadows->mark(markCmd); });
         } else {
@@ -339,17 +356,18 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
     const bool grassShadows = grass && grassParams.shadows;
     // Drzewa: komorki lasu na GPU (compute), drzewa jako instancje klastrowe (generator w ClusterRenderer::prepare).
     // Najdalszy las bez instancji (1.11) - te same warunki, co raymarching wokseli (ClusterRenderer::rasterize).
-    const float proj = camera.projection(aspect)[1][1];
     const bool forestProxy = forest && m_renderer.graphics().forestProxy && m_renderer.graphics().visibilityBuffer &&
                              m_renderer.context().int64Atomics();
     const bool occlusion = sceneCopy && m_renderer.hizHistoryValid();
+    const float columnSwitch = world::forestProxySwitchDistance(proj, static_cast<float>(sceneExtent.height),
+                                                                m_renderer.graphics().forestProxyPixels);
     const TreeParams treeParams{
         .distance = forest ? m_renderer.graphics().treeDistance : 0.0f,
         .density = terrain.forestDensity,
         .shadowDistance = shadows ? shadowDistance : 0.0f,
-        .proxySwitch = forestProxy ? world::forestProxySwitchDistance(proj, static_cast<float>(sceneExtent.height),
-                                                                      m_renderer.graphics().forestProxyPixels)
-                                   : 0.0f,
+        .proxySwitch = forestProxy ? columnSwitch : 0.0f,
+        .shadowLevel = forestLevel,
+        .columnSwitch = columnSwitch,
         // Mgla exp(-(d * gestosc)^2) < 1/256 zakrywa wszystko (applyFog).
         .proxyReach = lighting.fogDensity > 1e-6f ? std::sqrt(std::log(256.0f)) / lighting.fogDensity : 1e9f,
         .occlusion = occlusion};
@@ -375,6 +393,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
         m_renderer.gpuPhase(GpuPhase::ShadowPages);
         m_terrainRenderer->prepareShadowPages(cmd, m_origin.origin(), grassParams);
         m_meshRenderer->prepareShadowPages(cmd);
+        m_treeRenderer->prepareShadowPages(cmd);
         m_virtualShadows->finish(cmd);
     }
     m_renderer.gpuPhase(GpuPhase::ClusterRaster);
@@ -389,6 +408,7 @@ void SceneRenderer::render(const FrameContext& frame, scene::Scene& scene, const
         m_virtualShadows->clear(cmd);
         m_terrainRenderer->renderShadowPages(cmd, grassParams);
         m_meshRenderer->renderShadowPages(cmd);
+        m_treeRenderer->renderShadowPages(cmd);
         m_clusterRenderer->renderShadowPages(cmd);
         m_renderer.endShadowPass();
     } else if (shadows) {

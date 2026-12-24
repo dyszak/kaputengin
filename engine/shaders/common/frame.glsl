@@ -114,14 +114,16 @@ const uint kShadowPageHole = 0x40000u;    // tresc niepelna (przepelniona lista)
 struct KaputShadowLevel {
     vec4 x; // pozycja renderowania -> teksele poziomu od poczatku okna
     vec4 y;
-    ivec4 origin; // xy: numer bezwzgledny pierwszej strony okna, z: promien stron zapasowych (teksele poziomu, 0 = bez)
+    ivec4 origin; // xy: numer bezwzgledny pierwszej strony okna, z: promien stron zapasowych (teksele poziomu, 0 = bez),
+                  // w: ten promien w metrach (taki sam na kazdym poziomie)
 };
 layout(std430, set = 0, binding = 10) KAPUT_SHADOW_PAGES_ACCESS buffer KaputShadowPages {
     // Z CPU co klatke:
     vec4 depthRow;   // pozycja renderowania -> glebia (reverse-Z)
     vec4 params;     // x: odleglosc (m) -> teksele najdrobniejszego poziomu na piksel, y: teksel poziomu 0 (m),
                      // z: zasieg (m), w: poziom wody (przestrzen renderowania; < -1e8 = bez wody)
-    vec4 prevCamera; // xyz: kamera poprzedniej klatki (biezaca przestrzen renderowania)
+    vec4 prevCamera; // xyz: kamera poprzedniej klatki (biezaca przestrzen renderowania), w: od tego poziomu cien lasu rzucaja
+                     // kolumny koron (1.12b; kShadowLevels = nigdzie)
     uvec4 pool;      // x: strony puli, y: strony w wierszu, zw: rozmiar puli (px)
     uvec4 control;   // x: numer klatki, y: flagi (1 = wszystko od nowa, 2 = wszystko nieaktualne, 4 = slonce w ruchu), z: liczba poziomow,
                      // w: najwiekszy budzet stron na klatke
@@ -422,14 +424,22 @@ float kaputPagedShadow(vec3 renderPos, vec3 n, float ndl, float towardSunTexels,
         if ((entry & kShadowPageMask) == 0u || (entry & kShadowPageHole) != 0u) continue;
         entry &= kShadowPageMask;
         float texel = kaputPages.params.y * float(1u << k);
-        vec3 p = renderPos + n * (texel * (1.0 + 2.0 * (1.0 - ndl))) + normalize(frame.sunDir.xyz) * (texel * towardSunTexels);
+        // Grube strony (1.12b): las rzuca cien z kolumn 2 / 4 / 8 m, wiec przesuniecia w metrach wg ich szerokosci - liczone
+        // w tekselach bylyby wyzsze od drzew (las nie zacienialby sam siebie, a cienie na ziemi bylyby skrocone).
+        float along = texel * towardSunTexels, off = texel * (1.0 + 2.0 * (1.0 - ndl));
+        float first = kaputPages.prevCamera.w;
+        if (float(k) >= first) {
+            if (towardSunTexels > 0.0) along = texel + 1.5 * exp2(min(float(k) - first, 2.0) + 1.0);
+            off = min(off, texel + 1.0);
+        }
+        vec3 p = renderPos + n * off + normalize(frame.sunDir.xyz) * along;
         vec2 inside = vec2(dot(level.x.xyz, p) + level.x.w, dot(level.y.xyz, p) + level.y.w) -
                       page * float(kShadowPageContent) + float(kShadowPageBorder);
         inside = clamp(inside, vec2(2.0), vec2(float(kShadowPageSize) - 2.0));
         uvec2 tile = uvec2((entry - 1u) % kaputPages.pool.y, (entry - 1u) / kaputPages.pool.y);
         vec2 scale = 1.0 / vec2(kaputPages.pool.zw);
         vec2 uv = (vec2(tile * kShadowPageSize) + inside) * scale;
-        float depth = dot(kaputPages.depthRow.xyz, p) + kaputPages.depthRow.w;
+        float depth = clamp(dot(kaputPages.depthRow.xyz, p) + kaputPages.depthRow.w, 0.0, 1.0);
         float sum = 0.0;
         for (int y = -1; y <= 1; ++y)
             for (int x = -1; x <= 1; ++x) sum += texture(kaputShadowMap, vec4(uv + vec2(x, y) * scale, 0.0, depth));

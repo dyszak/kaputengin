@@ -71,12 +71,14 @@ vec3 clusterRotate(vec4 q, vec3 v) {
     vec3 t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
 }
-// info.x: zasob (22 bity) + flagi; info.yzw: skala w osiach (bity float); posScale.w: najwieksza skala.
-const uint kClusterMeshMask = 0x003FFFFFu, kClusterInstanceWind = 0x00400000u, kClusterInstanceMoving = 0x00800000u,
+// info.x: zasob (21 bitow) + flagi; info.yzw: skala w osiach (bity float); posScale.w: najwieksza skala.
+const uint kClusterMeshMask = 0x001FFFFFu, kClusterInstanceFineShadow = 0x00200000u, kClusterInstanceWind = 0x00400000u, kClusterInstanceMoving = 0x00800000u,
            kClusterInstanceSmallCull = 0x40000000u, kClusterInstanceHidden = 0x80000000u;
 uint clusterMesh(ClusterInstance i) { return i.info.x & kClusterMeshMask; }
 // 1.8c: instancja ruszyla sie od poprzedniej klatki - poprzednia transformacja w ClusterPrevInstances (wektory ruchu).
 bool clusterMoving(ClusterInstance i) { return (i.info.x & kClusterInstanceMoving) != 0u; }
+// 1.12b: cien tylko w drobnych stronach - w grubych rzucaja go kolumny koron chunka (shadowTreeLevels).
+bool clusterFineShadow(ClusterInstance i) { return (i.info.x & kClusterInstanceFineShadow) != 0u; }
 // 1.9c: drzewo na wietrze (common/cluster_wind.glsl) - wierzcholki z TreeVertex::wind w ClusterVertex::c.
 bool clusterWindInstance(ClusterInstance i) { return (i.info.x & kClusterInstanceWind) != 0u; }
 // Bity 24..29: przebieg materialu uzytkownika (1..63, MeshRenderer), 0 = wbudowany (clusterShade).
@@ -389,6 +391,12 @@ struct ForestProxyChunk {
     ivec2 coord;
 };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ForestProxyChunks { ForestProxyChunk chunks[]; };
+
+// Wezly w stronach cieni (1.12b): items = (chunk << 7 | wezel, strona puli); draw = VkDrawIndirectCommand.
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer ForestPageList {
+    uvec4 draw;
+    uvec2 items[];
+};
 
 void forestProxyNodeCell(uint node, out uint level, out uvec2 cell) {
     level = node < 64u ? 0u : node < 80u ? 1u : 2u;

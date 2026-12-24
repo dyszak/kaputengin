@@ -22,8 +22,11 @@
 //       wezly wybranego poziomu w kadrze -> wpisy pikseli na liscie wokseli ClusterRenderer. Zasloniete wg Hi-Z
 //       poprzedniej klatki ida na liste etapu 5.
 //   5 - przebieg 2 (cullOccluded): wezly odsloniete wg piramidy tej klatki -> polecenie rysowania (forest_proxy.vert).
+//   6 - cien lasu w grubych stronach (1.12b, TreeRenderer::prepareShadowPages): watek = wezel kolumn chunka -> pary (wezel,
+//       strona) dla shadow_page_forest.vert. Poziom kolumn zalezy od poziomu strony, nie od kamery.
 // Cienie w stronach (1.12, shadowPagesActive): cien rzuca kazde drzewo komorki, ktorego kula dotyka rysowanej strony - bez
-// zasiegu rysowania i zastapienia dalekim lasem (strony zostaja na wiele klatek, a te zaleza od kamery). Drzewo tylko do
+// zasiegu rysowania i zastapienia dalekim lasem (strony zostaja na wiele klatek, a te zaleza od kamery); tylko na poziomach drobniejszych niz
+// shadowForestLevel() - dalej kolumny (etap 6). Drzewo tylko do
 // cieni ma ujemny zasieg (ClusterInstance::params.w).
 // W komorkach zastapionych przez proxy etap 0 zostawia tylko krzewy i mlode drzewa (nie ma ich w proxy).
 // Grupa zlicza swoje drzewa w pamieci wspolnej, potem jeden atomicAdd na naglowek.
@@ -45,12 +48,12 @@ layout(push_constant) uniform Push {
     vec4 params;   // x: zasieg drzew, y: gestosc lasu, z: zasieg cieni (m, 0 = bez cieni)
     vec4 bounds;   // x: najwyzsze drzewo (m), y: najszersza korona (m), z: od tej odleglosci wystarcza kolumna 2 m
                    // (0 = bez dalekiego lasu), w: koniec dalekiego lasu (mgla)
-    uvec4 cfg;     // x: etap, y: pojemnosc listy, z: ziarno lasu, w: 1 = piramida Hi-Z poprzedniej klatki
+    uvec4 cfg;     // x: etap, y: pojemnosc listy (0: komorek, 6: par), z: ziarno lasu, w: 1 = piramida Hi-Z poprzedniej klatki
     uvec4 target;  // etap 3: x pierwsza instancja, y pojemnosc, zw adres ClusterInstanceExtra
     uvec2 chunks;
     uvec2 instances; // etap 3: bufor instancji ClusterRenderer; 4: ClusterState
-    uvec2 header;    // etap 3: naglowek generated w stanie ClusterRenderer; 4, 5: ForestProxyChunks
-    uvec2 kinds;     // ClusterTreeKinds
+    uvec2 header;    // etap 3: naglowek generated w stanie ClusterRenderer; 4 - 6: ForestProxyChunks
+    uvec2 kinds;     // ClusterTreeKinds; etap 6: ForestPageList
     uvec2 state;
 } pc;
 
@@ -118,7 +121,7 @@ void clusterTrees() {
         if (paged) {
             view = (item.z & 1u) != 0u && dist <= pc.params.x * k.info.y && ((item.z & 4u) == 0u || !forestInProxy(tr.geoKind)) &&
                    inFrustum(center, radius);
-            emitTree = view || ((item.z & 2u) != 0u && shadowPageLevels(center, radius + windReserve(radius)) != 0u);
+            emitTree = view || ((item.z & 2u) != 0u && shadowPageLevels(center, radius + windReserve(radius), shadowTreeLevels(true)) != 0u);
         } else if (dist <= pc.params.x * k.info.y) {
             view = (item.z & 1u) != 0u && inFrustum(center, radius);
             bool shadow = (item.z & 2u) != 0u && dist < pc.params.z && shadowReceiverMask(center, radius, true) != 0u;
@@ -146,7 +149,8 @@ void clusterTrees() {
     GenInstances inst = GenInstances(pc.instances);
     inst.v[i * 4u + 0u] = vec4(root, tr.scale);
     inst.v[i * 4u + 1u] = q;
-    inst.v[i * 4u + 2u] = uintBitsToFloat(uvec4((floatBitsToUint(k.info.x) & 0x3FFFFFu) | 0x400000u, scaleBits, scaleBits, scaleBits));
+    inst.v[i * 4u + 2u] = uintBitsToFloat(uvec4((floatBitsToUint(k.info.x) & kClusterMeshMask) | kClusterInstanceWind |
+                                                  kClusterInstanceFineShadow, scaleBits, scaleBits, scaleBits));
     inst.v[i * 4u + 3u] = vec4(k.info.z, tr.tint, fract(tr.presence * 97.31 + tr.rotation) * 13.0,
                                   view || !paged ? pc.params.x * k.info.y : -1.0);
     GenInstances extra = GenInstances(pc.target.zw);
@@ -266,6 +270,46 @@ void proxySecondPass() {
     cs.items[pc.cfg.y + kProxyListCapacity + atomicAdd(cs.draw.y, 1u)] = uvec4(id, 0u, 0u, 0u);
 }
 
+// ---- etap 6: kolumny koron w grubych stronach cieni (1.12b) ----
+void shadowPageNodes() {
+    uint chunk = gl_WorkGroupID.y, node = gl_GlobalInvocationID.x, first = shadowForestLevel();
+    uint levels = kaputPages.counters.w & ~((1u << first) - 1u);
+    if (levels == 0u || chunk >= uint(pc.camera.w) || node >= kForestProxyNodes) return;
+    uint finest = ForestChunks(pc.chunks).chunks[chunk].finest, level;
+    uvec2 cell;
+    forestProxyNodeCell(node, level, cell);
+    if (finest >= kForestProxyLevels || level < finest) return;
+    vec3 bmin, bmax;
+    bool present;
+    proxyBox(chunk, node, bmin, bmax, present);
+    if (!present) return;
+    vec3 c = (bmin + bmax) * 0.5, h = (bmax - bmin) * 0.5;
+    ForestPageList list = ForestPageList(pc.kinds);
+    for (uint left = levels; left != 0u; left &= left - 1u) {
+        uint k = uint(findLSB(left));
+        // Kolumna 2 m dla teksela 1 m, dalej co poziom 2x (o ile chunk je ma).
+        if (max(min(k - first, kForestProxyLevels - 1u), finest) != level) continue;
+        ivec4 rect;
+        if (!shadowBoxRect(k, c, h, rect)) continue;
+        for (int y = rect.y; y <= rect.w; ++y) {
+            uvec2 bits = kaputPages.drawn[k * kShadowWindow + uint(y)] & shadowRowMask(rect.x, rect.z);
+            while (any(notEqual(bits, uvec2(0u)))) {
+                int x = bits.x != 0u ? findLSB(bits.x) : 32 + findLSB(bits.y);
+                if (bits.x != 0u) bits.x &= bits.x - 1u;
+                else bits.y &= bits.y - 1u;
+                uint slot = shadowWindowSlot(k, ivec2(x, y));
+                uint i = atomicAdd(list.draw.y, 1u);
+                if (i >= pc.cfg.y) {
+                    atomicAdd(list.draw.y, 0xFFFFFFFFu);
+                    shadowPageOverflow(slot);
+                    continue;
+                }
+                list.items[i] = uvec2((chunk << 7) | node, shadowPhysicalPage(slot));
+            }
+        }
+    }
+}
+
 // ---- etap 0: komorki ----
 void cells() {
     uint chunkIndex = gl_WorkGroupID.y;
@@ -280,10 +324,11 @@ void cells() {
     vec3 bmax = ch.offset.xyz + vec3(float(cx + 1u) * kForestCell + crown, hy.y + pc.bounds.x, float(cz + 1u) * kForestCell + crown);
     vec3 cam = pc.camera.xyz;
     float dist = length(clamp(cam, bmin, bmax) - cam);
+    uint treeLevels = shadowTreeLevels(true);
     if (shadowPagesActive()) { // komorka przekroczyla zasieg drzew: strony pod nia maja je z poprzedniego stanu
         vec3 prev = kaputPages.prevCamera.xyz;
         if ((dist <= pc.params.x) != (length(clamp(prev, bmin, bmax) - prev) <= pc.params.x))
-            shadowPagesInvalidate((bmin + bmax) * 0.5, length(bmax - bmin) * 0.5);
+            shadowPagesInvalidate((bmin + bmax) * 0.5, length(bmax - bmin) * 0.5, treeLevels);
     }
     if (dist > pc.params.x) return;
     // Daleki las (1.11): drzewa komorki rysuja kolumny proxy; krzewow i mlodych drzew w nich nie ma - zostaja do konca
@@ -297,7 +342,7 @@ void cells() {
     float radius = length(bmax - bmin) * 0.5;
 
     bool view = !hidden && inFrustum(center, radius);
-    bool shadow = pc.params.z > 0.0 && (paged ? shadowPageLevels(center, radius) != 0u
+    bool shadow = pc.params.z > 0.0 && (paged ? shadowPageLevels(center, radius, treeLevels) != 0u
                                               : dist < pc.params.z && shadowReceiverMask(center, radius, true) != 0u);
 
     uint flags = (view ? 1u : 0u) | (shadow ? 2u : 0u);
@@ -316,5 +361,6 @@ void main() {
     if (pc.cfg.x == 0u) cells();
     else if (pc.cfg.x == 3u) clusterTrees();
     else if (pc.cfg.x == 4u) proxyNodes();
-    else proxySecondPass();
+    else if (pc.cfg.x == 5u) proxySecondPass();
+    else shadowPageNodes();
 }

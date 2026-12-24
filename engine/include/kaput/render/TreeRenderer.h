@@ -3,6 +3,7 @@
 #include "kaput/geometry/CanopyMap.h"
 #include "kaput/render/ClusterRenderer.h"
 #include "kaput/render/Renderer.h"
+#include "kaput/render/VirtualShadowMap.h"
 #include "kaput/world/ChunkMesher.h"
 #include "kaput/world/WorldTypes.h"
 
@@ -21,6 +22,11 @@ struct TreeParams {
     // Daleki las bez instancji (1.11): od tej odleglosci (m) wystarczaja kolumny koron 2 m (world::ForestProxyRule::
     // switchDistance), 0 = wylaczony; wymaga bufora widocznosci ClusterRenderer.
     float proxySwitch = 0.0f;
+    // Cien lasu w grubych stronach wirtualnej mapy cieni z kolumn koron (1.12b): kolumny maja wtedy takze chunki przy kamerze,
+    // a columnSwitch (jak proxySwitch, zawsze > 0) wybiera ich najdrobniejszy poziom.
+    // shadowLevel: od tego poziomu stron (vsm::kLevels = bez).
+    std::uint32_t shadowLevel = vsm::kLevels;
+    float columnSwitch = 0.0f;
     float proxyReach = 1e9f;     // koniec dalekiego lasu (m) - dalej wszystko zakrywa mgla
     bool occlusion = false;      // piramida Hi-Z poprzedniej klatki wazna (przebieg 1; potem cullOccluded)
 };
@@ -88,6 +94,14 @@ public:
     void cullOccluded(VkCommandBuffer cmd);
     void renderOccluded(VkCommandBuffer cmd);
 
+    // Cien lasu w grubych stronach (1.12b): wybor wezlow kolumn dla rysowanych stron (compute, po prepare i
+    // VirtualShadowMap::prepare) i rysowanie w przebiegu Renderer::beginShadowPages.
+    void prepareShadowPages(VkCommandBuffer cmd);
+    void renderShadowPages(VkCommandBuffer cmd);
+    [[nodiscard]] bool canCastColumns() const; // kolumny moga powstac (mapy koron, rozmiar chunka, potok stron)
+    // Chunki, ktorych kolumny sie zmienily (nowe, usuniete, inny poziom) - tylko grube poziomy stron.
+    [[nodiscard]] ShadowDirtyBoxes& shadowDirty() { return m_shadowDirty; }
+
     // Najwyzsze drzewo i najszersza korona (m) - obrys lasu nad chunkiem (uniewaznianie stron cieni).
     [[nodiscard]] float highestTree() const { return m_clusterTop; }
     [[nodiscard]] float widestCrown() const { return m_clusterCrown; }
@@ -126,6 +140,7 @@ private:
     void copyStats(VkCommandBuffer cmd);
     void createProxyPipeline();
     void destroyProxy(Entry& e);
+    void columnsChanged(const Entry& e, std::uint32_t maxLevel);
     [[nodiscard]] int wantedProxyLevel(const Entry& e, double nearest, double farthest, const TreeParams& params) const;
     void bakeProxies(VkCommandBuffer cmd, const std::vector<std::pair<Entry*, std::uint32_t>>& bakes, float density);
 
@@ -153,6 +168,11 @@ private:
     VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
     VkDeviceAddress m_proxyList = 0;
     bool m_proxyActive = false, m_proxySecond = false, m_hadProxies = false;
+    GpuBuffer m_pageList; // pary (wezel, strona cieni) - common/cluster.glsl: ForestPageList
+    VkPipeline m_pagePipeline = VK_NULL_HANDLE;
+    std::uint32_t m_shadowLevel = vsm::kLevels;
+    bool m_columnsActive = false, m_pagesReady = false;
+    ShadowDirtyBoxes m_shadowDirty;
     std::vector<Item> m_items;
     std::uint32_t m_version = 0;
     std::uint32_t m_listCount = 0;

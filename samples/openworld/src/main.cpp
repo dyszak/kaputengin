@@ -26,8 +26,8 @@
 //            --cluster-vis 0|1  (bufor widocznosci klastrow)
 //            --cluster-shadow-error <teksele>  (prog bledu klastrow w cieniach)
 //            --foliage-shadow-error <x>  (mnoznik progu cieni dla drzew geometrycznych z liscmi)
-//            --vsm 0|1 --shadow-px <px> --shadow-pages <n>  (wirtualna mapa cieni / kaskady, teksel cienia na ekranie, pula)
-//            --sun-speed <stopnie/s>  (ruch slonca - test odswiezania stron cieni)
+//            --vsm 0|1 --shadow-px <px> --shadow-pages <n> --far-shadows 0|1  (wirtualna mapa cieni / kaskady, teksel cienia na ekranie, pula)
+//            --sun-height <stopnie> --sun-speed <stopnie/s>  (wysokosc slonca nad horyzontem, jego ruch - test odswiezania stron cieni)
 //            --cluster-sw 0|1 --cluster-sw-px <px>  (raster programowy malych klastrow, prog: promien na ekranie)
 //            --parts <n> --part-clusters 0|1 --part-materials 0|1 --moving-parts <n>  (test wielu Partow wokol startu;
 //            Party jako wirtualna geometria; polowa Partow z materialami z biblioteki; n pierwszych krazy)
@@ -95,6 +95,11 @@ public:
         m_benchLabel = std::move(label);
     }
 
+    void setSunHeight(double degrees) { // --sun-height
+        glm::vec3& sun = m_scene.settings().lighting.sunDirection;
+        const glm::vec2 side = glm::normalize(glm::vec2(sun.x, sun.z)) * static_cast<float>(std::cos(glm::radians(degrees)));
+        sun = {side.x, static_cast<float>(std::sin(glm::radians(degrees))), side.y};
+    }
     void setSunSpeed(double degreesPerSecond) { m_sunSpeed = degreesPerSecond; } // --sun-speed
     void setBenchmarkFlight(double metersPerSecond) { m_benchSpeed = metersPerSecond; } // --fly: pomiar w locie
 
@@ -502,6 +507,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--proxy")) config.graphics.forestProxy = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--proxy-px")) config.graphics.forestProxyPixels = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--vsm")) config.graphics.virtualShadows = std::atoi(argv[i + 1]) != 0;
+            else if (!std::strcmp(argv[i], "--far-shadows")) config.graphics.farShadows = std::atoi(argv[i + 1]) != 0;
             else if (!std::strcmp(argv[i], "--shadow-px")) config.graphics.shadowTexels = static_cast<float>(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--shadow-pages")) config.graphics.shadowPages = static_cast<std::uint32_t>(std::atoi(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--voxel-px")) config.graphics.voxelPixels = static_cast<float>(std::atof(argv[i + 1]));
@@ -516,6 +522,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i + 1 < argc; ++i)
             if (!std::strcmp(argv[i], "--waves")) app.setWaves(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--clouds")) app.setClouds(static_cast<float>(std::atof(argv[i + 1])));
+            else if (!std::strcmp(argv[i], "--sun-height")) app.setSunHeight(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--sun-speed")) app.setSunSpeed(std::atof(argv[i + 1]));
             else if (!std::strcmp(argv[i], "--wind")) app.setWind(static_cast<float>(std::atof(argv[i + 1])));
             else if (!std::strcmp(argv[i], "--grass-height")) app.setGrassHeight(static_cast<float>(std::atof(argv[i + 1])));

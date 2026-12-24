@@ -52,7 +52,7 @@ struct GpuInstanceExtra { // ClusterInstanceExtra (za instancjami w tym samym bu
 };
 static_assert(sizeof(GpuInstanceExtra) == 48);
 // GpuInstance::info.x (common/cluster.glsl): zasob + flagi; yzw = skala (bity float), posScale.w = najwieksza skala.
-constexpr std::uint32_t kMeshMask = 0x003FFFFFu, kInstanceWind = 0x00400000u, kInstanceMoving = 0x00800000u, kInstanceSmallCull = 0x40000000u,
+constexpr std::uint32_t kMeshMask = 0x001FFFFFu, kInstanceWind = 0x00400000u, kInstanceMoving = 0x00800000u, kInstanceSmallCull = 0x40000000u,
                         kInstanceHidden = 0x80000000u;
 constexpr std::uint32_t kVelocityPass = 64; // common/cluster.glsl: kClusterVelocityPass
 constexpr std::size_t kInstanceLimit = 0x0FFFFFFFu;

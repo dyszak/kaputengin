@@ -39,9 +39,10 @@ bool shadowRectDrawn(uint level, ivec4 rect) {
 }
 
 // Poziomy (bity), w ktorych cien kuli (przestrzen renderowania) dotyka rysowanej strony. Obiekty mniejsze od teksela - bez.
-uint shadowPageLevels(vec3 c, float r) {
+// levels: maska poziomow, ktore w ogole wchodza w gre.
+uint shadowPageLevels(vec3 c, float r, uint levels) {
     uint result = 0u;
-    for (uint left = kaputPages.counters.w; left != 0u; left &= left - 1u) {
+    for (uint left = kaputPages.counters.w & levels; left != 0u; left &= left - 1u) {
         uint k = uint(findLSB(left));
         float radius = r / shadowPageTexel(k);
         if (radius < 0.5) break; // dalej tylko grubsze poziomy
@@ -50,6 +51,14 @@ uint shadowPageLevels(vec3 c, float r) {
     }
     return result;
 }
+
+uint shadowPageLevels(vec3 c, float r) { return shadowPageLevels(c, r, 0xFFFFFFFFu); }
+
+// Cien lasu w grubych stronach (1.12b): od poziomu kaputPages.prevCamera.w rzucaja go kolumny koron chunka (tree_cull.comp,
+// etap 6), na drobniejszych - drzewa. Chunk bez kolumn (jeszcze niewypieczone) nie rzuca tam nic: tysiace jego drzew
+// przepelnilyby liste instancji; po wypieczeniu strony sa rysowane od nowa. Wybor zalezy od poziomu strony, nie od kamery.
+uint shadowForestLevel() { return uint(kaputPages.prevCamera.w); }
+uint shadowTreeLevels(bool forestTree) { return forestTree ? (1u << shadowForestLevel()) - 1u : 0xFFFFFFFFu; }
 
 // Kolo (teksele poziomu) naprawde dotyka strony (z obwodka), a nie tylko jej prostokata.
 bool shadowCircleOnPage(vec2 t, float radius, ivec2 page) {
@@ -88,10 +97,10 @@ void shadowPageOverflow(uint slot) {
 }
 
 // Tresc stron pod kula przestala byc aktualna (np. obiekt przekroczyl swoj zasieg rysowania) - narysuje je nastepna klatka.
-void shadowPagesInvalidate(vec3 c, float r) {
+void shadowPagesInvalidate(vec3 c, float r, uint levels) {
     for (uint k = 0u; k < kaputPages.control.z; ++k) {
         ivec4 rect;
-        if (!shadowPageRect(shadowPagePoint(k, c), r / shadowPageTexel(k), rect)) continue;
+        if (((levels >> k) & 1u) == 0u || !shadowPageRect(shadowPagePoint(k, c), r / shadowPageTexel(k), rect)) continue;
         for (int y = rect.y; y <= rect.w; ++y)
             for (int x = rect.x; x <= rect.z; ++x) {
                 uint slot = shadowWindowSlot(k, ivec2(x, y));
@@ -99,5 +108,7 @@ void shadowPagesInvalidate(vec3 c, float r) {
             }
     }
 }
+
+void shadowPagesInvalidate(vec3 c, float r) { shadowPagesInvalidate(c, r, 0xFFFFFFFFu); }
 
 #endif
